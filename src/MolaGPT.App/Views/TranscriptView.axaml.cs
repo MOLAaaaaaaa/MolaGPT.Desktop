@@ -13,6 +13,7 @@ using Avalonia.Threading;
 using Avalonia.VisualTree;
 using MolaGPT.App.Rendering;
 using MolaGPT.Core.Models;
+using MolaGPT.Desktop.Services;
 using MolaGPT.Storage;
 using MolaGPT.ViewModels;
 
@@ -156,6 +157,7 @@ public partial class TranscriptView : UserControl
                 break;
             case nameof(ChatViewModel.IsEmpty):
             case nameof(ChatViewModel.IsConversationLoading):
+            case nameof(ChatViewModel.IsBYOKActive):
                 UpdateWelcome();
                 break;
         }
@@ -753,6 +755,8 @@ public partial class TranscriptView : UserControl
     public event EventHandler<string>? StopTaskRequested;
     public event EventHandler<MessageViewModel>? ContinueRequested;
     public event Action<MessageViewModel, int>? BranchSelectionRequested;
+    public event EventHandler<SlidesCardRow>? OpenSlidesRequested;
+    public event EventHandler<SlidesCardRow>? DownloadSlidesRequested;
 
     /// <summary>
     /// One menu for the whole transcript, rebuilt per click.
@@ -817,6 +821,10 @@ public partial class TranscriptView : UserControl
         if (AllowMessageEditing && sender is Control { DataContext: TranscriptRow row })
             BranchToConversationRequested?.Invoke(this, row.Message);
     }
+
+    internal void RequestOpenSlides(SlidesCardRow row) => OpenSlidesRequested?.Invoke(this, row);
+
+    internal void RequestDownloadSlides(SlidesCardRow row) => DownloadSlidesRequested?.Invoke(this, row);
 
     private void OnStopTask(object? sender, RoutedEventArgs e)
     {
@@ -1030,6 +1038,27 @@ public partial class TranscriptView : UserControl
     {
         if (sender is Control { DataContext: TranscriptRow row } && row.Message.IsWorkContinuationAvailable)
             ContinueRequested?.Invoke(this, row.Message);
+    }
+
+    private void OnRawError(object? sender, RoutedEventArgs e)
+    {
+        if (sender is not Control { DataContext: TranscriptRow row }
+            || row.Message.RequestError?.RawDetails is not { Length: > 0 } details
+            || TopLevel.GetTopLevel(this) is not Window owner) return;
+
+        var dialog = new MolaDialogWindow("原始错误")
+        {
+            Width = 660, Height = 380, MaxWidth = double.PositiveInfinity,
+            SizeToContent = SizeToContent.Manual, CanResize = true
+        };
+        var text = new TextBox
+        {
+            Text = details, IsReadOnly = true, AcceptsReturn = true, TextWrapping = TextWrapping.Wrap,
+            Margin = new Avalonia.Thickness(20, 12, 20, 20), Classes = { "field" }
+        };
+        ScrollViewer.SetVerticalScrollBarVisibility(text, ScrollBarVisibility.Auto);
+        dialog.SetBody(text);
+        _ = dialog.ShowDialog(owner);
     }
 
     public event EventHandler<MessageViewModel>? ErrorActionRequested;

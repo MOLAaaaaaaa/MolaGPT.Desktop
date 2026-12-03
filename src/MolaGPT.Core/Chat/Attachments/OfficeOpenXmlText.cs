@@ -19,13 +19,21 @@ internal static class OfficeOpenXml
     /// budget (and the caller's truncation) would ever matter.</summary>
     internal const int MaxExtractedChars = 2_000_000;
 
+    /// <summary>Largest single XML part loaded into a tree. A part is the
+    /// decompressed size, which the archive only claims: a few megabytes of
+    /// attachment can inflate to gigabytes of XML. Text extraction stops at
+    /// <see cref="MaxExtractedChars"/> anyway; this keeps the tree that feeds it
+    /// from taking the process down first.</summary>
+    internal const long MaxPartChars = 32L * 1024 * 1024;
+
     internal static readonly XmlReaderSettings ReaderSettings = new()
     {
         // OOXML parts never legitimately reference external entities; refusing
         // them keeps a malicious document from reaching the network or disk.
         DtdProcessing = DtdProcessing.Prohibit,
         XmlResolver = null,
-        IgnoreWhitespace = false
+        IgnoreWhitespace = false,
+        MaxCharactersInDocument = MaxPartChars
     };
 
     internal static XDocument? ReadXml(ZipArchive zip, string entryPath)

@@ -92,6 +92,7 @@ public sealed partial class MessageViewModel : ObservableObject, IDisposable
     [ObservableProperty] private bool _isStreaming;
     [ObservableProperty] private string? _modelLabel;
     [ObservableProperty] private string? _providerLabel;
+    internal string? RoutesModelKey { get; set; }
     [ObservableProperty] private Usage? _usage;
     [ObservableProperty] private IReadOnlyList<SourceReference>? _sources;
     [ObservableProperty] private JsonObject? _serverSubagents;
@@ -174,6 +175,7 @@ public sealed partial class MessageViewModel : ObservableObject, IDisposable
     private long _errorRetrySeconds;
     [ObservableProperty] private bool _isWorkContinuationAvailable;
     public ChatRequestError? RequestError { get; private set; }
+    public bool HasRawErrorDetails => !string.IsNullOrWhiteSpace(RequestError?.RawDetails);
 
     public void RefreshErrorAction(bool canContinueWork = false, bool canRetry = true)
     {
@@ -187,6 +189,7 @@ public sealed partial class MessageViewModel : ObservableObject, IDisposable
     public void SetRequestError(ChatRequestError? error)
     {
         RequestError = error;
+        OnPropertyChanged(nameof(HasRawErrorDetails));
         SetActionableError(error switch
         {
             { NeedsSignIn: true } => MessageErrorAction.SignIn,
@@ -654,6 +657,8 @@ public sealed partial class MessageViewModel : ObservableObject, IDisposable
         }
     }
 
+    internal string FullThinking => (Thinking ?? string.Empty) + _pacer.PendingThinking;
+
     /// <summary>Whether text is still being revealed. Stays true through the
     /// post-stream drain, after <see cref="IsStreaming"/> has gone false, and is
     /// what the trailing fade keys off.</summary>
@@ -1026,7 +1031,7 @@ public sealed partial class MessageViewModel : ObservableObject, IDisposable
             GenerationSeconds,
             PersonaId,
             PersonaName,
-            FinishReason, (JsonObject?)ServerSubagents?.DeepClone(), RequestError);
+            FinishReason, (JsonObject?)ServerSubagents?.DeepClone(), RequestError, RoutesModelKey);
     }
 
     [RelayCommand(CanExecute = nameof(CanPreviousAttempt))]
@@ -1065,6 +1070,7 @@ public sealed partial class MessageViewModel : ObservableObject, IDisposable
         Content = attempt.Content;
         Thinking = attempt.Thinking;
         ModelLabel = attempt.ModelLabel;
+        RoutesModelKey = attempt.RoutesModelKey;
         PersonaId = attempt.PersonaId;
         PersonaName = attempt.PersonaName;
         Usage = attempt.Usage;
@@ -1636,7 +1642,8 @@ public sealed record MessageAttempt(
     string? PersonaName = null,
     string? FinishReason = null,
     JsonObject? Subagents = null,
-    ChatRequestError? Error = null);
+    ChatRequestError? Error = null,
+    string? RoutesModelKey = null);
 /// <summary>
 /// Lightweight representation of a sent attachment, kept on the message
 /// view-model after the original <see cref="MolaGPT.Core.Models.Attachment"/>

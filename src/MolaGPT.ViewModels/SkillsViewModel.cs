@@ -1,8 +1,8 @@
 using System.Collections.ObjectModel;
 using System.IO;
-using System.IO.Compression;
 using System.Text;
 using CommunityToolkit.Mvvm.ComponentModel;
+using MolaGPT.Core.Disk;
 using MolaGPT.Storage.Repositories;
 using MolaGPT.ViewModels.Services;
 
@@ -215,13 +215,18 @@ public sealed partial class SkillsViewModel : ObservableObject
         return name;
     }
 
+    /// <summary>A skill is instructions plus a few scripts and assets; these
+    /// bounds are far above any real one and far below a full disk.</summary>
+    private const int MaxSkillZipEntries = 5000;
+    private const long MaxSkillZipBytes = 512L * 1024 * 1024;
+
     private string ImportFromZip(string zipPath)
     {
         var staging = Path.Combine(UserSkillsDirectory, $".import-{Guid.NewGuid():N}");
         Directory.CreateDirectory(staging);
         try
         {
-            ExtractZipSafely(zipPath, staging);
+            ZipLimits.ExtractSafely(zipPath, staging, MaxSkillZipEntries, MaxSkillZipBytes);
             var skillRoot = LocateSkillRoot(staging)
                 ?? throw new InvalidOperationException("压缩包及其一级子目录中未找到 SKILL.md。");
             var name = Path.GetFileName(skillRoot.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
@@ -288,26 +293,6 @@ public sealed partial class SkillsViewModel : ObservableObject
             Directory.CreateDirectory(dir.Replace(source, dest));
         foreach (var file in Directory.EnumerateFiles(source, "*", SearchOption.AllDirectories))
             File.Copy(file, file.Replace(source, dest), overwrite: true);
-    }
-
-    private static void ExtractZipSafely(string zipPath, string destinationDir)
-    {
-        using var archive = ZipFile.OpenRead(zipPath);
-        var root = Path.GetFullPath(destinationDir);
-        foreach (var entry in archive.Entries)
-        {
-            var target = Path.GetFullPath(Path.Combine(destinationDir, entry.FullName));
-            if (!target.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
-                && !string.Equals(target, root, StringComparison.OrdinalIgnoreCase))
-                throw new InvalidOperationException("压缩包包含非法路径。");
-            if (string.IsNullOrEmpty(entry.Name))
-            {
-                Directory.CreateDirectory(target);
-                continue;
-            }
-            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-            entry.ExtractToFile(target, overwrite: true);
-        }
     }
 
     private static void TryDelete(string path)

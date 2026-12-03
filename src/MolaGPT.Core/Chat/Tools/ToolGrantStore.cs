@@ -143,6 +143,27 @@ public sealed class ToolGrantStore : IToolGrantStore
         }
     }
 
+    public IReadOnlyCollection<string> ReadablePathPrefixes
+    {
+        get
+        {
+            var prefixes = new List<string>(_sessionPaths.Keys);
+
+            try
+            {
+                foreach (var entry in _loadPersisted())
+                    if (Decode(entry).Prefix is { } prefix)
+                        prefixes.Add(prefix);
+            }
+            catch
+            {
+                // Same rule as everywhere else here: unreadable settings grant nothing.
+            }
+
+            return prefixes.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        }
+    }
+
     public void GrantPath(string pathPrefix, ToolGrantScope scope, bool allowWriting = false)
     {
         var normalized = WorkspaceScope.Normalize(pathPrefix);

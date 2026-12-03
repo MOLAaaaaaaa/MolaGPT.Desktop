@@ -5,6 +5,7 @@ using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using MolaGPT.Core.Auth;
+using MolaGPT.Core.Net;
 
 namespace MolaGPT.Core.Chat.LocalTools;
 
@@ -12,6 +13,12 @@ public static partial class LocalToolRegistry
 {
     private const int MaxSearchQueries = 5;
     private const int MaxPageCharacters = 12000;
+
+    /// <summary>How much of a page web_fetch reads before converting it to text.
+    /// The text it returns is at most 30 000 characters; this bounds the HTML
+    /// that gets there, compressed or not.</summary>
+    private const int MaxPageBytes = 4 * 1024 * 1024;
+    private static readonly TimeSpan PageFetchTimeout = TimeSpan.FromSeconds(30);
 
     /// <summary>
     /// Per-result ceiling for the text a search hit carries back.
@@ -257,13 +264,23 @@ public static partial class LocalToolRegistry
         }
     };
 
-    public static async Task<string> ExecuteAsync(
+    public static Task<string> ExecuteAsync(
         string toolName,
         string argumentsJson,
         LocalToolOptions options,
         HttpClient http,
         CancellationToken ct,
-        MolaAccountSearchClient? accountSearch = null)
+        MolaAccountSearchClient? accountSearch = null) =>
+        ExecuteAsync(toolName, argumentsJson, options, http, ct, accountSearch, approvedPath: null);
+
+    internal static async Task<string> ExecuteAsync(
+        string toolName,
+        string argumentsJson,
+        LocalToolOptions options,
+        HttpClient http,
+        CancellationToken ct,
+        MolaAccountSearchClient? accountSearch,
+        string? approvedPath)
     {
         try
         {
@@ -271,9 +288,9 @@ public static partial class LocalToolRegistry
             {
                 "search_web" => await SearchWebAsync(argumentsJson, options, http, ct, accountSearch).ConfigureAwait(false),
                 "web_fetch" => await ScrapeWebPageAsync(argumentsJson, options, http, ct).ConfigureAwait(false),
-                "read_file" => await Task.Run(() => ExecuteReadFile(argumentsJson, options, ct), ct).ConfigureAwait(false),
-                "glob_files" => await Task.Run(() => ExecuteGlob(argumentsJson, options, ct), ct).ConfigureAwait(false),
-                "grep_files" => await Task.Run(() => ExecuteGrep(argumentsJson, options, ct), ct).ConfigureAwait(false),
+                "read_file" => await Task.Run(() => ExecuteReadFile(argumentsJson, options, approvedPath, ct), ct).ConfigureAwait(false),
+                "glob_files" => await Task.Run(() => ExecuteGlob(argumentsJson, options, approvedPath, ct), ct).ConfigureAwait(false),
+                "grep_files" => await Task.Run(() => ExecuteGrep(argumentsJson, options, approvedPath, ct), ct).ConfigureAwait(false),
                 _ => SerializeToolResult(new
                 {
                     success = false,
@@ -302,27 +319,27 @@ public static partial class LocalToolRegistry
             toolName, ReadArgString(doc?.RootElement, "path"), options.WorkspaceRoot);
     }
 
-    private static string ExecuteReadFile(string argumentsJson, LocalToolOptions options, CancellationToken ct)
+    private static string ExecuteReadFile(string argumentsJson, LocalToolOptions options, string? approvedPath, CancellationToken ct)
     {
         using var doc = ParseArgs(argumentsJson);
         var root = doc?.RootElement;
         var path = ReadArgString(root, "path");
         var offset = ReadArgInt(root, "offset");
         var limit = ReadArgInt(root, "limit");
-        return SerializeToolResult(FileToolset.ReadFile(path, offset, limit, options.DeniedPathPrefixList, options.WorkspaceRoot, ct));
+        return SerializeToolResult(FileToolset.ReadFile(path, offset, limit, options.DeniedPathPrefixList, options.WorkspaceRoot, ct, approvedPath));
     }
 
-    private static string ExecuteGlob(string argumentsJson, LocalToolOptions options, CancellationToken ct)
+    private static string ExecuteGlob(string argumentsJson, LocalToolOptions options, string? approvedPath, CancellationToken ct)
     {
         using var doc = ParseArgs(argumentsJson);
         var root = doc?.RootElement;
         var pattern = ReadArgString(root, "pattern");
         var path = ReadArgString(root, "path");
         var limit = ReadArgInt(root, "limit");
-        return SerializeToolResult(FileToolset.Glob(pattern, path, limit, options.DeniedPathPrefixList, options.WorkspaceRoot, ct));
+        return SerializeToolResult(FileToolset.Glob(pattern, path, limit, options.DeniedPathPrefixList, options.WorkspaceRoot, ct, approvedPath));
     }
 
-    private static string ExecuteGrep(string argumentsJson, LocalToolOptions options, CancellationToken ct)
+    private static string ExecuteGrep(string argumentsJson, LocalToolOptions options, string? approvedPath, CancellationToken ct)
     {
         using var doc = ParseArgs(argumentsJson);
         var root = doc?.RootElement;
@@ -335,7 +352,7 @@ public static partial class LocalToolRegistry
         var context = ReadArgInt(root, "context");
         return SerializeToolResult(FileToolset.Grep(
             pattern, path, glob, ignoreCase, max, options.DeniedPathPrefixList, options.WorkspaceRoot, ct,
-            literal, context));
+            literal, context, approvedPath));
     }
 
     private static JsonDocument? ParseArgs(string argumentsJson)
@@ -641,15 +658,35 @@ public static partial class LocalToolRegistry
         if (fetchProvider == "exa")
             return await FetchExaAsync(url, maxChars, localOptions, http, ct).ConfigureAwait(false);
 
-        using var req = new HttpRequestMessage(HttpMethod.Get, url);
-        req.Headers.TryAddWithoutValidation("User-Agent", UserAgentProvider.FixedUa);
-        req.Headers.TryAddWithoutValidation("Accept", "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.8");
-        var html = await SendTextAsync(http, req, ct).ConfigureAwait(false);
+        string html;
+        bool cut;
+        using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct))
+        {
+            timeout.CancelAfter(PageFetchTimeout);
+            try
+            {
+                using var resp = await PublicHttp.GetAsync(url, req =>
+                {
+                    req.Headers.TryAddWithoutValidation("User-Agent", UserAgentProvider.FixedUa);
+                    req.Headers.TryAddWithoutValidation("Accept", "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.8");
+                }, timeout.Token).ConfigureAwait(false);
+                resp.EnsureSuccessStatusCode();
+                (html, cut) = await PublicHttp.ReadTextAsync(resp.Content, MaxPageBytes, timeout.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                return SerializeToolResult(new
+                {
+                    success = false,
+                    error = $"读取网页超时（{(int)PageFetchTimeout.TotalSeconds} 秒）。"
+                });
+            }
+        }
         var title = ExtractTitle(html);
         var links = ExtractLinks(html, url).Take(20).ToArray();
         var text = HtmlToText(html);
-        if (text.Length > maxChars)
-            text = text[..maxChars] + "\n[content truncated]";
+        if (text.Length > maxChars || cut)
+            text = text[..Math.Min(text.Length, maxChars)] + "\n[content truncated]";
 
         return SerializeToolResult(new
         {

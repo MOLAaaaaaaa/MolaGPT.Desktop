@@ -1,111 +1,99 @@
-using System.Diagnostics;
-using System.Text;
+using System.Security.Cryptography;
+using MolaGPT.Core.Net;
 
 namespace MolaGPT.Core.Chat.Tools.Browser;
 
 /// <summary>
-/// Runs Kimi's own bootstrap installer for the local bridge service.
+/// Installs Kimi's local bridge service: one pinned release of
+/// <c>kimi-webbridge.exe</c>, put where Kimi's own installer puts it, then started.
 ///
-/// Kimi ships no MSI: the documented path is a PowerShell one-liner that
-/// downloads <c>kimi-webbridge.exe</c> into the user profile and starts it. We
-/// run that same script rather than reimplementing it, so an upstream change to
-/// the layout or the release channel does not silently leave MolaGPT installing
-/// the wrong thing.
+/// Kimi's documented path is <c>irm …/install.ps1 | iex</c>, a script fetched
+/// fresh on every run and evaluated as is. The binary it downloads is unsigned
+/// and no checksum is published, so nothing on Kimi's side ties either one to a
+/// known build. What the script does is small (download the exe, run
+/// <c>start</c>), so it is done here instead, against a version and digest
+/// recorded when that release was looked at. Moving to a newer release means
+/// updating both.
 /// </summary>
 public static class WebBridgeInstaller
 {
-    public const string ScriptUrl = "https://cdn.kimi.com/webbridge/install.ps1";
+    public const string Version = "v2.0.39";
+    private const string Sha256 = "64a748589ba998332dd8a0a99b2d1750410865eb29208b4275593d7b71d56953";
+    private const long MaxBytes = 64L * 1024 * 1024;
 
-    /// <summary>The command as Kimi documents it, for display and copying.</summary>
+    private static readonly Uri BinaryUrl =
+        new($"https://cdn.kimi.com/webbridge/{Version}/releases/kimi-webbridge-windows-amd64.exe");
+
+    /// <summary>The command as Kimi documents it, for a user who wants to run it themselves.</summary>
     public const string DisplayCommand = "irm https://cdn.kimi.com/webbridge/install.ps1 | iex";
 
     /// <summary>
-    /// What we actually run. <c>-NoSkill</c> is the one deviation from the
-    /// documented line: without it the script also writes Kimi's skill files
-    /// into every AI-agent runtime it finds on the machine (Claude Code, Codex,
-    /// Cursor …). Installing a browser bridge for MolaGPT is not consent to edit
-    /// the user's other tools, and MolaGPT does not read those files anyway.
-    /// </summary>
-    public static string BuildCommand() =>
-        $"iex \"& {{ $(irm {ScriptUrl}) }} -NoSkill\"";
-
-    /// <summary>
-    /// Runs the installer, reporting the script's own output lines as they
-    /// arrive. Returns true when the binary is on disk afterwards — the script
-    /// warns rather than fails on a daemon that will not start, so its exit code
-    /// alone would report success for a half-done install.
+    /// Downloads and verifies the binary, then starts it. Success means the
+    /// verified binary is in place; a daemon that does not start is reported by
+    /// the status check that follows, as it was with Kimi's script.
     /// </summary>
     public static async Task<WebBridgeInstallResult> RunAsync(
         IProgress<string>? progress,
         CancellationToken ct)
     {
-        var log = new StringBuilder();
+        var destination = WebBridgeAddress.DaemonInstallPath;
+        if (destination is null)
+            return new WebBridgeInstallResult(false, "无法确定用户目录。");
 
-        void Capture(string? line)
-        {
-            if (string.IsNullOrWhiteSpace(line)) return;
-            log.AppendLine(line);
-            progress?.Report(line.Trim());
-        }
-
+        var temp = destination + ".download";
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(TimeSpan.FromMinutes(5));
         try
         {
-            using var process = new Process
+            progress?.Report($"正在下载 kimi-webbridge {Version}…");
+            Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+            using (var response = await PublicHttp.GetAsync(BinaryUrl, null, timeout.Token).ConfigureAwait(false))
             {
-                StartInfo = new ProcessStartInfo
-                {
-                    FileName = "powershell.exe",
-                    UseShellExecute = false,
-                    CreateNoWindow = true,
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true,
-                    StandardOutputEncoding = Encoding.UTF8,
-                    StandardErrorEncoding = Encoding.UTF8
-                }
-            };
-            process.StartInfo.ArgumentList.Add("-NoProfile");
-            process.StartInfo.ArgumentList.Add("-ExecutionPolicy");
-            process.StartInfo.ArgumentList.Add("Bypass");
-            process.StartInfo.ArgumentList.Add("-Command");
-            process.StartInfo.ArgumentList.Add(BuildCommand());
-
-            process.OutputDataReceived += (_, e) => Capture(e.Data);
-            process.ErrorDataReceived += (_, e) => Capture(e.Data);
-
-            if (!process.Start())
-                return new WebBridgeInstallResult(false, "无法启动 PowerShell。");
-
-            process.BeginOutputReadLine();
-            process.BeginErrorReadLine();
-
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            timeout.CancelAfter(TimeSpan.FromMinutes(5));
-            try
-            {
-                await process.WaitForExitAsync(timeout.Token).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException)
-            {
-                TryKill(process);
-                return new WebBridgeInstallResult(false, "配置超时。", log.ToString());
+                response.EnsureSuccessStatusCode();
+                if (!await DownloadVerifiedAsync(response.Content, temp, timeout.Token).ConfigureAwait(false))
+                    return new WebBridgeInstallResult(false, "下载的文件校验失败，已放弃安装。");
             }
 
-            var installed = WebBridgeAddress.IsInstalled;
-            return installed
-                ? new WebBridgeInstallResult(true, null, log.ToString())
-                : new WebBridgeInstallResult(false, "安装脚本已结束，但未找到本地服务。", log.ToString());
+            File.Move(temp, destination, overwrite: true);
+            progress?.Report("正在启动本地服务…");
+            await WebBridgeClient.TryStartInstalledDaemonAsync(ct).ConfigureAwait(false);
+            return new WebBridgeInstallResult(true);
         }
-        catch (Exception ex)
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
-            return new WebBridgeInstallResult(false, ex.Message, log.ToString());
+            return new WebBridgeInstallResult(false, "配置超时。");
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return new WebBridgeInstallResult(false, ex.Message);
+        }
+        finally
+        {
+            try { File.Delete(temp); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
         }
     }
 
-    private static void TryKill(Process process)
+    private static async Task<bool> DownloadVerifiedAsync(HttpContent content, string path, CancellationToken ct)
     {
-        try { if (!process.HasExited) process.Kill(entireProcessTree: true); }
-        catch { /* already gone */ }
+        if (content.Headers.ContentLength > MaxBytes) return false;
+
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        await using var body = await content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+        await using var file = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None);
+        var buffer = new byte[81920];
+        long total = 0;
+        int read;
+        while ((read = await body.ReadAsync(buffer, ct).ConfigureAwait(false)) > 0)
+        {
+            total += read;
+            if (total > MaxBytes) return false;
+            hash.AppendData(buffer, 0, read);
+            await file.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
+        }
+
+        return string.Equals(Convert.ToHexString(hash.GetHashAndReset()), Sha256, StringComparison.OrdinalIgnoreCase);
     }
 }
 
-public sealed record WebBridgeInstallResult(bool Success, string? Error = null, string? Log = null);
+public sealed record WebBridgeInstallResult(bool Success, string? Error = null);

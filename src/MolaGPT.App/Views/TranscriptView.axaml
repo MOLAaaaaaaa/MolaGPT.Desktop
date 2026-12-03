@@ -281,6 +281,12 @@
       </Border>
     </DataTemplate>
 
+    <DataTemplate DataType="r:SlidesCardRow">
+      <Border Classes="assistantcol">
+        <r:SlidesCardView Row="{Binding}" />
+      </Border>
+    </DataTemplate>
+
     <DataTemplate DataType="r:UiBlockRow">
       <Border Classes="assistantcol">
         <r:MolaUiBlockView Row="{Binding}" />
@@ -596,6 +602,8 @@
               <Button Classes="textlink"
                       IsVisible="{Binding Message.IsWorkContinuationAvailable}"
                       Content="继续任务" Click="OnResumePausedWork" />
+              <Button Classes="textlink" IsVisible="{Binding Message.HasRawErrorDetails}"
+                      Content="查看原始错误" Click="OnRawError" />
               <Button Classes="textlink"
                       IsVisible="{Binding Message.HasErrorAction}"
                       IsEnabled="{Binding Message.ActionErrorButtonEnabled}"

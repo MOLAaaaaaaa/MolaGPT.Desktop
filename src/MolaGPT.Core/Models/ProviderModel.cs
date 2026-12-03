@@ -120,7 +120,18 @@ public static class ThinkingParamKindInference
             || uri.Scheme != "https" || uri.Port != 443 || uri.UserInfo.Length != 0)
             return null;
         if (modelId.Contains("-non-reasoning", StringComparison.OrdinalIgnoreCase)) return null;
-        var leaf = (ModelCapabilityCatalog.Find(modelId)?.CanonicalId ?? modelId).ToLowerInvariant().Split('/')[^1];
+        var known = ModelCapabilityCatalog.Find(modelId);
+        if ((uri.Host == "api.openai.com" || uri.Host == "openrouter.ai"
+                && modelId.StartsWith("openai/", StringComparison.OrdinalIgnoreCase))
+            && known is { NativeEfforts.Length: > 0 }
+            && known.CanonicalId.StartsWith("openai/", StringComparison.Ordinal))
+        {
+            var levels = known.NativeEfforts;
+            return new(ThinkingParamKind.OpenAiReasoningEffort, levels,
+                DefaultEffort: levels.Contains("high") ? "high" : ThinkingEffortLevels.MinimumEnabled(levels),
+                Mandatory: !levels.Contains("none"));
+        }
+        var leaf = (known?.CanonicalId ?? modelId).ToLowerInvariant().Split('/')[^1];
         if (uri.Host == "api.deepseek.com" && (modelId.Equals("deepseek-flash", StringComparison.OrdinalIgnoreCase)
                 || leaf.StartsWith("deepseek-v4.1-flash", StringComparison.Ordinal)))
             return new(ThinkingParamKind.DeepSeekV4, ["low", "high", "max"], DefaultEffort: "high");

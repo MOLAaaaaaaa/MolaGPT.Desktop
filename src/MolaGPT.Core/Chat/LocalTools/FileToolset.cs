@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Text;
 using System.Text.RegularExpressions;
+using MolaGPT.Core.Chat.Tools;
 
 namespace MolaGPT.Core.Chat.LocalTools;
 
@@ -35,6 +36,11 @@ internal static class FileToolset
 
     private const int MaxGrepFileBytes = 4 * 1024 * 1024;
 
+    /// <summary>Per-line match budget. The pattern comes from the model, and one
+    /// catastrophic backtrack on one long line would otherwise outlast the whole
+    /// traversal budget, which is only checked between files.</summary>
+    private static readonly TimeSpan GrepMatchTimeout = TimeSpan.FromMilliseconds(200);
+
     // Traversal budget (Glob/Grep). A large scope (e.g. C:\) would otherwise
     // walk the whole disk; we stop early and return a partial result flagged
     // timed_out/truncated so the model narrows its scope. The CancellationToken
@@ -48,7 +54,7 @@ internal static class FileToolset
     private static string ReadTextShared(string path)
     {
         // Python task logs stay open for writing until the process exits.
-        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        using var stream = new FileStream(WorkspaceScope.RequireUnchangedPath(path), FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
         using var reader = new StreamReader(stream, Encoding.UTF8);
         return reader.ReadToEnd();
     }
@@ -97,12 +103,13 @@ internal static class FileToolset
         int? limit,
         IReadOnlyList<string> deniedPrefixes,
         string? workspaceRoot = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string? approvedPath = null)
     {
         if (string.IsNullOrWhiteSpace(path))
             return Error("read_file 需要 path 参数。");
 
-        var full = ResolveAndGuard(path!, deniedPrefixes, workspaceRoot, File.Exists, out var denyError);
+        var full = ResolveAndGuard(path!, deniedPrefixes, workspaceRoot, approvedPath, out var denyError);
         if (full is null)
             return denyError!;
 
@@ -153,12 +160,13 @@ internal static class FileToolset
         int? limit,
         IReadOnlyList<string> deniedPrefixes,
         string? workspaceRoot = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string? approvedPath = null)
     {
         if (string.IsNullOrWhiteSpace(pattern))
             return Error("glob_files 需要 pattern 参数（如 **/*.cs）。");
 
-        var root = ResolveRoot(path, deniedPrefixes, workspaceRoot, out var denyError);
+        var root = ResolveRoot(path, deniedPrefixes, workspaceRoot, approvedPath, out var denyError);
         if (root is null)
             return denyError!;
 
@@ -221,12 +229,13 @@ internal static class FileToolset
         string? workspaceRoot = null,
         CancellationToken ct = default,
         bool literal = false,
-        int? context = null)
+        int? context = null,
+        string? approvedPath = null)
     {
         if (string.IsNullOrWhiteSpace(pattern))
             return Error("grep_files 需要 pattern 参数。");
 
-        var root = ResolveRoot(path, deniedPrefixes, workspaceRoot, out var denyError);
+        var root = ResolveRoot(path, deniedPrefixes, workspaceRoot, approvedPath, out var denyError);
         if (root is null)
             return denyError!;
 
@@ -237,7 +246,7 @@ internal static class FileToolset
         {
             var opts = RegexOptions.Compiled | RegexOptions.CultureInvariant;
             if (ignoreCase) opts |= RegexOptions.IgnoreCase;
-            regex = new Regex(literal ? Regex.Escape(pattern!) : pattern!, opts);
+            regex = new Regex(literal ? Regex.Escape(pattern!) : pattern!, opts, GrepMatchTimeout);
         }
         catch (Exception ex)
         {
@@ -316,6 +325,10 @@ internal static class FileToolset
                 matches = hits.ToArray()
             };
         }
+        catch (RegexMatchTimeoutException)
+        {
+            return Error("正则表达式匹配超时，请改用更简单的模式（避免嵌套量词），或设置 literal=true 按字面搜索。");
+        }
         catch (Exception ex)
         {
             return Error($"搜索失败：{ex.Message}");
@@ -339,8 +352,8 @@ internal static class FileToolset
         {
             return toolName switch
             {
-                "read_file" => raw is null ? null : ResolvePath(raw, workspaceRoot, File.Exists),
-                "glob_files" or "grep_files" => ResolveDirectory(raw, workspaceRoot),
+                "read_file" => raw is null ? null : WorkspaceScope.ResolveLinks(ResolvePath(raw, workspaceRoot, File.Exists)),
+                "glob_files" or "grep_files" => WorkspaceScope.ResolveLinks(ResolveDirectory(raw, workspaceRoot)),
                 _ => null
             };
         }
@@ -358,13 +371,23 @@ internal static class FileToolset
         string path,
         IReadOnlyList<string> denied,
         string? workspaceRoot,
-        Func<string, bool> exists,
+        string? approvedPath,
         out object? error)
     {
         error = null;
-        string full;
-        try { full = ResolvePath(path.Trim().Trim('"', '\''), workspaceRoot, exists); }
+        string? full;
+        try
+        {
+            full = approvedPath is null
+                ? WorkspaceScope.ResolveLinks(ResolvePath(path.Trim().Trim('"', '\''), workspaceRoot, File.Exists))
+                : WorkspaceScope.RequireUnchangedPath(approvedPath);
+        }
         catch (Exception ex) { error = Error($"无效路径：{ex.Message}"); return null; }
+        if (full is null)
+        {
+            error = Error("路径经过无法安全解析的链接（网络位置或链接层级过深），已拒绝读取。");
+            return null;
+        }
 
         if (IsDenied(full, denied))
         {
@@ -374,16 +397,27 @@ internal static class FileToolset
         return full;
     }
 
-    private static string? ResolveRoot(string? path, IReadOnlyList<string> denied, string? workspaceRoot, out object? error)
+    private static string? ResolveRoot(
+        string? path, IReadOnlyList<string> denied, string? workspaceRoot, string? approvedPath, out object? error)
     {
         error = null;
         var raw = string.IsNullOrWhiteSpace(path)
             ? null
             : path!.Trim().Trim('"', '\'');
 
-        string full;
-        try { full = ResolveDirectory(raw, workspaceRoot); }
+        string? full;
+        try
+        {
+            full = approvedPath is null
+                ? WorkspaceScope.ResolveLinks(ResolveDirectory(raw, workspaceRoot))
+                : WorkspaceScope.RequireUnchangedPath(approvedPath);
+        }
         catch (Exception ex) { error = Error($"无效路径：{ex.Message}"); return null; }
+        if (full is null)
+        {
+            error = Error("路径经过无法安全解析的链接（网络位置或链接层级过深），已拒绝读取。");
+            return null;
+        }
 
         if (!Directory.Exists(full))
         {
@@ -468,6 +502,9 @@ internal static class FileToolset
         return true;
     }
 
+    /// <param name="fullPath">Already link-resolved. Each prefix is compared both
+    /// as written and link-resolved, so a denied file reached through a junction
+    /// in its own parent folders is still denied.</param>
     private static bool IsDenied(string fullPath, IReadOnlyList<string> denied)
     {
         if (denied.Count == 0) return false;
@@ -475,13 +512,22 @@ internal static class FileToolset
         foreach (var prefix in denied)
         {
             if (string.IsNullOrWhiteSpace(prefix)) continue;
-            string full;
-            try { full = Path.GetFullPath(prefix.Trim()).Replace('\\', '/').TrimEnd('/'); }
+            string written;
+            string? resolved;
+            try
+            {
+                written = Path.GetFullPath(prefix.Trim());
+                resolved = WorkspaceScope.ResolveLinks(written);
+            }
             catch { continue; }
-            if (full.Length == 0) continue;
-            if (normalized.Equals(full, StringComparison.OrdinalIgnoreCase)
-                || normalized.StartsWith(full + "/", StringComparison.OrdinalIgnoreCase))
-                return true;
+            foreach (var form in resolved is null ? [written] : new[] { written, resolved })
+            {
+                var full = form.Replace('\\', '/').TrimEnd('/');
+                if (full.Length == 0) continue;
+                if (normalized.Equals(full, StringComparison.OrdinalIgnoreCase)
+                    || normalized.StartsWith(full + "/", StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
         }
         return false;
     }
@@ -500,20 +546,32 @@ internal static class FileToolset
             if (name is "node_modules" or ".git" or "bin" or "obj" or ".vs" or "__pycache__")
                 continue;
 
-            string[] subDirs;
-            try { subDirs = Directory.GetDirectories(dir); }
-            catch { subDirs = Array.Empty<string>(); }
-            foreach (var sub in subDirs) stack.Push(sub);
-
-            string[] files;
-            try { files = Directory.GetFiles(dir); }
+            FileSystemInfo[] entries;
+            try { entries = new DirectoryInfo(WorkspaceScope.RequireUnchangedPath(dir)).GetFileSystemInfos(); }
             catch { continue; }
+
+            // Links are not followed: one inside the root can lead anywhere on
+            // disk, and the walk is only allowed the tree it was given.
+            var files = new List<string>();
+            foreach (var entry in entries)
+            {
+                if (entry.Attributes.HasFlag(FileAttributes.ReparsePoint) && IsLink(entry)) continue;
+                if (entry is DirectoryInfo) stack.Push(entry.FullName);
+                else files.Add(entry.FullName);
+            }
+
             foreach (var file in files)
             {
                 if (limit.ShouldStop()) yield break;
                 yield return file;
             }
         }
+    }
+
+    private static bool IsLink(FileSystemInfo entry)
+    {
+        try { return entry.LinkTarget is not null; }
+        catch { return true; }
     }
 
     /// <summary>Translates a glob (supporting <c>**</c>, <c>*</c>, <c>?</c>) to a

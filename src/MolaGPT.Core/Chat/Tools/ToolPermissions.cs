@@ -152,6 +152,10 @@ public interface IToolGrantStore
     /// analyzer needing to learn about grants at all.
     /// </summary>
     IReadOnlyCollection<string> WritablePathPrefixes { get; }
+
+    /// <summary>Every granted prefix, read-only or read-write: what the Python
+    /// tool may read beyond its own workspace.</summary>
+    IReadOnlyCollection<string> ReadablePathPrefixes { get; }
 }
 
 /// <summary>
@@ -193,8 +197,20 @@ public static class ToolApprovalPolicy
         request.Capabilities.HasFlag(ToolCapability.Write)
         || request.Capabilities.HasFlag(ToolCapability.Destructive);
 
+    /// <summary>
+    /// Calls that are confirmed every time: nothing remembered answers them, and
+    /// the dialog offers no way to remember them. A grant is stored by tool name,
+    /// so letting one cover a destructive call would mean an earlier "始终允许"
+    /// for that tool silently approves a delete it never showed.
+    /// </summary>
+    public static bool OneCallOnly(ToolApprovalRequest request) =>
+        request.AlwaysAsk
+        || request.HumanOnly
+        || request.Capabilities.HasFlag(ToolCapability.Destructive);
+
     public static bool IsGranted(ToolApprovalRequest request, IToolGrantStore grants)
     {
+        if (request.HumanOnly || request.Capabilities.HasFlag(ToolCapability.Destructive)) return false;
         var outside = request.Capabilities.HasFlag(ToolCapability.OutsideWorkspace);
         if (outside
             && request.ResolvedPath is { Length: > 0 } path

@@ -77,15 +77,19 @@ public partial class SettingsWindow
     private void UpdateChatGptUi()
     {
         var chatGpt = EditingChatGpt;
-        PART_ProviderApiOptions.IsVisible = !chatGpt;
+        // A MolaGPT account row hides the same fields: the account supplies address and key.
+        var accountSource = chatGpt || EditingMola;
+        PART_ProviderApiOptions.IsVisible = !accountSource;
         PART_ChatGptPanel.IsVisible = chatGpt;
-        PART_ProviderHttpsRow.IsVisible = !chatGpt;
-        PART_ProviderBaseUrlField.IsVisible = !chatGpt;
-        PART_ProviderApiPathField.IsVisible = !chatGpt;
-        PART_ProviderEndpointPreview.IsVisible = !chatGpt;
-        PART_ProviderApiKeyField.IsVisible = !chatGpt;
-        PART_ProviderHeadersField.IsVisible = !chatGpt;
-        PART_TestProvider.IsVisible = !chatGpt;
+        PART_ProviderHttpsRow.IsVisible = !accountSource;
+        PART_ProviderBaseUrlField.IsVisible = !accountSource;
+        PART_ProviderApiPathField.IsVisible = !accountSource;
+        PART_ProviderEndpointPreview.IsVisible = !accountSource;
+        PART_ProviderApiKeyField.IsVisible = !accountSource;
+        PART_ProviderHeadersField.IsVisible = !accountSource;
+        PART_TestProvider.IsVisible = !accountSource;
+        UpdateMolaSourceVisibility();
+        UpdateMolaUi();
         if (!chatGpt) return;
 
         var account = ChatGpt;

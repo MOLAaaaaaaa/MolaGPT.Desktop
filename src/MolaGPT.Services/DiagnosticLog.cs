@@ -28,6 +28,19 @@ public static class DiagnosticLog
             Interlocked.Increment(ref _dropped);
     }
 
+    public static void WriteFailure(string tag, string operation, Exception error)
+    {
+        // Exception messages from renderers and HTTP clients can contain document data or paths.
+        var details = new StringBuilder(operation);
+        for (Exception? cause = error; cause is not null; cause = cause.InnerException)
+        {
+            details.Append($" type={cause.GetType().FullName} hresult=0x{cause.HResult:X8}");
+            if (cause is HttpRequestException { StatusCode: { } status }) details.Append($" http={(int)status}");
+            details.AppendLine().Append(new System.Diagnostics.StackTrace(cause, fNeedFileInfo: false));
+        }
+        Write(tag, details.ToString());
+    }
+
     public static void Flush()
     {
         _ = Worker.Value;
@@ -161,6 +174,7 @@ public static class DiagnosticLog
         "pi-work" or "pi-runtime" or "pi-byok" or "pi-sidecar" or "mcp" or "agentrelay" or "remotework" => "agent",
         "attachments" or "memory" or "sync" => "storage",
         "avalonia" or "rendering" or "canvas" or "images" or "selection" => "ui",
+        "slides" => "slides",
         "performance" => "performance",
         _ => "app"
     };

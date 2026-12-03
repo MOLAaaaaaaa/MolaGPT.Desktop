@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.IO.Compression;
 using System.Text;
 using System.Text.Json.Nodes;
+using MolaGPT.Core.Disk;
 
 namespace MolaGPT.Core.Models;
 
@@ -10,6 +11,9 @@ public sealed record ImportedCharacter(string Name, string SystemPrompt, Persona
 public static class CharacterCardReader
 {
     internal static ReadOnlySpan<byte> PngSignature => [137, 80, 78, 71, 13, 10, 26, 10];
+
+    /// <summary>Largest card.json or avatar read out of a character package.</summary>
+    private const int MaxPackageEntryBytes = 32 * 1024 * 1024;
 
     public static ImportedCharacter Read(byte[] bytes)
     {
@@ -72,10 +76,7 @@ public static class CharacterCardReader
                 using var zip = new ZipArchive(new MemoryStream(bytes), ZipArchiveMode.Read);
                 var entry = zip.GetEntry(uri["embeded://".Length..])
                     ?? throw new InvalidDataException("角色卡的头像资源不存在。");
-                using var input = entry.Open();
-                using var output = new MemoryStream();
-                input.CopyTo(output);
-                avatar = output.ToArray();
+                avatar = ZipLimits.ReadEntry(entry, MaxPackageEntryBytes);
             }
         }
         return new ImportedCharacter(name, Text(data, "system_prompt"), profile, avatar);
@@ -89,8 +90,7 @@ public static class CharacterCardReader
         {
             using var zip = new ZipArchive(new MemoryStream(bytes), ZipArchiveMode.Read);
             var entry = zip.GetEntry("card.json") ?? throw new InvalidDataException("角色包缺少 card.json。");
-            using var stream = entry.Open();
-            using var reader = new StreamReader(stream, Encoding.UTF8);
+            using var reader = new StreamReader(new MemoryStream(ZipLimits.ReadEntry(entry, MaxPackageEntryBytes)), Encoding.UTF8);
             json = reader.ReadToEnd();
         }
         else json = Encoding.UTF8.GetString(bytes).TrimStart('\uFEFF');

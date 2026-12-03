@@ -77,7 +77,7 @@ public sealed class MolaGptStreamDecoder
         {
             var root = document?.RootElement ?? default;
             if (ChatApiErrorHelper.ReadBusinessError(root, frame.EventName) is { } error)
-                throw new ChatRequestException(error);
+                throw new ChatRequestException(ChatApiErrorHelper.WithRawDetails(error, frame.Data));
             if (frame.DataLines == 0 || string.IsNullOrWhiteSpace(frame.Data)) return null;
             if (root.ValueKind != JsonValueKind.Object)
                 return new ChatChunk(RawJson: frame.Data);
@@ -85,7 +85,8 @@ public sealed class MolaGptStreamDecoder
 
             _responses.TryMapControl(root, out var responseFinish, out var responseUsage, out var responseError, frame.EventName);
             if (responseError is not null)
-                throw new ChatRequestException(ChatApiErrorHelper.ReadProviderError(responseError));
+                throw new ChatRequestException(ChatApiErrorHelper.WithRawDetails(
+                    ChatApiErrorHelper.ReadProviderError(responseError), frame.Data));
             _responses.TryMap(root, out var responseText, out var responseThinking, frame.EventName);
 
             string? choiceFinish = null, choiceText = null, choiceThinking = null;

@@ -40,15 +40,24 @@ internal sealed class CanvasTraffic
 /// <summary>
 /// Serves canvas documents and polices everything a page tries to reach.
 ///
-/// Each artifact gets its own origin (<c>https://c-{key}.mola-canvas.example</c>)
-/// served from memory. A real origin is what makes localStorage work — a page
-/// loaded with NavigateToString has an opaque origin and every storage call
-/// throws — and a per-artifact one keeps two pages' storage apart. The CSP
-/// travels as a response header, ahead of anything the page itself declares.
+/// Each artifact gets its own origin (<c>https://c-{key}.example</c>) served
+/// from memory. A real origin is what makes localStorage work — a page loaded
+/// with NavigateToString has an opaque origin and every storage call throws —
+/// and a per-artifact one keeps two pages' storage apart. The CSP travels as a
+/// response header, ahead of anything the page itself declares.
+///
+/// One label directly under <c>.example</c>, so every artifact is its own site.
+/// Under a shared parent (they used to be <c>c-{key}.mola-canvas.example</c>) a
+/// page could set a cookie for the parent domain and every other artifact, in
+/// any conversation, would read it; a cookie for a bare <c>.example</c> is
+/// refused like any other public suffix. Separate sites also get separate
+/// renderer processes, so one hung page does not stall the next.
 /// </summary>
 internal sealed class CanvasSandbox
 {
-    public const string HostSuffix = ".mola-canvas.example";
+    public const string HostSuffix = ".example";
+    private const string LegacyHostSuffix = ".mola-canvas.example";
+    private const string StorageMigrationPath = "/.mola-storage-migration";
 
     private static readonly string CdnSources = string.Join(' ', CdnProxy.AllowedHosts.Select(h => "https://" + h));
 
@@ -157,34 +166,98 @@ internal sealed class CanvasSandbox
     /// survives new versions and app restarts.</param>
     /// <returns>Completes when the page's DOM is ready — the point where
     /// showing it no longer means showing an empty rectangle.</returns>
-    public Task Show(string originKey, string html)
+    public async Task Show(string originKey, string html)
     {
-        if (_core is null) return Task.CompletedTask;
+        if (_core is not { } core) return;
         CancelPageRequests();
         _pageRequests = new CancellationTokenSource();
+        var ct = _pageRequests.Token;
         var host = "c-" + originKey + HostSuffix;
-        _currentHtml = html;
+        _currentHtml = null;
         _currentHost = host;
         Traffic = new CanvasTraffic();
         TrafficChanged?.Invoke(this, EventArgs.Empty);
 
+        await ImportLegacyStorageAsync(core, originKey, host, ct);
+        if (ct.IsCancellationRequested) return;
+
+        _currentHtml = html;
+        // The query only defeats the page cache; the document is served from memory.
+        await Navigate(core, $"https://{host}/?v={++_navigationSequence}");
+    }
+
+    private Task Navigate(CoreWebView2 core, string url)
+    {
         _loading?.TrySetResult();
         var loading = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         _loading = loading;
-        // The query only defeats the page cache; the document is served from memory.
-        _currentUrl = $"https://{host}/?v={++_navigationSequence}";
+        _currentUrl = url;
         _navigationId = null;
-        _core.Navigate(_currentUrl);
+        core.Navigate(url);
         return loading.Task;
+    }
+
+    private async Task ImportLegacyStorageAsync(CoreWebView2 core, string key, string host, CancellationToken ct)
+    {
+        // Keep the marker beside the browser profile, where clearing an individual
+        // page's localStorage cannot cause deliberately deleted data to reappear.
+        var markers = Path.Combine(core.Environment.UserDataFolder, "mola-storage-migrations");
+        var marker = Path.Combine(markers, host);
+        if (File.Exists(marker)) return;
+
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(TimeSpan.FromSeconds(5));
+        var token = timeout.Token;
+        try
+        {
+            // Load empty, first-party documents so no artifact script runs during
+            // the copy and each page sees its own unpartitioned localStorage.
+            var legacyUrl = $"https://c-{key}{LegacyHostSuffix}{StorageMigrationPath}?v={++_navigationSequence}";
+            await Navigate(core, legacyUrl).WaitAsync(token);
+            token.ThrowIfCancellationRequested();
+            var json = await core.ExecuteScriptAsync(
+                $"location.href === {JsonSerializer.Serialize(legacyUrl)} " +
+                "? Object.keys(localStorage).map(key => [key, localStorage.getItem(key)]) : null").WaitAsync(token);
+            using var entries = JsonDocument.Parse(json);
+            if (entries.RootElement.ValueKind != JsonValueKind.Array) return;
+            if (entries.RootElement.GetArrayLength() > 0)
+            {
+                var newUrl = $"https://{host}{StorageMigrationPath}?v={++_navigationSequence}";
+                await Navigate(core, newUrl).WaitAsync(token);
+                token.ThrowIfCancellationRequested();
+                var values = JsonSerializer.Serialize(entries.RootElement);
+                var copied = await core.ExecuteScriptAsync(
+                    $"(() => {{ if (location.href !== {JsonSerializer.Serialize(newUrl)}) return false; " +
+                    $"for (const [key, value] of {values}) " +
+                    "if (localStorage.getItem(key) === null) localStorage.setItem(key, value); return true; })()")
+                    .WaitAsync(token);
+                if (copied != "true") return;
+            }
+
+            token.ThrowIfCancellationRequested();
+            Directory.CreateDirectory(markers);
+            File.WriteAllText(marker, string.Empty);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException
+            or InvalidOperationException or System.Runtime.InteropServices.COMException)
+        {
+            Debug.WriteLine($"Canvas storage migration failed: {ex.Message}");
+        }
     }
 
     private void OnPageLoaded(ulong navigationId)
     {
         // Only the page that was asked for: the about:blank a hidden canvas
         // navigated to can finish after the next page has been requested.
-        if (_core is null || _currentHost is null || navigationId != _navigationId) return;
-        if (!Uri.TryCreate(_core.Source, UriKind.Absolute, out var source)
-            || !string.Equals(source.Host, _currentHost, StringComparison.OrdinalIgnoreCase)) return;
+        if (_core is null || navigationId != _navigationId) return;
+        if (_currentHtml is null)
+        {
+            if (!string.Equals(_core.Source, _currentUrl, StringComparison.Ordinal)) return;
+        }
+        else if (!Uri.TryCreate(_core.Source, UriKind.Absolute, out var source)
+                 || !string.Equals(source.Host, _currentHost, StringComparison.OrdinalIgnoreCase)) return;
+
         _loading?.TrySetResult();
     }
 
@@ -391,6 +464,13 @@ window.__molaTheme=function(t){var r=document.documentElement;r.style.colorSchem
     private CoreWebView2WebResourceResponse ServeLocal(CoreWebView2 core, Uri uri)
     {
         var path = uri.AbsolutePath;
+        if (path == StorageMigrationPath && _currentHtml is null && uri.AbsoluteUri == _currentUrl)
+        {
+            return core.Environment.CreateWebResourceResponse(
+                new MemoryStream("<!doctype html><meta charset=utf-8>"u8.ToArray()), 200, "OK",
+                "Content-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nContent-Security-Policy: default-src 'none'");
+        }
+
         if (path is "/" or "/index.html" && _currentHtml is { } html
             && string.Equals(uri.Host, _currentHost, StringComparison.OrdinalIgnoreCase))
         {
@@ -424,6 +504,8 @@ window.__molaTheme=function(t){var r=document.documentElement;r.style.colorSchem
         if (uri.Host.EndsWith(HostSuffix, StringComparison.OrdinalIgnoreCase))
         {
             if (string.Equals(e.Uri, _currentUrl, StringComparison.Ordinal)) _navigationId = e.NavigationId;
+            else if (_currentHtml is null || !string.Equals(uri.Host, _currentHost, StringComparison.OrdinalIgnoreCase))
+                e.Cancel = true;
             return;
         }
         if (e.Uri.StartsWith("about:blank", StringComparison.OrdinalIgnoreCase)) return;

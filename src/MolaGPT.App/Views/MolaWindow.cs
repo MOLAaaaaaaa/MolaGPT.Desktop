@@ -19,6 +19,14 @@ public class MolaWindow : Window
         set => SetValue(NotificationContentProperty, value);
     }
 
+    /// <summary>
+    /// Whether in-app notification banners can be layered over this window.
+    /// Windows whose client area is a native child HWND (such as WebView2)
+    /// return false so notifications stay visible on the main window instead
+    /// of being hidden behind the native surface.
+    /// </summary>
+    public virtual bool SupportsNotificationOverlay => true;
+
     private const double HighDensityRenderScaling = 2d;
     private const uint WmNcCalcSize = 0x0083;
     private const uint WmNcPaint = 0x0085;

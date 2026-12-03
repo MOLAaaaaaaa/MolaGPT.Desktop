@@ -199,6 +199,7 @@ internal sealed class NotificationRouter : IDisposable
 
     private void SelectHost(MolaWindow window)
     {
+        if (!window.SupportsNotificationOverlay) window = _window;
         if (ReferenceEquals(window, _hostWindow)) return;
         _hostWindow.Closed -= OnHostWindowClosed;
         var nextHost = window.NotificationContent;

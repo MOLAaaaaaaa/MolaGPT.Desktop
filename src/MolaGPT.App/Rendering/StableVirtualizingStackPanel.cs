@@ -396,6 +396,7 @@ public sealed class StableVirtualizingStackPanel : VirtualizingPanel
         ActionRow => 40,
         ProseRow => 72,
         ArtifactFenceRow => 72,
+        SlidesCardRow => 76,
         // A plot or chart is a fixed-height component; guessing low makes the
         // extent jump when a conversation full of them scrolls into view.
         UiBlockRow => 420,

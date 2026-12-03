@@ -31,7 +31,8 @@ namespace MolaGPT.Core.Chat.Agents.Pi;
 public sealed class PiWorkLlmShim : IDisposable
 {
     // Inspect the same SSE bytes that are relayed to Pi. Never alter the wire stream.
-    private sealed class WorkStreamErrorObserver(Action<ChatRequestError?>? report)
+    private sealed class WorkStreamErrorObserver(Action<ChatRequestError?> report, string? requestId,
+        string? credential, bool observeLegacyQuota)
     {
         private readonly SseEventParser _parser = new(64 * 1024, 64 * 1024, skipOversized: true);
         private bool _reported;
@@ -50,7 +51,7 @@ public sealed class PiWorkLlmShim : IDisposable
         {
             if (_reported) return;
             _reported = true;
-            report?.Invoke(error);
+            report(error);
         }
 
         private void ObserveLegacyText(JsonElement root)
@@ -81,7 +82,7 @@ public sealed class PiWorkLlmShim : IDisposable
 
         public void Feed(ReadOnlyMemory<byte> bytes)
         {
-            if (_reported || report is null) return;
+            if (_reported) return;
             foreach (var item in _parser.Feed(bytes))
             {
                 Observe(item);
@@ -99,19 +100,26 @@ public sealed class PiWorkLlmShim : IDisposable
                     Report(legacy);
                 return;
             }
+            if (!observeLegacyQuota && item.EventName is not ("error" or "mola_error" or "response.failed")
+                && !data.Contains("\"error\"", StringComparison.Ordinal)
+                && !data.Contains("\"mola_error\"", StringComparison.Ordinal)
+                && !data.Contains("\"failed\"", StringComparison.Ordinal)
+                && !data.Contains("\"response.failed\"", StringComparison.Ordinal))
+                return;
             ChatRequestError? error;
             try
             {
                 using var document = JsonDocument.Parse(data);
                 error = ChatApiErrorHelper.ReadBusinessError(document.RootElement, item.EventName);
-                if (error is null) ObserveLegacyText(document.RootElement);
+                if (error is null && observeLegacyQuota) ObserveLegacyText(document.RootElement);
             }
             catch (JsonException)
             {
                 error = item.EventName is "error" or "mola_error" or "response.failed"
                     ? ChatApiErrorHelper.ReadProviderError(data) : null;
             }
-            if (error is not null) Report(error);
+            if (error is not null)
+                Report(ChatApiErrorHelper.WithRawDetails(error, data, requestId: requestId, credential: credential));
         }
     }
 
@@ -158,7 +166,7 @@ public sealed class PiWorkLlmShim : IDisposable
         Action<ReadOnlyMemory<byte>>? RelayTap = null,
         CancellationToken TurnCancellation = default,
         IProgress<PendingStatusDelta>? WorkStatus = null,
-        Action<ChatRequestError?>? WorkError = null,
+        Action<ChatRequestError?>? ReportError = null,
         Func<ChatRequestError?>? ReadWorkError = null,
         ThinkingConfig? GeminiThinking = null,
         string? ProviderId = null);
@@ -299,7 +307,8 @@ public sealed class PiWorkLlmShim : IDisposable
         _log?.Invoke($"[llm-shim] request={requestId} started");
         try
         {
-            var url = ResolveUpstreamUrl(target, ctx.Request.Url);
+            var requestUrl = ctx.Request.Url;
+            var url = ResolveUpstreamUrl(target, requestUrl);
             if (url is null)
             {
                 ctx.Response.StatusCode = 404;
@@ -326,7 +335,8 @@ public sealed class PiWorkLlmShim : IDisposable
                 await WriteError(ctx, 413, "request exceeds 128 MiB").ConfigureAwait(false);
                 return;
             }
-            var preparedBody = RewriteBody(body, target);
+            var responses = requestUrl?.AbsolutePath.EndsWith("/responses", StringComparison.Ordinal) == true;
+            var preparedBody = RewriteBody(body, target, responses);
             if (target.AdaptBody is { } adapt
                 && System.Text.Json.Nodes.JsonNode.Parse(preparedBody) is System.Text.Json.Nodes.JsonObject adapted)
             {
@@ -381,6 +391,8 @@ public sealed class PiWorkLlmShim : IDisposable
                     .ConfigureAwait(false);
                 _log?.Invoke($"[llm-shim] request={requestId} attempt={attempt + 1} HTTP={(int)resp.StatusCode} headers_ms={System.Diagnostics.Stopwatch.GetElapsedTime(attemptStarted).TotalMilliseconds:F0}");
 
+                var upstreamRequestId = resp.Headers.TryGetValues("x-request-id", out var requestIds)
+                    ? requestIds.FirstOrDefault() ?? requestId : requestId;
                 ChatRequestError? workError = null;
                 if (official && !resp.IsSuccessStatusCode && resp.Content.Headers.ContentType?.MediaType == "application/json")
                 {
@@ -388,7 +400,10 @@ public sealed class PiWorkLlmShim : IDisposable
                     try
                     {
                         using var json = JsonDocument.Parse(error);
-                        workError = ChatApiErrorHelper.ReadBusinessError(json.RootElement, httpStatus: (int)resp.StatusCode, accountRequest: true);
+                        if (ChatApiErrorHelper.ReadBusinessError(json.RootElement, httpStatus: (int)resp.StatusCode,
+                                accountRequest: true) is { } parsedError)
+                            workError = ChatApiErrorHelper.WithRawDetails(parsedError, error, (int)resp.StatusCode,
+                                upstreamRequestId, token);
                     }
                     catch (JsonException) { }
 
@@ -415,10 +430,10 @@ public sealed class PiWorkLlmShim : IDisposable
                 }
 
                 await using var upstreamStream = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
-                var prefix = attempt == 0
+                var prefix = attempt == 0 || (!resp.IsSuccessStatusCode && target.ReportError is not null)
                     ? await ReadResponsePrefixAsync(upstreamStream, resp, ct).ConfigureAwait(false)
                     : (Bytes: Array.Empty<byte>(), UnsupportedImage: false);
-                if (prefix.UnsupportedImage && PiImageFallback.ReplaceImages(preparedBody) is { } textOnly)
+                if (attempt == 0 && prefix.UnsupportedImage && PiImageFallback.ReplaceImages(preparedBody) is { } textOnly)
                 {
                     preparedBody = textOnly.ToJsonString(RelaxedJson);
                     operationKey = Guid.NewGuid().ToString("N");
@@ -426,16 +441,35 @@ public sealed class PiWorkLlmShim : IDisposable
                     continue;
                 }
 
-                // The existing image-capability fallback is resolved before
-                // recording a terminal error. Never clear a previous error.
-                if (official && workError is not null) target.WorkError?.Invoke(workError);
+                // Resolve the image fallback before recording the response Pi will see.
+                if (target.ReportError is { } report)
+                {
+                    if (!resp.IsSuccessStatusCode)
+                    {
+                        var status = (int)resp.StatusCode;
+                        var raw = Encoding.UTF8.GetString(prefix.Bytes);
+                        workError ??= ChatApiErrorHelper.WithRawDetails(
+                            ChatApiErrorHelper.ReadProviderHttpError(raw, status), raw, status, upstreamRequestId, token);
+                    }
+                    report(workError);
+                }
+                // Pi also retries by matching text. A validation detail can mention
+                // an upstream error while still being a terminal 422.
+                if (!official && resp.StatusCode == HttpStatusCode.UnprocessableEntity
+                    && workError is { Type: "invalid_request" })
+                {
+                    outcome = "http_error";
+                    await WriteError(ctx, (int)resp.StatusCode, "Invalid request parameters.").ConfigureAwait(false);
+                    return;
+                }
                 ctx.Response.StatusCode = (int)resp.StatusCode;
                 ctx.Response.ContentType = resp.Content.Headers.ContentType?.ToString() ?? "text/event-stream";
                 ctx.Response.SendChunked = true;
                 var buffer = new byte[8192];
-                var errorObserver = official && resp.IsSuccessStatusCode
+                var errorObserver = target.ReportError is { } reportStreamError && resp.IsSuccessStatusCode
                     && resp.Content.Headers.ContentType?.MediaType == "text/event-stream"
-                    ? new WorkStreamErrorObserver(target.WorkError) : null;
+                    ? new WorkStreamErrorObserver(reportStreamError, upstreamRequestId, token, observeLegacyQuota: official)
+                    : null;
                 ReadOnlyMemory<byte> chunk = prefix.Bytes;
                 do
                 {
@@ -628,7 +662,7 @@ public sealed class PiWorkLlmShim : IDisposable
     /// are — the shim is what hides the real provider from it — and the failure is
     /// a 400 on the whole request rather than a degraded answer.
     /// </summary>
-    private string RewriteBody(string body, ForwardTarget target)
+    private string RewriteBody(string body, ForwardTarget target, bool responses)
     {
         var extra = target.ExtraBody;
         var dropKeys = target.DropBodyKeys;
@@ -641,7 +675,8 @@ public sealed class PiWorkLlmShim : IDisposable
         var hasGeneration = generation is not null
             && (generation.Temperature is not null || generation.TopP is not null || generation.MaxTokens is not null);
         var uncap = generation is { MaxTokens: null } && generation.Api != "anthropic-messages";
-        if (!hasExtra && !hasDrops && !hasGeneration && !uncap && !google && officialPath is null) return body;
+        if (!hasExtra && !hasDrops && !hasGeneration && !uncap && !google && !responses && officialPath is null)
+            return body;
         var parsed = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(body)
             ?? throw new JsonException("Pi 请求体为空。");
         var merged = parsed.ToDictionary(kv => kv.Key, kv => (object?)kv.Value, StringComparer.Ordinal);
@@ -656,6 +691,7 @@ public sealed class PiWorkLlmShim : IDisposable
         if (hasDrops)
             foreach (var key in dropKeys!) merged.Remove(key);
         OpenAiRequestParams.Apply(merged, officialPath);
+        if (responses) OpenAiRequestParams.RemoveEmptyAssistantItems(merged);
         if (target.GeminiThinking is { } config)
             GeminiRequestParams.Apply(merged, config, nativeGoogle, generation?.ReasoningEffort, generation?.UseThinking, extra);
         return JsonSerializer.Serialize(merged, RelaxedJson);

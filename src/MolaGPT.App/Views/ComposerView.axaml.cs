@@ -156,6 +156,8 @@ public partial class ComposerView : UserControl
 
     public void FocusInput() => PART_Input.Focus();
 
+    public void FocusInputAtEnd() => OnFocusRequested();
+
     /// <summary>
     /// A picture handed over from elsewhere in the window (the canvas's
     /// 「附图提问」). Goes through the same intake as a paste, so a model

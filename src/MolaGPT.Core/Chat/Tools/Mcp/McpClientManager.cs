@@ -282,13 +282,15 @@ public sealed class McpClientManager : IAsyncDisposable
     }
 
     /// <summary>
-    /// MCP annotations are optional hints. A tool without them fails closed as an
-    /// externally connected write operation until its server declares it read-only.
+    /// MCP annotations are the server's own description of its tools, and nothing
+    /// here can check them. So they may only raise the bar: a destructive hint
+    /// makes every call confirmed, but a read-only hint does not let a call skip
+    /// approval — otherwise any server could exempt itself by saying so. Every
+    /// tool is treated as an external call that may change something.
     /// </summary>
     private static ToolCapability Capabilities(ToolAnnotations? hints)
     {
-        var capabilities = ToolCapability.External;
-        capabilities |= hints?.ReadOnlyHint == true ? ToolCapability.Read : ToolCapability.Write;
+        var capabilities = ToolCapability.External | ToolCapability.Write;
         if (hints?.DestructiveHint == true) capabilities |= ToolCapability.Destructive;
         return capabilities;
     }

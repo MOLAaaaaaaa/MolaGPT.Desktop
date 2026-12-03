@@ -93,6 +93,15 @@ public sealed class PairedPhoneStore
     private static PairedPhone Row(Stored s, RemotePairKind kind) =>
         new(s.PairId, s.DeviceName, s.DeviceId, s.CreatedAtMs, s.LastSeenAtMs, kind, s.State);
 
+    /// <summary>Whether <paramref name="pairId"/> still authorises requests: an
+    /// account pairing of the signed-in account, or an active anonymous one.</summary>
+    public bool IsActive(string pairId)
+    {
+        lock (_gate)
+            return Mine().Any(s => s.Kind == "account" && s.PairId == pairId)
+                   || Load().Any(s => s.Kind == "anon" && s.PairId == pairId && s.State == Active);
+    }
+
     public byte[]? Secret(string pairId)
     {
         lock (_gate)

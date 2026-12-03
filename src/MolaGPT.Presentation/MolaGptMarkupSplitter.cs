@@ -85,7 +85,9 @@ public static partial class MolaGptMarkupSplitter
         string? FileTicket = null,
         string? Filename = null,
         bool PresentationPending = false,
-        int SourceOffset = -1);
+        int SourceOffset = -1,
+        string? SlidesId = null,
+        int? SlidesRevision = null);
 
     public sealed record ToolSearchChip(string Text, IReadOnlyList<string> Badges);
     public sealed record SteelMetaItem(string Text, string? IconClass);
@@ -423,6 +425,9 @@ public static partial class MolaGptMarkupSplitter
                 RetryTicket = ActionTicket(original.Source, "tool-download-retry"),
                 FileTicket = ActionTicket(original.Source, "tool-retry-file"),
                 Filename = ActionTicket(original.Source, "tool-retry-file", "data-filename"),
+                SlidesId = attrs.GetValueOrDefault("data-slides-id"),
+                SlidesRevision = int.TryParse(attrs.GetValueOrDefault("data-slides-revision"), out var revision) && revision > 0
+                    ? revision : null,
                 PresentationPending = original.ToolVariant is Variant.Completed or Variant.Success
             };
             if (!calls.TryGetValue(id, out var index))
@@ -451,7 +456,9 @@ public static partial class MolaGptMarkupSplitter
                 ErrorText = unit.ErrorText ?? previous.ErrorText,
                 RetryTicket = unit.RetryTicket ?? previous.RetryTicket,
                 FileTicket = unit.FileTicket ?? previous.FileTicket,
-                Filename = unit.Filename ?? previous.Filename
+                Filename = unit.Filename ?? previous.Filename,
+                SlidesId = unit.SlidesId ?? previous.SlidesId,
+                SlidesRevision = unit.SlidesRevision ?? previous.SlidesRevision
             };
         }
         units.Clear();

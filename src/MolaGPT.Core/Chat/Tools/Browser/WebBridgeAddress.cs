@@ -30,14 +30,20 @@ public static class WebBridgeAddress
     public static string RuntimeAddressPath =>
         Path.Combine(HomeDirectory(), ".kimi-webbridge", "daemon.addr");
 
-    /// <summary>The installed daemon binary, or null when WebBridge is not installed.</summary>
-    public static string? InstalledDaemonPath()
+    /// <summary>Where the daemon binary goes, whether or not it is there. Null
+    /// when there is no user profile to put it in.</summary>
+    public static string? DaemonInstallPath
     {
-        var home = HomeDirectory();
-        if (home.Length == 0) return null;
-        var exe = Path.Combine(home, ".kimi-webbridge", "bin", "kimi-webbridge.exe");
-        return File.Exists(exe) ? exe : null;
+        get
+        {
+            var home = HomeDirectory();
+            return home.Length == 0 ? null : Path.Combine(home, ".kimi-webbridge", "bin", "kimi-webbridge.exe");
+        }
     }
+
+    /// <summary>The installed daemon binary, or null when WebBridge is not installed.</summary>
+    public static string? InstalledDaemonPath() =>
+        DaemonInstallPath is { } exe && File.Exists(exe) ? exe : null;
 
     public static bool IsInstalled => InstalledDaemonPath() is not null;
 

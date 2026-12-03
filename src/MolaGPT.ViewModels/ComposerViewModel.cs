@@ -19,6 +19,7 @@ using MolaGPT.Core.Chat.Providers;
 using MolaGPT.Core.Chat.Tasks;
 using MolaGPT.Core.Models;
 using MolaGPT.Core.Runtime;
+using MolaGPT.Presentation;
 using MolaGPT.ViewModels.Services;
 
 namespace MolaGPT.ViewModels;
@@ -35,6 +36,7 @@ namespace MolaGPT.ViewModels;
 /// </summary>
 public sealed partial class ComposerViewModel : ObservableObject
 {
+    private readonly Action<string>? _slidesLog;
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsComposerPlaceholderVisible))]
     private string _text = string.Empty;
@@ -184,7 +186,8 @@ public sealed partial class ComposerViewModel : ObservableObject
         Services.MemoryService? memory = null,
         Services.MemoryConsolidator? consolidator = null,
         ApprovalModeState? approvalMode = null,
-        IActivityTracker? activity = null)
+        IActivityTracker? activity = null,
+        Action<string>? slidesLog = null)
     {
         _chat = chat;
         _backgroundStreams = backgroundStreams;
@@ -195,6 +198,7 @@ public sealed partial class ComposerViewModel : ObservableObject
         _personas = personas;
         _attachmentStore = attachmentStore;
         _activity = activity ?? NullActivityTracker.Instance;
+        _slidesLog = slidesLog;
         _skills = skills;
         _memory = memory;
         _consolidator = consolidator;
@@ -818,30 +822,92 @@ public sealed partial class ComposerViewModel : ObservableObject
     public void ClearAttachments() => Attachments.Clear();
 
     [RelayCommand(CanExecute = nameof(CanSend), AllowConcurrentExecutions = true)]
-    public async Task SendAsync()
+    public Task SendAsync() => SendCoreAsync(directPrompt: null, onTurnStarted: null);
+
+    /// <summary>
+    /// Starts a MolaGPT official chat turn immediately with an explicit prompt,
+    /// leaving the composer's draft text, attachments, and image-generation mode untouched.
+    /// Returns the run ID once attached and the local turn's eventual failure, if any.
+    /// </summary>
+    public async Task<(string RunId, Task<string?> Failure)> StartDirectPromptAsync(string text)
     {
-        if (!CanSend()) return;
+        if (string.IsNullOrWhiteSpace(text))
+            throw new InvalidOperationException("修改要求为空");
+        if (_chat.IsConversationLoading)
+            throw new InvalidOperationException("原对话正在加载，请稍后再试");
+        if (!CanStartTurnHere)
+            throw new InvalidOperationException("原对话正在生成回复，请等待当前回复完成后再试");
+        if (_chat.ActiveProvider?.Kind != ProviderKind.MolaGptProxy || _chat.ActiveModel is null)
+            throw new InvalidOperationException("请先切换到 MolaGPT 官方模型后再让 AI 修改");
+
+        var started = new TaskCompletionSource<BackgroundStreamTask>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _ = RunDirectPromptAsync(text.Trim(), started);
+        var turn = await started.Task;
+        return (turn.SessionId!, GetFailureAsync());
+
+        async Task<string?> GetFailureAsync()
+        {
+            await turn.Completion;
+            if (turn.CompletedSuccessfully) return null;
+            return turn.AssistantMessage.RequestError?.Message
+                ?? (turn.AssistantMessage.WasStopped ? "修改已停止" : "修改请求未完成，请在原对话查看");
+        }
+    }
+
+    public void ObserveCompletedServerRun(string conversationId, string runId)
+    {
+        if (StreamFor(conversationId) is { } turn && turn.SessionId == runId)
+            _ = turn.ReadCompletedReplyAsync?.Invoke();
+    }
+
+    private async Task RunDirectPromptAsync(string prompt, TaskCompletionSource<BackgroundStreamTask> started)
+    {
+        try
+        {
+            await SendCoreAsync(directPrompt: prompt, onTurnStarted: turn => started.TrySetResult(turn));
+            started.TrySetException(new InvalidOperationException("无法发起修改，请稍后重试"));
+        }
+        catch (Exception ex)
+        {
+            started.TrySetException(ex);
+        }
+    }
+
+    private async Task SendCoreAsync(string? directPrompt, Action<BackgroundStreamTask>? onTurnStarted)
+    {
+        var isDirect = directPrompt is not null;
+        if (isDirect)
+        {
+            if (!CanStartTurnHere || _chat.ActiveProvider?.Kind != ProviderKind.MolaGptProxy || _chat.ActiveModel is null)
+                return;
+        }
+        else if (!CanSend())
+        {
+            return;
+        }
         var navigation = _chat.NavigationToken;
         var sentByUser = !_sendingLeftover;
-        if (_chat.ActiveProvider is null || _chat.ActiveModel is null)
+        if (!isDirect && (_chat.ActiveProvider is null || _chat.ActiveModel is null))
         {
             if (EnsureAgentRuntimeAsync is null || !await EnsureAgentRuntimeAsync()) return;
         }
-        if (navigation.IsCancellationRequested || !CanSend()
+        if (navigation.IsCancellationRequested || (!isDirect && !CanSend())
             || _chat.ActiveProvider is not { } provider || _chat.ActiveModel is not { } model) return;
 
-        var isMolaGptImageGenerationSend = provider.Kind == ProviderKind.MolaGptProxy && IsImageGenerationMode;
+        var isMolaGptImageGenerationSend = !isDirect && provider.Kind == ProviderKind.MolaGptProxy && IsImageGenerationMode;
         var imageGenerationAspectRatio = isMolaGptImageGenerationSend ? ImageAspectRatio : null;
         var imageGenerationStyle = isMolaGptImageGenerationSend ? ImageStyle : null;
         var generateTitle = !_chat.Messages.Any(message => message.Role == ChatMessage.RoleUser)
             && provider.Kind != ProviderKind.MolaGptProxy;
         var memoryOverride = _pendingMemoryOverride;
         var conversationId = _chat.ConversationId ?? CreateWebCompatibleConversationId();
-        var artifactReferences = ArtifactReferences.ToList();
+        var artifactReferences = isDirect ? new List<ArtifactReferenceViewModel>() : ArtifactReferences.ToList();
         _chat.ConversationId = conversationId;
-        var userText = string.IsNullOrWhiteSpace(Text) && artifactReferences.Count > 0
-            ? "请在这一版的基础上继续完善。" : Text;
-        var outgoingAttachments = Attachments.ToList();
+        var userText = isDirect
+            ? directPrompt!
+            : string.IsNullOrWhiteSpace(Text) && artifactReferences.Count > 0
+                ? "请在这一版的基础上继续完善。" : Text;
+        var outgoingAttachments = isDirect ? new List<Attachment>() : Attachments.ToList();
         if (!await _chat.TrySaveAsync(() =>
         {
             _chat.EnsureRoleGreeting();
@@ -870,11 +936,15 @@ public sealed partial class ComposerViewModel : ObservableObject
         };
         using var turnLease = _activity.Acquire("chat-turn");
         AttachTurn(streamContext);
-        Text = string.Empty;
-        ArtifactReferences.Clear();
-        Attachments.Clear();
+        if (!isDirect)
+        {
+            Text = string.Empty;
+            ArtifactReferences.Clear();
+            Attachments.Clear();
+        }
         MessageSubmitted?.Invoke();
         if (sentByUser) _chat.RequestScrollToLatest();
+        onTurnStarted?.Invoke(streamContext);
 
         var summarizedTasks = new List<AgentTask>();
         var agentMessages = new List<AgentMessage>();
@@ -894,7 +964,8 @@ public sealed partial class ComposerViewModel : ObservableObject
                 .Select(m => new ChatMessage(
                     m.Role, BuildContentForHistory(m),
                     Attachments: backfillHistory && m.Role == ChatMessage.RoleUser ? BuildHistoryAttachments(m) : null,
-                    ReasoningContent: m.Role == ChatMessage.RoleAssistant ? m.Thinking : null))
+                    ReasoningContent: m.Role == ChatMessage.RoleAssistant ? m.Thinking : null,
+                    RoutesModelKey: m.RoutesModelKey))
                 .ToList();
             var maxTokens = ResolveRoleMaxTokens(model);
             var role = PrepareRolePrompt(assistantMsg, generationId, false, maxTokens);
@@ -1080,9 +1151,44 @@ public sealed partial class ComposerViewModel : ObservableObject
         var accountGeneration = proxy?.AccountSessionGeneration;
         string? route = null;
         if (proxy is not null)
-            request = request with { ResolvedEndpoint = endpoint => route = endpoint };
+        {
+            assistant.RoutesModelKey = null;
+            request = request with
+            {
+                ResolvedEndpoint = endpoint => route = endpoint,
+                ResolvedRoutesModelKey = key => assistant.RoutesModelKey = key
+            };
+        }
 
         var finished = false;
+        ChatRequestException? transportError = null;
+        CompletedStreamData? verifiedReply = null;
+        bool CanRecoverRead(Exception ex) => !ct.IsCancellationRequested
+            && (IsStreamTransportFailure(ex) || (verifiedReply is not null && ex is OperationCanceledException));
+        using var liveRead = proxy is null ? null : CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var liveToken = liveRead?.Token ?? ct;
+        if (proxy is not null && liveRead is not null && request.SessionId is { } runId)
+        {
+            turn.ReadCompletedReplyAsync = async () =>
+            {
+                using var lookup = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                lookup.CancelAfter(TimeSpan.FromSeconds(10));
+                try
+                {
+                    var data = await proxy.FetchCompletedStreamAsync(runId, lookup.Token, cleanup: false);
+                    if (data is { Error: null } && turn.ReadCompletedReplyAsync is not null && !ct.IsCancellationRequested
+                        && proxy.AccountSessionGeneration == accountGeneration)
+                    {
+                        verifiedReply = data;
+                        liveRead.Cancel();
+                    }
+                }
+                catch (Exception ex) when (ex is OperationCanceledException or ChatRequestException or HttpRequestException or IOException or JsonException)
+                {
+                    // The live connection remains available unless replay succeeded.
+                }
+            };
+        }
         turn.IsReadingStream = true;
         if (ReferenceEquals(_activeTask, turn)) NotifyInjectState();
         try
@@ -1090,15 +1196,16 @@ public sealed partial class ComposerViewModel : ObservableObject
             try
             {
                 var chunks = proxy is not null && decoder is not null
-                    ? proxy.StreamChatAsync(request, decoder, ct)
+                    ? proxy.StreamChatAsync(request, decoder, liveToken)
                     : provider.StreamChatAsync(request, ct);
-                await foreach (var chunk in chunks.WithCancellation(ct))
+                await foreach (var chunk in chunks.WithCancellation(liveToken))
                 {
                     if (chunk.PromptTrace is { } trace)
                         _chat.SetRolePromptTrace(turn.ConversationId, trace);
                     turn.HasUnsavedChanges = true;
                     if (chunk.Injected is { } injected)
                     {
+                        RecordSlidesTools(turn, "continued");
                         assistant = await SplitAtInjectionAsync(turn, assistant, injected.Text);
                         RememberArtifactContext(assistant, PythonArtifactMarkdownRewriter.CreateWorkspaceContext(request.ConversationId));
                         continue;
@@ -1110,10 +1217,10 @@ public sealed partial class ComposerViewModel : ObservableObject
                     break;
                 }
             }
-            catch (Exception ex) when (proxy is not null && route is not null && !ct.IsCancellationRequested
-                && ex is IOException or HttpRequestException { StatusCode: null })
+            catch (Exception ex) when (proxy is not null && route is not null && CanRecoverRead(ex))
             {
-                // A disconnected Chat stream can still have an answer on the server.
+                // The server may have accepted this turn even if the gateway rejected its response.
+                transportError = ex as ChatRequestException;
             }
 
             ct.ThrowIfCancellationRequested();
@@ -1122,17 +1229,47 @@ public sealed partial class ComposerViewModel : ObservableObject
                 if (proxy.AccountSessionGeneration != accountGeneration)
                     throw new OperationCanceledException("账户已切换，原请求已取消。");
                 using var resumeLease = _activity.Acquire("chat-turn-resume");
-                var status = await proxy.CheckStreamStatusAsync(sessionId, ct);
+                StreamSessionStatus? status = null;
+                try { if (verifiedReply is null) status = await proxy.CheckStreamStatusAsync(sessionId, liveToken); }
+                catch (Exception ex) when (CanRecoverRead(ex)) { }
                 if (proxy.AccountSessionGeneration != accountGeneration)
                     throw new OperationCanceledException("账户已切换，原请求已取消。");
-                if (status is null || status.Status == "completed")
+                if (verifiedReply is null && status is { Status: not "completed" })
                 {
-                    var data = await proxy.FetchCompletedStreamAsync(sessionId, ct, cleanup: false);
+                    try
+                    {
+                        await foreach (var chunk in proxy.ResumeStreamAsync(sessionId, decoder, route, liveToken, missingRunError: transportError?.Error))
+                        {
+                            turn.HasUnsavedChanges = true;
+                            ApplyStreamChunk(assistant, chunk, request.ConversationId);
+                            if (chunk.FinishReason is null) continue;
+                            finished = true;
+                            break;
+                        }
+                    }
+                    catch (Exception ex) when (CanRecoverRead(ex))
+                    {
+                        transportError ??= ex as ChatRequestException;
+                    }
+                }
+
+                if (!finished)
+                {
+                    if (proxy.AccountSessionGeneration != accountGeneration)
+                        throw new OperationCanceledException("账户已切换，原请求已取消。");
+                    CompletedStreamData? data;
+                    try { data = verifiedReply ?? await proxy.FetchCompletedStreamAsync(sessionId, ct, cleanup: false); }
+                    catch (Exception ex) when (transportError is not null && !ct.IsCancellationRequested && IsStreamTransportFailure(ex))
+                    {
+                        throw transportError;
+                    }
                     if (proxy.AccountSessionGeneration != accountGeneration)
                         throw new OperationCanceledException("账户已切换，原请求已取消。");
                     if (data is null)
-                        throw new ChatRequestException(new ChatRequestError("stream_unavailable", "暂时无法读取原有回答。"));
-                    if (data.Error is { } failure) throw new ChatRequestException(failure);
+                        throw transportError ?? new ChatRequestException(new ChatRequestError("stream_unavailable", "暂时无法读取原有回答。"));
+                    if (data.Error is { } failure)
+                        throw new ChatRequestException(failure with { RawDetails = failure.RawDetails ?? transportError?.Error.RawDetails });
+                    turn.HasUnsavedChanges = true;
                     assistant.ReplaceContent(data.Text);
                     if (data.Thinking is { } thinking)
                     {
@@ -1152,21 +1289,7 @@ public sealed partial class ComposerViewModel : ObservableObject
                     assistant.ServerSubagents = data.Subagents;
                     if (data.Sources is { Count: > 0 }) assistant.Sources = data.Sources;
                     _chat.RefreshServerSubagents();
-                    finished = true;
                 }
-                else
-                {
-                    await foreach (var chunk in proxy.ResumeStreamAsync(sessionId, decoder, route, ct))
-                    {
-                        turn.HasUnsavedChanges = true;
-                        ApplyStreamChunk(assistant, chunk, request.ConversationId);
-                        if (chunk.FinishReason is null) continue;
-                        finished = true;
-                        break;
-                    }
-                }
-                if (!finished)
-                    throw new ChatRequestException(new ChatRequestError("stream_unavailable", "回答连接中断，请重试。"));
             }
 
             ct.ThrowIfCancellationRequested();
@@ -1180,12 +1303,17 @@ public sealed partial class ComposerViewModel : ObservableObject
         }
         finally
         {
+            turn.ReadCompletedReplyAsync = null;
             turn.IsReadingStream = false;
             if (ReferenceEquals(_activeTask, turn)) NotifyInjectState();
             checkpointCancellation.Cancel();
             await checkpointTask;
         }
     }
+
+    private static bool IsStreamTransportFailure(Exception ex) =>
+        ex is IOException or HttpRequestException { StatusCode: null }
+        || ex is ChatRequestException { UnstructuredHttpStatus: { } status } && (int)status is >= 500 and < 600;
 
     private async Task SaveStreamProgressAsync(BackgroundStreamTask stream, CancellationToken ct)
     {
@@ -1845,7 +1973,7 @@ public sealed partial class ComposerViewModel : ObservableObject
         // acting.
         if (!fullAccess)
         {
-            lines.Add("默认只有工作目录可写，全盘可读。要写到别处（含桌面、文档、下载），在 paths 参数里声明该文件夹，用户确认一次后长期有效；未声明就写会直接报错并列出已批准范围，此时向用户说明需要哪个位置、为什么，不要反复重试。");
+            lines.Add("默认只有工作目录可读写，另外系统和程序目录可读；用户的个人文件夹不在其中。要读写别处（含桌面、文档、下载），在 paths 参数里声明该文件夹，用户确认一次后长期有效；未声明就访问会直接报错并列出已批准范围，此时向用户说明需要哪个位置、为什么，不要反复重试。");
             lines.Add("删除移动文件、装包、起子进程需要用户确认，合并成一次执行并在 description 里说清意图。");
         }
 
@@ -2111,7 +2239,8 @@ public sealed partial class ComposerViewModel : ObservableObject
                     Attachments: backfillHistory && m.Role == ChatMessage.RoleUser
                         ? BuildHistoryAttachments(m)
                         : null,
-                    ReasoningContent: m.Role == ChatMessage.RoleAssistant ? m.Thinking : null))
+                    ReasoningContent: m.Role == ChatMessage.RoleAssistant ? m.Thinking : null,
+                    RoutesModelKey: m.RoutesModelKey))
                 .ToList();
 
             var maxTokens = ResolveRoleMaxTokens(activeModel);
@@ -2554,6 +2683,8 @@ public sealed partial class ComposerViewModel : ObservableObject
         try
         {
             failureMessage ??= turn.AssistantMessage.RequestError?.Message;
+            RecordSlidesTools(turn, cancelled || turn.Cts.IsCancellationRequested ? "stopped"
+                : turn.CompletedSuccessfully && failureMessage is null ? "completed" : "failed");
             saved = await _chat.TrySaveAsync(async () =>
             {
                 if (turn.IsRegeneration)
@@ -2598,6 +2729,19 @@ public sealed partial class ComposerViewModel : ObservableObject
         if (turn.CompletedSuccessfully && failureMessage is null && !turn.IsRegeneration
             && turn.RoleStates is not null && AutoStorySummaryAsync is { } summarize)
             _ = summarize(turn.ConversationId, turn.ProviderId, turn.ModelId, CancellationToken.None);
+    }
+
+    private void RecordSlidesTools(BackgroundStreamTask turn, string runStatus)
+    {
+        if (_slidesLog is null || turn.ProviderKind != ProviderKind.MolaGptProxy) return;
+        var assistant = turn.AssistantMessage;
+        var units = new[] { assistant.FullContent, assistant.FullThinking }
+            .Where(text => text.Contains("slides_create", StringComparison.Ordinal) || text.Contains("slides_edit", StringComparison.Ordinal))
+            .SelectMany(text => MolaGptMarkupSplitter.Split(text))
+            .Where(unit => unit.ToolName is "slides_create" or "slides_edit" && unit.ToolVariant != MolaGptMarkupSplitter.Variant.None)
+            .DistinctBy(unit => (unit.ToolCallId, unit.ToolVariant));
+        foreach (var unit in units)
+            _slidesLog($"chat_tool run={turn.SessionId} tool={unit.ToolName} status={unit.ToolVariant} run_status={runStatus} revision={unit.SlidesRevision}");
     }
 
     private void PublishTurnResult(BackgroundStreamTask turn, bool notify, string? failureMessage)

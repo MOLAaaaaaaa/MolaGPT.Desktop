@@ -250,13 +250,8 @@ public sealed partial class ChatViewModel : ObservableObject
 
     internal void CompleteNavigation(CancellationToken navigation)
     {
-        void Clear(object? _)
-        {
-            if (_navigation?.Token == navigation)
-                IsConversationLoading = false;
-        }
-        if (SynchronizationContext.Current is { } ui) ui.Post(Clear, null);
-        else Clear(null);
+        if (_navigation?.Token == navigation)
+            IsConversationLoading = false;
     }
 
     /// <summary>
@@ -436,6 +431,9 @@ public sealed partial class ChatViewModel : ObservableObject
     internal bool HasAccountConversation =>
         ConversationId is { } id && MolaGptProviderIds.IsMolaGptAccount(_conversationRepo?.Get(id)?.ProviderId);
 
+    internal bool HasActiveConversation(string conversationId) =>
+        _conversationRepo?.Get(conversationId) is { DeletedAt: null };
+
     internal (IChatProvider Provider, ProviderModel Model)? ResolveModeTarget(AppMode mode)
     {
         var eligible = _providers.Providers
@@ -574,7 +572,8 @@ public sealed partial class ChatViewModel : ObservableObject
         finally { CompleteNavigation(navigation); }
     }
 
-    internal async Task LoadConversationAsync(string conversationId, bool loadAllMessagesImmediately, CancellationToken navigation)
+    internal async Task LoadConversationAsync(string conversationId, bool loadAllMessagesImmediately,
+        CancellationToken navigation, bool preserveModelSelection = false)
     {
         navigation.ThrowIfCancellationRequested();
         SetActiveLoreEntries([]);
@@ -688,7 +687,7 @@ public sealed partial class ChatViewModel : ObservableObject
             ActivePersonaId = row2.PersonaId;
             SystemPromptMode = string.Equals(row2.SystemPromptMode, "append", StringComparison.OrdinalIgnoreCase)
                 ? "append" : "override";
-            RestoreActiveModel(row2);
+            if (!preserveModelSelection) RestoreActiveModel(row2);
             RoleOptionsRequested?.Invoke(true);
         }
         else
@@ -771,6 +770,7 @@ public sealed partial class ChatViewModel : ObservableObject
             var row = rows[index];
             var split = ChatMessageText.SplitInlineThinking(row.Content);
             string? modelLabel = null;
+            string? routesModelKey = null;
             string? providerLabel = null;
             string? personaId = null;
             string? personaName = null;
@@ -805,6 +805,7 @@ public sealed partial class ChatViewModel : ObservableObject
                     if (doc.RootElement.TryGetProperty("persona_name", out var roleName)) personaName = roleName.GetString();
                     if (doc.RootElement.TryGetProperty("model", out var m) && m.ValueKind == JsonValueKind.String)
                         modelLabel = m.GetString();
+                    routesModelKey = ReadString(doc.RootElement, "routed_model_key");
                     if (doc.RootElement.TryGetProperty("provider", out var p) && p.ValueKind == JsonValueKind.String)
                         providerLabel = p.GetString();
                     if (doc.RootElement.TryGetProperty("thinking", out var th) && th.ValueKind == JsonValueKind.String)
@@ -902,7 +903,11 @@ public sealed partial class ChatViewModel : ObservableObject
                 generationSeconds,
                 personaId,
                 personaName,
-                row.ParentId) { ArtifactRefs = artifactRefs, FinishReason = finishReason, Subagents = serverSubagents, RequestError = requestError });
+                row.ParentId)
+            {
+                ArtifactRefs = artifactRefs, FinishReason = finishReason, Subagents = serverSubagents,
+                RequestError = requestError, RoutesModelKey = routesModelKey
+            });
         }
 
         return prepared;
@@ -931,6 +936,7 @@ public sealed partial class ChatViewModel : ObservableObject
         {
             MessageId = prepared.Id,
             ModelLabel = prepared.ModelLabel,
+            RoutesModelKey = prepared.RoutesModelKey,
             ProviderLabel = prepared.ProviderLabel,
             PersonaId = prepared.PersonaId,
             PersonaName = prepared.PersonaName,
@@ -1008,6 +1014,7 @@ public sealed partial class ChatViewModel : ObservableObject
     {
         public IReadOnlyList<ArtifactRefChip>? ArtifactRefs { get; init; }
         public string? FinishReason { get; init; }
+        public string? RoutesModelKey { get; init; }
         public ChatRequestError? RequestError { get; init; }
         public JsonObject? Subagents { get; init; }
     }
@@ -1318,6 +1325,7 @@ public sealed partial class ChatViewModel : ObservableObject
             ["sources"] = attempt.Sources is null ? (JsonNode?)null : BuildSourcesJson(attempt.Sources),
             ["stopped"] = attempt.WasStopped ? true : (JsonNode?)null
         };
+        if (!string.IsNullOrWhiteSpace(attempt.RoutesModelKey)) result["routed_model_key"] = attempt.RoutesModelKey;
         if (attempt.Subagents is not null) result["subagents"] = attempt.Subagents.DeepClone();
         if (attempt.Error is not null) result["error"] = JsonSerializer.SerializeToNode(attempt.Error, MessageMetaJson);
         if (attempt.FinishReason is { Length: > 0 } finish && finish != "stop")
@@ -1803,7 +1811,8 @@ public sealed partial class ChatViewModel : ObservableObject
                 ReadString(item, "finish_reason"),
                 item.TryGetProperty("subagents", out var sa) ? Core.Chat.ServerSubagents.Finish(JsonNode.Parse(sa.GetRawText())!.AsObject()) : null,
                 item.TryGetProperty("error", out var error) && error.ValueKind == JsonValueKind.Object
-                    ? error.Deserialize<ChatRequestError>() : null));
+                    ? error.Deserialize<ChatRequestError>() : null,
+                RoutesModelKey: ReadString(item, "routed_model_key")));
         }
 
         var current = ReadInt(retry, "current") ?? Math.Max(0, attempts.Count - 1);

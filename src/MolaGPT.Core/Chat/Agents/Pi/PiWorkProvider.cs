@@ -269,7 +269,9 @@ public sealed class PiWorkProvider : IChatProvider, IStatefulHistoryProvider, IO
             };
         }
 
+        var accountProvider = MolaGptProviderIds.IsMolaGptAccount(Id);
         ChatRequestError? workError = null;
+        ChatRequestError? upstreamError = null;
         var target = new PiWorkLlmShim.ForwardTarget(
             _http,
             creds.Endpoint,
@@ -289,9 +291,12 @@ public sealed class PiWorkProvider : IChatProvider, IStatefulHistoryProvider, IO
             RelayTap: serverSources is null ? null : serverSources.Feed,
             TurnCancellation: ct,
             WorkStatus: request.WorkStatus,
-            WorkError: value =>
+            ReportError: value =>
             {
-                if (value is not null) Interlocked.CompareExchange(ref workError, value, null);
+                if (!accountProvider)
+                    Interlocked.Exchange(ref upstreamError, value);
+                else if (value is not null)
+                    Interlocked.CompareExchange(ref workError, value, null);
             },
             ReadWorkError: () => Volatile.Read(ref workError),
             GeminiThinking: geminiThinking,
@@ -349,7 +354,7 @@ public sealed class PiWorkProvider : IChatProvider, IStatefulHistoryProvider, IO
         {
             await foreach (var line in lease.Session
                                .SendTurnAsync(creds.Model, thinkingLevel, userText, images, ct,
-                                   autoRetry: !MolaGptProviderIds.IsMolaGptAccount(Id))
+                                   autoRetry: !accountProvider)
                                .ConfigureAwait(false))
             {
                 if (Volatile.Read(ref promptError) is { } roleError) throw new InvalidOperationException(roleError);
@@ -407,7 +412,7 @@ public sealed class PiWorkProvider : IChatProvider, IStatefulHistoryProvider, IO
 
         var error = Volatile.Read(ref workError);
         var hasWorkToResume = hadTools || request.WorkResumeEntryId is not null;
-        if (error is null && hasWorkToResume && MolaGptProviderIds.IsMolaGptAccount(Id) && errorMessage is not null)
+        if (error is null && hasWorkToResume && accountProvider && errorMessage is not null)
             error = new ChatRequestError("server_error", HumanizeAgentError(errorMessage), Retryable: true);
         if (error is not null)
         {
@@ -425,7 +430,11 @@ public sealed class PiWorkProvider : IChatProvider, IStatefulHistoryProvider, IO
             throw new ChatRequestException(error);
         }
         if (errorMessage is not null)
+        {
+            if (Volatile.Read(ref upstreamError) is { } providerError)
+                throw new ChatRequestException(providerError);
             throw new InvalidOperationException(HumanizeAgentError(errorMessage));
+        }
     }
 
     /// <summary>
@@ -1209,8 +1218,8 @@ public sealed class PiWorkProvider : IChatProvider, IStatefulHistoryProvider, IO
     /// The turn's reasoning setting as one of Pi's thinking levels, which is what
     /// Pi's own loop reads.
     ///
-    /// Responses models declare their higher levels in <c>thinkingLevelMap</c>,
-    /// so Pi can send them unchanged. Other dialects keep their existing mapping.
+    /// Responses and adaptive Anthropic models declare their higher levels in
+    /// <c>thinkingLevelMap</c>, so Pi can send them unchanged.
     /// Gemini level models use the same model capabilities as the request shim.
     /// </summary>
     internal static string ResolveThinkingLevel(ChatRequest request, string api, ThinkingConfig? geminiThinking)
@@ -1226,7 +1235,7 @@ public sealed class PiWorkProvider : IChatProvider, IStatefulHistoryProvider, IO
         {
             "minimal" when google => "low",
             "minimal" or "low" or "medium" or "high" => effort,
-            "xhigh" or "max" when api == "openai-responses" => effort,
+            "xhigh" or "max" when api is "openai-responses" or "anthropic-messages" => effort,
             "xhigh" or "max" => "high",
             // Thinking on without a chosen effort, or a level from a vocabulary Pi
             // does not share: take its middle rather than guessing at an extreme.

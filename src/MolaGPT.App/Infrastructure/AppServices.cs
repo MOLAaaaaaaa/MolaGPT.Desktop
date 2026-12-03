@@ -1,6 +1,7 @@
 using System.Net;
 using Microsoft.Extensions.DependencyInjection;
 using MolaGPT.App.Remote;
+using MolaGPT.App.Rendering;
 using MolaGPT.App.Views;
 using MolaGPT.Core.Auth;
 using MolaGPT.Core.Chat;
@@ -151,6 +152,13 @@ internal static class AppServices
         services.AddSingleton(sp => new ServerToolActions(
             sp.GetRequiredKeyedService<HttpClient>(HttpClientNames.MolaGpt),
             sp.GetRequiredService<MolaGptAuthService>()));
+        services.AddSingleton(sp => new SlidesEditorService(
+            sp.GetRequiredKeyedService<HttpClient>(HttpClientNames.MolaGpt),
+            sp.GetRequiredService<MolaGptAuthService>()));
+        services.AddSingleton(sp => new SlidesFontPack(
+            sp.GetRequiredKeyedService<HttpClient>(HttpClientNames.MolaGpt),
+            sp.GetRequiredService<NotificationCenter>()));
+        services.AddSingleton<SlidesPageRenderer>();
 
         services.AddSingleton(sp => new CloudSyncService(
             sp.GetRequiredKeyedService<HttpClient>(HttpClientNames.MolaGpt),
@@ -506,7 +514,8 @@ internal static class AppServices
             sp.GetRequiredService<MemoryService>(),
             sp.GetRequiredService<MemoryConsolidator>(),
             sp.GetRequiredService<ApprovalModeState>(),
-            sp.GetRequiredService<IActivityTracker>()));
+            sp.GetRequiredService<IActivityTracker>(),
+            slidesLog: message => DiagnosticLog.Write("slides", message)));
         services.AddSingleton(sp => new MainViewModel(
             sp.GetRequiredService<ConversationListViewModel>(),
             sp.GetRequiredService<ChatViewModel>(),

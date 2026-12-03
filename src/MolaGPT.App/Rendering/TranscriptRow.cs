@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using MolaGPT.Desktop.Services;
 using MolaGPT.Presentation;
 using MolaGPT.Presentation.Artifacts;
 using MolaGPT.ViewModels;
@@ -306,6 +307,89 @@ public sealed class UiBlockRow : TranscriptRow, INotifyPropertyChanged
         _messageDone = next._messageDone;
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Block)));
     }
+
+    public event PropertyChangedEventHandler? PropertyChanged;
+}
+
+/// <summary>
+/// A presentation created or updated by <c>slides_create</c> / <c>slides_edit</c>,
+/// surfaced outside the collapsible process timeline so the user can always open or
+/// download it once thinking collapses.
+/// </summary>
+public sealed class SlidesCardRow : TranscriptRow, INotifyPropertyChanged
+{
+    private string? _title;
+    private int? _slideCount;
+    private int? _revision;
+
+    public SlidesCardRow(MessageViewModel message, string slidesId, string? title, int? slideCount, int? revision)
+        : base(message, $"{message.RowKey()}:slides:{slidesId}")
+    {
+        SlidesId = slidesId;
+        _title = NormalizeTitle(title);
+        _slideCount = slideCount is > 0 ? slideCount : null;
+        _revision = revision is > 0 ? revision : null;
+    }
+
+    public string SlidesId { get; }
+    public string? Title => _title;
+    public int? SlideCount => _slideCount;
+    public int? Revision => _revision;
+
+    public string DisplayTitle => _title ?? "演示文稿";
+
+    public string MetaText
+    {
+        get
+        {
+            var parts = new List<string>(3);
+            if (_slideCount is > 0 and var count) parts.Add($"{count} 页");
+            if (_revision is > 0 and var rev) parts.Add($"第 {rev} 版");
+            return parts.Count == 0 ? "演示文稿 · PPTX" : "演示文稿 · " + string.Join(" · ", parts);
+        }
+    }
+
+    public void Update(string? title, int? slideCount, int? revision)
+    {
+        var incomingRevision = revision is > 0 ? revision : null;
+        var preferIncoming = incomingRevision is null || _revision is null || incomingRevision >= _revision;
+        var nextRevision = incomingRevision is > 0 && (_revision is null || incomingRevision >= _revision)
+            ? incomingRevision
+            : _revision;
+        var normalizedTitle = NormalizeTitle(title);
+        var nextTitle = preferIncoming && normalizedTitle is not null
+            ? normalizedTitle
+            : _title ?? normalizedTitle;
+        var normalizedCount = slideCount is > 0 ? slideCount : null;
+        var nextCount = preferIncoming && normalizedCount is not null
+            ? normalizedCount
+            : _slideCount ?? normalizedCount;
+
+        if (string.Equals(_title, nextTitle, StringComparison.Ordinal)
+            && _slideCount == nextCount
+            && _revision == nextRevision)
+            return;
+
+        _title = nextTitle;
+        _slideCount = nextCount;
+        _revision = nextRevision;
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Title)));
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(DisplayTitle)));
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(SlideCount)));
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Revision)));
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(MetaText)));
+    }
+
+    public void Refresh(SlidesCardRow next) => Update(next._title, next._slideCount, next._revision);
+
+    public void ApplySummary(SlidesPresentationSummary summary)
+    {
+        if (!string.Equals(summary.Id, SlidesId, StringComparison.Ordinal)) return;
+        Update(summary.Title, summary.SlideCount, summary.Revision);
+    }
+
+    private static string? NormalizeTitle(string? title) =>
+        string.IsNullOrWhiteSpace(title) ? null : title.Trim();
 
     public event PropertyChangedEventHandler? PropertyChanged;
 }

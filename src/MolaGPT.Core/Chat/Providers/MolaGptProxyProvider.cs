@@ -508,7 +508,7 @@ public sealed class MolaGptProxyProvider : IChatProvider
             ["use_thinking"] = request.UseThinking ?? false,
             ["reasoning_effort"] = request.ReasoningEffort ?? "medium",
             ["enabled_tools"] = enabledTools,
-            ["client_features"] = new { subagents = 1 },
+            ["client_features"] = new { subagents = 1, slides = 1 },
             ["mola_error_protocol"] = 1,
             ["privacy_mode"] = false
         };
@@ -524,8 +524,10 @@ public sealed class MolaGptProxyProvider : IChatProvider
         if (IsAutoRouteEndpoint(apiUrlRel, request.ModelId))
         {
             yield return new ChatChunk(Pending: new PendingStatusDelta("初始化模型", "分类用户问题", IsRoutes: true));
-            var route = await ResolveAutoRouteAsync(baseUri, apiUrlRel, bodyDict, jwt, ct).ConfigureAwait(false);
+            var previousModel = request.Messages.LastOrDefault(message => message.Role == ChatMessage.RoleAssistant)?.RoutesModelKey;
+            var route = await ResolveAutoRouteAsync(baseUri, apiUrlRel, bodyDict, previousModel, jwt, ct).ConfigureAwait(false);
             ApplyAutoRoute(bodyDict, route);
+            request.ResolvedRoutesModelKey?.Invoke(route.ModelKey);
             apiUrlRel = route.ApiUrl;
             yield return new ChatChunk(Pending: new PendingStatusDelta(
                 "已选择模型",
@@ -556,7 +558,7 @@ public sealed class MolaGptProxyProvider : IChatProvider
                 yield return chunk;
             yield break;
         }
-        await ChatApiErrorHelper.EnsureSuccessAsync(resp, "MolaGPT 对话请求", ct).ConfigureAwait(false);
+        await ChatApiErrorHelper.EnsureSuccessAsync(resp, "MolaGPT 对话请求", ct, captureRawHttpError: true).ConfigureAwait(false);
 
         await using var stream = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
 
@@ -773,26 +775,34 @@ public sealed class MolaGptProxyProvider : IChatProvider
         Uri baseUri,
         string apiUrl,
         Dictionary<string, object?> body,
+        string? previousModel,
         string jwt,
         CancellationToken ct)
     {
         var url = ResolveEndpoint(baseUri, apiUrl, "MolaGPT Routes 路由请求");
+        var decisionBody = new Dictionary<string, object?>(body);
+        if (!string.IsNullOrWhiteSpace(previousModel))
+            decisionBody["previous_model_key"] = previousModel;
         using var req = new HttpRequestMessage(HttpMethod.Post, url)
         {
-            Content = JsonContent.Create(body)
+            Content = JsonContent.Create(decisionBody)
         };
         req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", jwt);
 
         using var resp = await _http.SendAsync(req, ct).ConfigureAwait(false);
-        await ChatApiErrorHelper.EnsureSuccessAsync(resp, "MolaGPT Routes 路由请求", ct, accountRequest: true).ConfigureAwait(false);
+        await ChatApiErrorHelper.EnsureSuccessAsync(resp, "MolaGPT Routes 路由请求", ct,
+            accountRequest: true, captureRawHttpError: true).ConfigureAwait(false);
 
         var root = await resp.Content.ReadFromJsonAsync<JsonObject>(cancellationToken: ct).ConfigureAwait(false)
             ?? throw new InvalidOperationException("MolaGPT Routes 未返回有效路由结果。");
 
         var modelName = ReadString(root, "model_name");
+        var modelKey = ReadString(root, "model_key");
         var api = ReadString(root, "api_url");
-        if (string.IsNullOrWhiteSpace(modelName) || string.IsNullOrWhiteSpace(api))
-            throw new InvalidOperationException("MolaGPT Routes 路由结果缺少 model_name 或 api_url。");
+        var ticket = ReadString(root, "route_ticket");
+        if (string.IsNullOrWhiteSpace(modelName) || string.IsNullOrWhiteSpace(modelKey)
+            || string.IsNullOrWhiteSpace(api) || string.IsNullOrWhiteSpace(ticket))
+            throw new InvalidOperationException("MolaGPT Routes 返回了不完整的路由结果。");
 
         var controls = root["controls"] as JsonObject;
         var enabledTools = ReadEnabledTools(body.TryGetValue("enabled_tools", out var tools) ? tools : null);
@@ -814,21 +824,13 @@ public sealed class MolaGptProxyProvider : IChatProvider
         if (string.Equals(effort, "inherit", StringComparison.OrdinalIgnoreCase))
             effort = body.TryGetValue("reasoning_effort", out var inheritedEffort) ? inheritedEffort as string : "medium";
 
-        var networkMode = ReadString(controls, "network_mode");
-        if (string.Equals(networkMode, "on", StringComparison.OrdinalIgnoreCase))
-            enabledTools["network"] = true;
-        else if (string.Equals(networkMode, "off", StringComparison.OrdinalIgnoreCase))
-            enabledTools["network"] = false;
-
-        var steelMode = ReadString(controls, "steel_browser_mode");
-        if (string.Equals(steelMode, "on", StringComparison.OrdinalIgnoreCase))
-            enabledTools["steelBrowser"] = true;
-        else if (string.Equals(steelMode, "off", StringComparison.OrdinalIgnoreCase))
-            enabledTools["steelBrowser"] = false;
+        enabledTools["network"] = ApplyRouteToolMode(ReadString(controls, "network_mode"), enabledTools.GetValueOrDefault("network"));
+        enabledTools["steelBrowser"] = ApplyRouteToolMode(ReadString(controls, "steel_browser_mode"), enabledTools.GetValueOrDefault("steelBrowser"));
 
         return new AutoRouteResult(
             ModelName: modelName!,
-            ModelKey: ReadString(root, "model_key"),
+            ModelKey: modelKey,
+            Ticket: ticket,
             DisplayName: ReadString(root, "display_name"),
             ApiUrl: api!,
             Reason: ReadString(root, "reason"),
@@ -842,6 +844,10 @@ public sealed class MolaGptProxyProvider : IChatProvider
             EnabledTools: enabledTools);
     }
 
+    private static bool ApplyRouteToolMode(string? mode, bool current) =>
+        current || string.Equals(mode, "enable", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(mode, "on", StringComparison.OrdinalIgnoreCase);
+
     private static void ApplyAutoRoute(Dictionary<string, object?> body, AutoRouteResult route)
     {
         body["model"] = route.ModelName;
@@ -852,6 +858,8 @@ public sealed class MolaGptProxyProvider : IChatProvider
         body["enabled_tools"] = route.EnabledTools;
         body["molagpt_routes"] = new Dictionary<string, object?>
         {
+            ["active"] = true,
+            ["ticket"] = route.Ticket,
             ["model_key"] = route.ModelKey,
             ["model_name"] = route.ModelName,
             ["display_name"] = route.DisplayName,
@@ -951,7 +959,8 @@ public sealed class MolaGptProxyProvider : IChatProvider
 
     private sealed record AutoRouteResult(
         string ModelName,
-        string? ModelKey,
+        string ModelKey,
+        string Ticket,
         string? DisplayName,
         string ApiUrl,
         string? Reason,
@@ -1046,7 +1055,7 @@ public sealed class MolaGptProxyProvider : IChatProvider
             throw new ChatRequestException((await ChatApiErrorHelper.ReadAccountHttpErrorAsync(resp, ct).ConfigureAwait(false))!);
         if (resp.StatusCode == HttpStatusCode.NotFound)
             throw new ChatRequestException(missingRunError ?? new ChatRequestError("stream_unavailable", "暂时无法读取原有回答。"));
-        await ChatApiErrorHelper.EnsureSuccessAsync(resp, "MolaGPT 流恢复", ct).ConfigureAwait(false);
+        await ChatApiErrorHelper.EnsureSuccessAsync(resp, "MolaGPT 流恢复", ct, captureRawHttpError: true).ConfigureAwait(false);
 
         await using var stream = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
         await foreach (var chunk in decoder.ReadAsync(stream, ct).ConfigureAwait(false))
@@ -1075,6 +1084,8 @@ public sealed class MolaGptProxyProvider : IChatProvider
             if (resp.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Conflict
                 && await ChatApiErrorHelper.ReadAccountHttpErrorAsync(resp, ct).ConfigureAwait(false) is { } failure)
                 return new CompletedStreamData(string.Empty, null, Error: failure);
+            if ((int)resp.StatusCode >= 500)
+                await ChatApiErrorHelper.EnsureSuccessAsync(resp, "MolaGPT 完成流拉取", ct, captureRawHttpError: true).ConfigureAwait(false);
             return null;
         }
 

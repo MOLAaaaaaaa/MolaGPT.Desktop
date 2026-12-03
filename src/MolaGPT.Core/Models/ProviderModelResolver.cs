@@ -14,7 +14,7 @@ public static class ProviderModelResolver
             return entry with { Thinking = false, ReasoningEffort = false, ReasoningMandatory = false };
 
         // Saved official model settings may predate the endpoint's new effort vocabulary.
-        if ((entry.Thinking || entry.ReasoningEffort || entry.ReasoningMandatory)
+        if (entry.CapabilitySource is null && (entry.Thinking || entry.ReasoningEffort || entry.ReasoningMandatory)
             && ThinkingParamKindInference.OfficialPresetFor(entry.Id, baseUrl, apiPath) is { } native)
         {
             var levels = native.EffortLevels!;

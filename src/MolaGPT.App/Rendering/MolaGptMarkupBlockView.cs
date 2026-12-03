@@ -670,7 +670,7 @@ public sealed class MolaGptMarkupBlockView : ContentControl
         "eye" => "\uE890", "crop" => "\uE7A8", "image" => "\uEB9F", "skill" => "\uE734",
         "memory" => "\uE8F1", "erase" => "\uE74D", "import" => "\uE8B5", "web" => "\uE774",
         "camera" => "\uE722", "download" => "\uE896", "click" => "\uE8B0", "list" => "\uE8FD",
-        "pdf" => "\uEA90", _ => fallback
+        "pdf" => "\uEA90", "file" => "\uE8A5", _ => fallback
     };
 
     private void AddToolDetails(StackPanel stack, MolaGptMarkupSplitter.MarkupUnit unit)

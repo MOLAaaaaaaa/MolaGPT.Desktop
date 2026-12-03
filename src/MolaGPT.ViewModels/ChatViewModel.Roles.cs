@@ -329,7 +329,7 @@ public sealed partial class ChatViewModel
             new MessageRow(id, conversationId, source.Role, content, meta, now, source.ParentId),
             RoleJson.Serialize(context));
         var navigation = BeginNavigation(loading: true);
-        try { await LoadConversationAsync(conversationId, false, navigation); }
+        try { await LoadConversationAsync(conversationId, false, navigation, preserveModelSelection: true); }
         finally { CompleteNavigation(navigation); }
         if (navigation.IsCancellationRequested) return null;
         AnnounceHistoryEdit();

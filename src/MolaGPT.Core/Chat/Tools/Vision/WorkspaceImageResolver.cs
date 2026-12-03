@@ -58,8 +58,25 @@ public static class WorkspaceImageResolver
         Locate(workspaceRoot, requestedPath).Path;
 
     /// <summary>Finds the file without reading it. Returns exactly one of a path
-    /// or a model-facing error.</summary>
-    private static (string? Path, string? Error) Locate(string? workspaceRoot, string? requestedPath)
+    /// or a model-facing error. The path is link-resolved: a link in the
+    /// workspace is judged, and read, as the file it leads to.</summary>
+    internal static (string? Path, string? Error) Locate(string? workspaceRoot, string? requestedPath)
+    {
+        var (path, error) = LocateAsWritten(workspaceRoot, requestedPath);
+        if (path is null) return (null, error);
+        try
+        {
+            return WorkspaceScope.ResolveLinks(path) is { } final
+                ? (final, null)
+                : (null, $"{path} 经过无法安全解析的链接，已拒绝读取。");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return (null, $"无法读取 {path}：{ex.Message}");
+        }
+    }
+
+    private static (string? Path, string? Error) LocateAsWritten(string? workspaceRoot, string? requestedPath)
     {
         var hasWorkspace = !string.IsNullOrWhiteSpace(workspaceRoot) && Directory.Exists(workspaceRoot);
         var root = hasWorkspace ? System.IO.Path.GetFullPath(workspaceRoot!) : null;
@@ -80,9 +97,7 @@ public static class WorkspaceImageResolver
             try { absolute = System.IO.Path.GetFullPath(raw!); }
             catch (Exception ex) { return (null, $"无效路径：{ex.Message}"); }
 
-            return File.Exists(absolute)
-                ? (absolute, null)
-                : (null, $"没有找到 {absolute}。");
+            return (absolute, null);
         }
 
         if (root is null)
@@ -110,9 +125,11 @@ public static class WorkspaceImageResolver
     public static Resolution Resolve(string? workspaceRoot, string? requestedPath)
     {
         var (full, error) = Locate(workspaceRoot, requestedPath);
-        if (full is null)
-            return Resolution.Failed(error!);
+        return full is null ? Resolution.Failed(error!) : ReadLocated(workspaceRoot, full);
+    }
 
+    internal static Resolution ReadLocated(string? workspaceRoot, string full)
+    {
         // Named by workspace-relative path when it is in the workspace, by full
         // path when it is not — in both cases the name the user was shown.
         var root = !string.IsNullOrWhiteSpace(workspaceRoot) && Directory.Exists(workspaceRoot)
@@ -122,6 +139,12 @@ public static class WorkspaceImageResolver
 
         try
         {
+            WorkspaceScope.RequireUnchangedPath(full);
+            if (relative != full && PythonWorkspaceInternals.IsInternalPath(relative))
+                return Resolution.Failed($"{relative} 属于运行时内部目录，不是可分析的内容。");
+            if (!File.Exists(full))
+                return Resolution.Failed($"没有找到 {relative}。");
+
             var info = new FileInfo(full);
             if (info.Length == 0)
                 return Resolution.Failed($"{relative} 是空文件。");

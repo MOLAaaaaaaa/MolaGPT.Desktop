@@ -86,6 +86,9 @@
 
   <ItemGroup>
     <AvaloniaResource Include="Assets\**" Exclude="Assets\vendor\**" />
+    <!-- The web editor's text editing, built by the slides repository (scripts/build-desktop.ts). -->
+    <EmbeddedResource Include="Assets\vendor\slides-textedit\textedit.html" LogicalName="Slides.TextEdit.html" />
+    <EmbeddedResource Include="Assets\vendor\slides-textedit\textedit.js" LogicalName="Slides.TextEdit.js" />
     <Content Include="Assets\vendor\mermaid.min.js">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
       <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>

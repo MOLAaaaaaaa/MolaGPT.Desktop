@@ -1,4 +1,6 @@
 using Avalonia.Media.Imaging;
+using MolaGPT.Core.Chat.Tools;
+using MolaGPT.Core.Chat.Tools.PythonExecution;
 using MolaGPT.Core.Net;
 using SkiaSharp;
 using System.Runtime.CompilerServices;
@@ -14,6 +16,10 @@ namespace MolaGPT.App.Rendering;
 /// and an inlined thumbnail arrives as a <c>data:</c> URI. Handling only http
 /// looks like "images are broken" for exactly the cases the app generates
 /// itself, so all three are resolved here.
+///
+/// Every one of them is written by the model, and the image loads the moment the
+/// answer is shown. So a local path is honoured only inside the folders the app
+/// itself writes images to, and a remote one only on the public internet.
 ///
 /// Decoding is capped by width rather than kept at native resolution: a 4000px
 /// screenshot displayed in a 640px card costs ~40MB of bitmap for no visible
@@ -32,9 +38,6 @@ public static class ImageSourceLoader
     private static long s_cacheBytes;
     private static long s_remoteSourceBytes;
     private static readonly SemaphoreSlim s_gate = new(1, 1);
-
-    private static readonly HttpClient s_http = new(new HttpClientHandler
-        { AutomaticDecompression = System.Net.DecompressionMethods.All });
 
     internal static void TrimForBackground()
     {
@@ -179,7 +182,7 @@ public static class ImageSourceLoader
                 {
                     using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
                     timeout.CancelAfter(TimeSpan.FromSeconds(20));
-                    using var response = await s_http.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait(false);
+                    using var response = await PublicHttp.GetAsync(uri, null, timeout.Token).ConfigureAwait(false);
                     response.EnsureSuccessStatusCode();
                     if (response.Content.Headers.ContentLength > MaxEncodedBytes) return null;
                     using var body = await response.Content.ReadAsStreamAsync(timeout.Token).ConfigureAwait(false);
@@ -265,6 +268,10 @@ public static class ImageSourceLoader
     /// paths that do exist — and a filename containing a literal "%20" would be
     /// rejected by the opposite shortcut. Trying both and taking whichever
     /// actually names a file on disk is the only reading that handles both.
+    ///
+    /// A candidate is judged on the string before the disk is touched: even
+    /// <see cref="File.Exists(string)"/> on a UNC path opens an SMB connection
+    /// with the user's credentials.
     /// </summary>
     public static bool TryResolveLocalPath(string url, out string path)
     {
@@ -278,12 +285,41 @@ public static class ImageSourceLoader
 
         foreach (var candidate in Candidates(raw, unescaped))
         {
-            if (candidate is not { Length: > 0 } || !File.Exists(candidate)) continue;
-            path = Path.GetFullPath(candidate);
+            if (!InImageFolder(candidate, out var full)) continue;
+            string? target;
+            try { target = WorkspaceScope.ResolveLinks(full); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { continue; }
+            if (!InImageFolder(target, out var final) || !File.Exists(final)) continue;
+            path = final;
             return true;
         }
 
         return false;
+    }
+
+    /// <summary>Where the app itself writes images an answer can show: the
+    /// conversations' working directories and the attachment store.</summary>
+    private static readonly string[] ImageFolders =
+    [
+        PythonWorkspaceStore.SessionsRoot,
+        MolaGPT.Storage.AttachmentStore.DefaultRoot(),
+    ];
+
+    private static bool InImageFolder(string? candidate, out string full)
+    {
+        full = string.Empty;
+        if (candidate is not { Length: > 2 }
+            || candidate.StartsWith(@"\\", StringComparison.Ordinal)
+            || candidate.StartsWith("//", StringComparison.Ordinal)
+            || !Path.IsPathFullyQualified(candidate))
+            return false;
+
+        try { full = Path.GetFullPath(candidate); }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { return false; }
+
+        var resolved = full;
+        return !resolved.StartsWith(@"\\", StringComparison.Ordinal)
+               && ImageFolders.Any(root => WorkspaceScope.Covers(root, resolved));
     }
 
     private static IEnumerable<string?> Candidates(string raw, string unescaped)

@@ -105,6 +105,10 @@ public sealed partial class RemoteControlHost : IRemoteApprovalChannel, IAsyncDi
     // peer -> conversation -> subscription
     private readonly Dictionary<string, Dictionary<string, Subscription>> _subscriptions = new(StringComparer.Ordinal);
     private readonly Dictionary<string, SemaphoreSlim> _peerQueues = new(StringComparer.Ordinal);
+
+    /// <summary>The account pairing each account-link peer last authenticated as,
+    /// so an unpair can find the connections it has to cut.</summary>
+    private readonly Dictionary<string, string> _peerPairs = new(StringComparer.Ordinal);
     private readonly Dictionary<string, PendingApproval> _approvals = new(StringComparer.Ordinal);
     private readonly Dictionary<string, int> _remoteTurns = new(StringComparer.Ordinal);
     private readonly Dictionary<string, long> _seenRequests = new(StringComparer.Ordinal);
@@ -265,9 +269,6 @@ public sealed partial class RemoteControlHost : IRemoteApprovalChannel, IAsyncDi
     /// </summary>
     public event Action<string, bool>? Paired;
 
-    // Only the local desktop owner may approve new pairing.
-    public Func<string, Task<bool>>? ConfirmAccountPairingAsync { get; set; }
-
     public PairedPhoneStore Phones => _phones;
 
     /// <summary>Whether a phone has talked to this desktop over the current connection.</summary>
@@ -419,11 +420,44 @@ public sealed partial class RemoteControlHost : IRemoteApprovalChannel, IAsyncDi
 
     // ---- account pairing ------------------------------------------------------
 
-    public void Unpair(string pairId) => _phones.Remove(pairId);
+    /// <summary>
+    /// Removes an account pairing and everything it still holds open: the phone's
+    /// conversation subscriptions, its uploads, and session tool grants (which may
+    /// have been answered from that phone). A request already running finishes,
+    /// but rechecks the pairing before it leaves anything behind.
+    /// </summary>
+    public void Unpair(string pairId)
+    {
+        _phones.Remove(pairId);
+        lock (_gate)
+        {
+            foreach (var peer in _peerPairs.Where(p => p.Value == pairId).Select(p => p.Key).ToList())
+            {
+                _peerPairs.Remove(peer);
+                _subscriptions.Remove(peer);
+                _agentWatches.Remove(peer);
+            }
+        }
+        DropUploads(upload => upload.PairId == pairId);
+        _grantStore?.ClearSessionGrants();
+    }
 
-    /// <summary>One-tap pairing from a phone signed in to the same account. Codes
-    /// typed at this desk go through the anonymous link instead.</summary>
-    private async Task<JsonObject> HandleAccountPairAsync(JsonObject args)
+    /// <summary>Whether the pairing a request runs under still stands. For an
+    /// anonymous phone that also means its session is still the live one.</summary>
+    private bool PairingActive(string peer, string pairId, bool anonymous)
+    {
+        if (anonymous)
+        {
+            lock (_gate)
+                if (!_anonymousSessions.TryGetValue(peer, out var session) || !session.Ready || session.PairId != pairId)
+                    return false;
+        }
+        return _phones.IsActive(pairId);
+    }
+
+    /// <summary>Automatically pairs devices authenticated to the same account by
+    /// the relay. Codes typed at this desk go through the anonymous link instead.</summary>
+    private JsonObject HandleAccountPair(JsonObject args)
     {
         var phoneKey = Text(args, "pub") ?? throw new RemoteError("bad_request", "缺少配对数据");
         var device = Text(args, "device") is { Length: > 0 } name ? name[..Math.Min(name.Length, 60)] : "远程设备";
@@ -433,14 +467,6 @@ public sealed partial class RemoteControlHost : IRemoteApprovalChannel, IAsyncDi
         byte[] secret;
         try { (desktopKey, secret) = RemotePairing.Agree(RemotePairing.AccountPairingContext, phoneKey); }
         catch (Exception) { throw new RemoteError("bad_request", "配对数据无效，请重试"); }
-        var approved = false;
-        await _onUi(async () =>
-        {
-            if (ConfirmAccountPairingAsync is { } confirm)
-                approved = await confirm(device);
-        }).ConfigureAwait(false);
-        if (!approved) throw new RemoteError("pair_rejected", "电脑端未批准新设备配对");
-
         var pairId = RemotePairing.NewPairId();
         _phones.Add(pairId, device, deviceId, secret);
         Log($"paired {device}");
@@ -514,6 +540,7 @@ public sealed partial class RemoteControlHost : IRemoteApprovalChannel, IAsyncDi
                     link.Outbox = null;
                     // Peers are per connection; phones open their conversations again.
                     foreach (var peer in _subscriptions.Keys.Where(peer => IsOn(link, peer)).ToList()) _subscriptions.Remove(peer);
+                    foreach (var peer in _peerPairs.Keys.Where(peer => IsOn(link, peer)).ToList()) _peerPairs.Remove(peer);
                     var gone = _peerQueues.Keys.Where(peer => IsOn(link, peer)).ToList();
                     foreach (var peer in gone) _peerQueues.Remove(peer);
                     lastPeerGone = gone.Count > 0 && _peerQueues.Count == 0;
@@ -607,6 +634,7 @@ public sealed partial class RemoteControlHost : IRemoteApprovalChannel, IAsyncDi
             lock (_gate)
             {
                 _subscriptions.Remove(gone);
+                _peerPairs.Remove(gone);
                 lastPeer = _peerQueues.Remove(gone) && _peerQueues.Count == 0;
             }
             if (lastPeer) ConnectedPhonesChanged?.Invoke();
@@ -722,7 +750,7 @@ public sealed partial class RemoteControlHost : IRemoteApprovalChannel, IAsyncDi
             {
                 // The relay only forwards terminal requests from this desktop's account.
                 rpcLease = _activity.Acquire("remote-pair-account");
-                data = await HandleAccountPairAsync(args).ConfigureAwait(false);
+                data = HandleAccountPair(args);
             }
             else if (sessionPairId is null && op == "pair")
             {
@@ -731,7 +759,13 @@ public sealed partial class RemoteControlHost : IRemoteApprovalChannel, IAsyncDi
             }
             else
             {
+                // An anonymous frame was authenticated before it queued; the phone
+                // may have been unpaired while it waited.
+                if (sessionPairId is not null && !PairingActive(peer, sessionPairId, anonymous: true))
+                    throw new RemoteError("unpaired", "配对已失效，请重新配对");
                 var pairId = sessionPairId ?? Authenticate(body, id, op);
+                if (sessionPairId is null)
+                    lock (_gate) _peerPairs[peer] = pairId;
                 rpcLease = _activity.Acquire("remote-rpc");
                 (data, opened) = op switch
                 {
@@ -757,6 +791,17 @@ public sealed partial class RemoteControlHost : IRemoteApprovalChannel, IAsyncDi
                     "approval_mode" => (await ApprovalModeAsync(args).ConfigureAwait(false), null),
                     _ => throw new RemoteError("unknown_op", "电脑端版本不支持此操作，请更新")
                 };
+
+                if (!PairingActive(peer, pairId, anonymous: sessionPairId is not null))
+                {
+                    // Unpaired while this ran: take back what it may have opened.
+                    lock (_gate)
+                    {
+                        _subscriptions.Remove(peer);
+                        _agentWatches.Remove(peer);
+                    }
+                    throw new RemoteError("unpaired", "配对已失效，请重新配对");
+                }
             }
             SendToPeer(peer, new JsonObject { ["v"] = Protocol, ["re"] = id, ["ok"] = true, ["data"] = data });
             if (opened is not null) FinishOpening(peer, opened);
@@ -1357,25 +1402,24 @@ public sealed partial class RemoteControlHost : IRemoteApprovalChannel, IAsyncDi
             Sha256 = sha256,
             PartPath = Path.Combine(_uploadDirectory, id + ".part")
         };
+        Directory.CreateDirectory(_uploadDirectory);
         lock (_gate)
         {
+            if (!PairingActive(peer, pairId, LinkOf(peer).Anonymous))
+                throw new RemoteError("unpaired", "配对已失效，请重新配对");
             if (_uploads.Values.Count(u => u.PairId == pairId) >= MaxUploadsPerPhone)
                 throw new RemoteError("too_many", "待发送的附件过多，请先发送或移除部分附件");
-            _uploads[id] = upload;
-        }
-        try
-        {
-            Directory.CreateDirectory(_uploadDirectory);
-            lock (upload)
+            upload.Hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            try
             {
                 upload.Stream = new FileStream(upload.PartPath, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-                upload.Hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
             }
-        }
-        catch (Exception)
-        {
-            DropUploads(u => u == upload);
-            throw;
+            catch
+            {
+                upload.Hash.Dispose();
+                throw;
+            }
+            _uploads[id] = upload;
         }
         return new JsonObject { ["uploadId"] = id, ["chunkSize"] = UploadChunkBytes };
     }

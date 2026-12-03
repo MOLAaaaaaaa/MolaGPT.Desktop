@@ -33,15 +33,20 @@ internal sealed class CanvasWebView : NativeControlHost
     private TaskCompletionSource<CoreWebView2> _ready = NewReady();
     private System.Drawing.Color _background = System.Drawing.Color.White;
     private readonly List<Visual> _ancestors = [];
+    private readonly Func<Task<CoreWebView2Environment>>? _environmentProvider;
     private readonly DispatcherTimer _idleTimer;
     private Window? _window;
     private bool _allowSuspend;
     private bool _loading;
     private bool _suspending;
+    private bool _renderOffstage;
 
 
-    public CanvasWebView()
+    public CanvasWebView() : this(null) { }
+
+    public CanvasWebView(Func<Task<CoreWebView2Environment>>? environmentProvider)
     {
+        _environmentProvider = environmentProvider;
         _idleTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(15) };
         _idleTimer.Tick += (_, _) =>
         {
@@ -93,8 +98,20 @@ internal sealed class CanvasWebView : NativeControlHost
         if (e.Property == IsVisibleProperty || e.Property == Window.WindowStateProperty) RefreshPowerState();
     }
 
+    /// <summary>Keeps drawing while parked, so the page is already painted when it comes on screen.</summary>
+    public bool RenderOffstage
+    {
+        get => _renderOffstage;
+        set
+        {
+            if (_renderOffstage == value) return;
+            _renderOffstage = value;
+            RefreshPowerState();
+        }
+    }
+
     private bool IsWebVisible => _window is { IsVisible: true } window
-        && window.WindowState != WindowState.Minimized && IsEffectivelyVisible && !IsParked;
+        && window.WindowState != WindowState.Minimized && IsEffectivelyVisible && (RenderOffstage || !IsParked);
 
     private void RefreshPowerState()
     {
@@ -160,6 +177,13 @@ internal sealed class CanvasWebView : NativeControlHost
 
     public void Unpark() => Margin = default;
 
+    /// <summary>Moves keyboard focus into the page, for content shown in response to a click elsewhere.</summary>
+    public void FocusPage()
+    {
+        try { _controller?.MoveFocus(CoreWebView2MoveFocusReason.Programmatic); }
+        catch (COMException) { }
+    }
+
     /// <summary>What the page shows right now, at device pixels, as PNG.</summary>
     public async Task<byte[]?> CaptureAsync()
     {
@@ -209,7 +233,7 @@ internal sealed class CanvasWebView : NativeControlHost
     {
         try
         {
-            var environment = await CanvasEnvironment.GetAsync();
+            var environment = await (_environmentProvider?.Invoke() ?? CanvasEnvironment.GetAsync());
             var controller = await environment.CreateCoreWebView2ControllerAsync(hwnd);
             if (hwnd != _hwnd)
             {

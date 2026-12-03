@@ -41,6 +41,16 @@ internal static class ThinkingParams
     {
         var responses = api == "openai-responses";
 
+        if (api == "openai-completions" && request.ThinkingParamKind == ThinkingParamKind.DeepSeekV4
+            && OpenAiRequestParams.IsMistralChatEndpoint(endpoint))
+        {
+            if (request.UseThinking == true)
+                body["reasoning_effort"] = request.ReasoningEffort ?? config?.DefaultEffort ?? "high";
+            else if (request.UseThinking == false && config?.Mandatory != true)
+                body["reasoning_effort"] = "none";
+            return;
+        }
+
         if (request.UseThinking == true)
         {
             // Switching reasoning *on* over the Responses api is left alone: the runtime
@@ -96,9 +106,10 @@ internal static class ThinkingParams
         ThinkingConfig? config,
         bool responses)
     {
-        // The provider says this model always reasons. There is no parameter that turns
-        // it off, and the one that looks like it would is rejected, so send neither.
-        if (config?.Mandatory == true) return;
+        // A model without a thinking control also arrives here as UseThinking=false.
+        // Sending an off parameter to that model can itself cause a validation error.
+        if (config?.Mandatory == true || (request.ThinkingParamKind ?? config?.Kind) is null or ThinkingParamKind.None)
+            return;
 
         // An aggregating gateway normalises reasoning across every vendor behind it and
         // takes one boolean for off — which works on the models that have no "none"
@@ -111,7 +122,10 @@ internal static class ThinkingParams
 
         if (responses)
         {
-            if (AcceptsNoneEffort(config) || SupportsNativeResponsesOff(request.ModelId, endpoint)) body["reasoning"] = new { effort = "none" };
+            if (AcceptsNoneEffort(config) || SupportsNativeResponsesOff(request.ModelId, endpoint))
+                body["reasoning"] = new { effort = "none" };
+            else if (ThinkingEffortLevels.MinimumEnabled(config?.EffortLevels) is { } effort)
+                body["reasoning"] = new { effort, summary = "auto" };
             return;
         }
 

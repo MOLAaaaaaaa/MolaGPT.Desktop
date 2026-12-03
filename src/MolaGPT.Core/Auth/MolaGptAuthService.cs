@@ -167,6 +167,72 @@ public sealed class MolaGptAuthService
         return new Uri(origin, path).AbsoluteUri;
     }
 
+    /// <summary>
+    /// Fills a BYOK provider from the account's MolaGPT API. The key named
+    /// <paramref name="keyName"/> is reused when the server can still show it, so filling
+    /// again on the same device does not pile up keys; otherwise a new key is created.
+    /// Throws with the server's reason when the account cannot use the API.
+    /// </summary>
+    public async Task<MolaApiKeyGrant> GetOrCreateApiKeyAsync(string keyName, CancellationToken ct = default)
+    {
+        var jwt = CurrentJwt;
+        if (string.IsNullOrEmpty(jwt)) throw new MolaGptAuthExpiredException();
+        jwt = await GetAccessTokenAsync(jwt, ct).ConfigureAwait(false);
+
+        using var console = await SendApiKeysAsync(jwt, null, ct).ConfigureAwait(false);
+        var root = console.RootElement;
+        var access = root.GetProperty("access");
+        if (access.GetProperty("state").GetString() != "enabled")
+            throw new InvalidOperationException(ReadString(access, "reason") ?? "当前账户暂不可使用 API。");
+        var models = root.GetProperty("models").EnumerateArray().Select(model => new MolaApiModel(
+            model.GetProperty("id").GetString()!,
+            ReadString(model, "name") ?? model.GetProperty("id").GetString()!,
+            model.TryGetProperty("context_window", out var context) && context.ValueKind == JsonValueKind.Number ? context.GetInt32() : null,
+            model.TryGetProperty("vision", out var vision) && vision.ValueKind == JsonValueKind.True,
+            model.TryGetProperty("reasoning", out var reasoning) && reasoning.ValueKind == JsonValueKind.True)).ToList();
+
+        var own = root.GetProperty("keys").EnumerateArray().FirstOrDefault(key =>
+            ReadString(key, "name") == keyName && ReadString(key, "status") is "active" or "suspended");
+        var nameTaken = own.ValueKind == JsonValueKind.Object;
+        if (nameTaken && own.TryGetProperty("can_reveal", out var canReveal) && canReveal.ValueKind == JsonValueKind.True)
+        {
+            try
+            {
+                using var revealed = await SendApiKeysAsync(jwt, new { operation = "reveal", key_id = ReadString(own, "id") }, ct)
+                    .ConfigureAwait(false);
+                return new MolaApiKeyGrant(revealed.RootElement.GetProperty("secret").GetString()!, keyName, Created: false, models);
+            }
+            // The stored key no longer works (for example after a password change): issue a new one below.
+            catch (InvalidOperationException) { }
+        }
+
+        var name = nameTaken ? $"{keyName} {DateTime.Now:MMdd-HHmm}" : keyName;
+        using var created = await SendApiKeysAsync(jwt, new { operation = "create", name }, ct).ConfigureAwait(false);
+        return new MolaApiKeyGrant(created.RootElement.GetProperty("secret").GetString()!, name, Created: true, models);
+    }
+
+    /// <summary>GET (no body) or POST to the key manager; failures surface the server's own message.</summary>
+    private async Task<JsonDocument> SendApiKeysAsync(string jwt, object? body, CancellationToken ct)
+    {
+        using var request = new HttpRequestMessage(body is null ? HttpMethod.Get : HttpMethod.Post,
+            new Uri(new Uri(DefaultWarmupUrl), ApiKeysApiPath));
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", jwt);
+        if (body is not null) request.Content = JsonContent.Create(body);
+        using var response = await _http.SendAsync(request, ct).ConfigureAwait(false);
+        var content = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+        if (response.StatusCode == HttpStatusCode.Unauthorized) throw new MolaGptAuthExpiredException();
+        JsonDocument? doc = null;
+        try { doc = JsonDocument.Parse(content); } catch (JsonException) { }
+        if (response.IsSuccessStatusCode && doc is not null) return doc;
+        var message = doc is null ? null : ReadString(doc.RootElement, "message");
+        doc?.Dispose();
+        throw new InvalidOperationException(message ?? $"暂时无法获取 MolaGPT API 密钥（HTTP {(int)response.StatusCode}）。");
+    }
+
+    private static string? ReadString(JsonElement element, string property) =>
+        element.ValueKind == JsonValueKind.Object && element.TryGetProperty(property, out var value)
+            && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+
     private static LoginResult ReadRejectedLogin(string content)
     {
         try
@@ -598,6 +664,12 @@ public sealed record UserInfo(
     [property: JsonPropertyName("unlimited")] bool Unlimited);
 
 public sealed record LoginResult(bool Success, UserInfo? UserInfo, string? ErrorMessage, string? AppealToken = null);
+
+/// <summary>A MolaGPT API key handed to a BYOK provider, with the models the account may call.</summary>
+public sealed record MolaApiKeyGrant(string Secret, string KeyName, bool Created, IReadOnlyList<MolaApiModel> Models);
+
+/// <summary>One entry of the account's API model catalog (<c>api_keys.php</c>).</summary>
+public sealed record MolaApiModel(string Id, string Name, int? ContextWindow, bool Vision, bool Reasoning);
 
 /// <summary>
 /// Thrown when chat / model-list calls receive 401. The caller should display

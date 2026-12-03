@@ -201,7 +201,7 @@ internal sealed partial class ClaudeCodeSession : IAgentSession
             if (TryBuildClaudeImageBlock(image, out var block))
                 blocks.Add(block);
             else
-                blocks.Add(new { type = "text", text = $"[image omitted: unsupported image reference {image}]" });
+                blocks.Add(new { type = "text", text = "[image omitted: unsupported image]" });
         }
 
         return blocks;
@@ -210,54 +210,15 @@ internal sealed partial class ClaudeCodeSession : IAgentSession
     private static bool TryBuildClaudeImageBlock(string source, out object block)
     {
         block = new { };
-        if (string.IsNullOrWhiteSpace(source))
+        if (!AgentTurnInput.IsInlineImage(source) || !TryParseDataUrl(source, out var mediaType, out var data))
             return false;
 
-        if (TryParseDataUrl(source, out var mediaType, out var data))
+        block = new
         {
-            block = new
-            {
-                type = "image",
-                source = new { type = "base64", media_type = mediaType, data }
-            };
-            return true;
-        }
-
-        if (Uri.TryCreate(source, UriKind.Absolute, out var uri)
-            && (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps))
-        {
-            block = new { type = "image", source = new { type = "url", url = source } };
-            return true;
-        }
-
-        try
-        {
-            if (File.Exists(source))
-            {
-                var ext = Path.GetExtension(source).ToLowerInvariant();
-                var mime = ext switch
-                {
-                    ".jpg" or ".jpeg" => "image/jpeg",
-                    ".webp" => "image/webp",
-                    ".gif" => "image/gif",
-                    _ => "image/png"
-                };
-                block = new
-                {
-                    type = "image",
-                    source = new
-                    {
-                        type = "base64",
-                        media_type = mime,
-                        data = Convert.ToBase64String(File.ReadAllBytes(source))
-                    }
-                };
-                return true;
-            }
-        }
-        catch { /* fall through to omitted marker */ }
-
-        return false;
+            type = "image",
+            source = new { type = "base64", media_type = mediaType, data }
+        };
+        return true;
     }
 
     private static bool TryParseDataUrl(string source, out string mediaType, out string data)

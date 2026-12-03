@@ -56,6 +56,7 @@ public sealed partial class MainViewModel : ObservableObject
 
     private bool _openSettingsToPersonas;
     private bool _openSettingsWithNewPersona;
+    private bool _suppressConversationSelected;
 
     /// <summary>Cycles theme: System → Light → Dark → System. Set by App.xaml.cs.</summary>
     public Action? ThemeToggleRequested { get; set; }
@@ -92,7 +93,10 @@ public sealed partial class MainViewModel : ObservableObject
         _chat.AutoCollapseThinking = _settings.AutoCollapseThinking;
         _chat.CodeFenceKinds = _settings.CodeFenceKinds;
 
-        _conversationList.ConversationSelected += async (_, id) => await SelectConversationAsync(id);
+        _conversationList.ConversationSelected += async (_, id) =>
+        {
+            if (!_suppressConversationSelected) await SelectConversationAsync(id);
+        };
         _conversationList.ConversationsDeleted += (_, ids) =>
         {
             // A deleted conversation's tasks have nowhere to report to.
@@ -656,6 +660,29 @@ public sealed partial class MainViewModel : ObservableObject
         ConversationList.ClearSelection();
         IsImageWorkbenchVisible = false;
         Chat.StartDraftConversation();
+    }
+
+    public async Task<bool> OpenConversationAsync(string id)
+    {
+        if (string.IsNullOrWhiteSpace(id)) return false;
+        var item = ConversationList.FindItem(id);
+        if (item?.IsImageTask == true) return false;
+        if (item is null && !Chat.HasActiveConversation(id)) return false;
+
+        if (item is not null && !string.Equals(ConversationList.SelectedId, id, StringComparison.Ordinal))
+        {
+            _suppressConversationSelected = true;
+            try
+            {
+                ConversationList.SelectById(id);
+            }
+            finally
+            {
+                _suppressConversationSelected = false;
+            }
+        }
+        await SelectConversationAsync(id);
+        return string.Equals(Chat.ConversationId, id, StringComparison.Ordinal);
     }
 
     private async Task SelectConversationAsync(string id)

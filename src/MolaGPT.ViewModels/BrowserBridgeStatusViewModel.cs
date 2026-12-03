@@ -92,7 +92,7 @@ public sealed partial class BrowserBridgeStatusViewModel : ObservableObject
     {
         if (IsInstalling) return;
         IsInstalling = true;
-        InstallLog = "正在下载安装脚本…";
+        InstallLog = "正在下载本地服务…";
         try
         {
             var progress = new Progress<string>(line => InstallLog = line);

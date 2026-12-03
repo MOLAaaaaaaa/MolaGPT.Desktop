@@ -93,6 +93,36 @@ public sealed class ModelsDevCatalog(Func<HttpClient> httpFactory)
     public DateTimeOffset? CachedAt =>
         File.Exists(CachePath) ? File.GetLastWriteTimeUtc(CachePath) : null;
 
+    internal async Task<ModelsDevCapabilities> LoadCapabilitiesAsync(ProviderEntry provider, CancellationToken ct)
+    {
+        var key = ModelsDevCapabilities.ProviderKey(provider);
+        if (key is null) return ModelsDevCapabilities.Empty;
+
+        var cached = ModelsDevCapabilities.Empty;
+        try
+        {
+            if (File.Exists(CachePath))
+                cached = ModelsDevCapabilities.Parse(await File.ReadAllTextAsync(CachePath, ct).ConfigureAwait(false), key);
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+        if (cached.Count > 0 && DateTimeOffset.UtcNow - CachedAt < CacheLifetime) return cached;
+
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(TimeSpan.FromSeconds(5));
+        try
+        {
+            using var http = httpFactory();
+            var raw = await http.GetStringAsync(ApiUrl, deadline.Token).ConfigureAwait(false);
+            var updated = ModelsDevCapabilities.Parse(raw, key);
+            if (updated.Count == 0) return cached;
+            WriteCache(raw);
+            return updated;
+        }
+        catch (HttpRequestException) { return cached; }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return cached; }
+    }
+
     /// <param name="forceRefresh">Skip the disk cache even when it is still fresh.</param>
     public async Task<IReadOnlyList<ModelsDevProvider>> LoadAsync(bool forceRefresh, CancellationToken ct = default)
     {
@@ -192,13 +222,21 @@ public sealed class ModelsDevCatalog(Func<HttpClient> httpFactory)
 
     private static void WriteCache(string json)
     {
+        var temporary = CachePath + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(CachePath)!);
-            File.WriteAllText(CachePath, json);
+            File.WriteAllText(temporary, json);
+            File.Move(temporary, CachePath, overwrite: true);
         }
         catch (IOException) { }
         catch (UnauthorizedAccessException) { }
+        finally
+        {
+            try { File.Delete(temporary); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
     }
 
     /// <summary>

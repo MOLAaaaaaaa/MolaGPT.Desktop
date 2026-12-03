@@ -74,6 +74,7 @@ public partial class SettingsWindow : MolaContentWindow
     /// picker can be opened without re-matching everything against the catalogue.</summary>
     private (PricingMatch Match, HashSet<string> ProviderIds)? _pendingPricing;
     private readonly List<DetectedModelRow> _detectedModels = [];
+    private ProviderEntry? _detectedProvider;
     private ProviderEntry? _editingProvider;
     private PersonaItemViewModel? _editingPersona;
     private readonly PersonaItemViewModel _emptyPersona = new();
@@ -1011,6 +1012,7 @@ public partial class SettingsWindow : MolaContentWindow
         _editingProvider = existing;
         _editingProviderPurpose = ProviderPurpose.IsImage(existing?.Purpose ?? purpose) ? "image" : "chat";
         _editingProviderBuiltinSearch = existing?.BuiltinSearch == true;
+        ResetMolaConnection();
         _providerModels.Clear();
         _providerHeaders.Clear();
         CloseDetectedModels();
@@ -1019,7 +1021,8 @@ public partial class SettingsWindow : MolaContentWindow
         try
         {
             PART_ProviderChatGptSource.IsChecked = existing?.Type == ChatGptType && _editingProviderPurpose != "image";
-            PART_ProviderApiSource.IsChecked = !EditingChatGpt;
+            PART_ProviderMolaSource.IsChecked = existing is not null && IsMolaApiEntry(existing);
+            PART_ProviderApiSource.IsChecked = !EditingChatGpt && !EditingMola;
             SetProviderPresetItems();
             if (existing is null)
             {
@@ -1069,6 +1072,7 @@ public partial class SettingsWindow : MolaContentWindow
         UpdateProviderEndpointPreview();
         RefreshProviderModelEmptyState();
         PART_ContentScroll.Offset = default;
+        _ = RefreshMolaSourceAsync();
     }
 
     private void CloseProviderEditor()
@@ -1286,9 +1290,21 @@ public partial class SettingsWindow : MolaContentWindow
             Pricing = row.Pricing(),
             BuiltinSearch = row.IsBuiltinSearchVendor ? row.BuiltinSearchOverride : row.Source?.BuiltinSearch
         };
+        if (source.CapabilitySource == ModelPricing.SourceModelsDev && !SameDetectedCapabilities(source, model))
+            model = model with { CapabilitySource = "manual" };
         return row.IsImageProvider ? model : ProviderModelResolver.ResolveModelCapabilities(
             model, EditingProviderType, PART_ProviderBaseUrl.Text, PART_ProviderApiPath.Text);
     }
+
+    private static bool SameDetectedCapabilities(ProviderModelEntry source, ProviderModelEntry model) =>
+        source.Id == model.Id && source.Vision == model.Vision && source.Tools == model.Tools
+        && source.ContextWindow == model.ContextWindow && source.SupportsTemperature == model.SupportsTemperature
+        && source.SupportsTopP == model.SupportsTopP && source.Thinking == model.Thinking
+        && source.ReasoningEffort == model.ReasoningEffort && source.ThinkingParamKind == model.ThinkingParamKind
+        && (source.EffortLevels ?? []).SequenceEqual(model.EffortLevels ?? [])
+        && (source.DefaultEffort ?? (source.Thinking || source.ReasoningEffort ? "high" : null)) == model.DefaultEffort
+        && source.ThinkingBudgetMin == model.ThinkingBudgetMin && source.ThinkingBudgetMax == model.ThinkingBudgetMax
+        && source.ThinkingBudgetDefault == model.ThinkingBudgetDefault;
 
     private bool TryCollectProvider(out ProviderEntry entry)
     {
@@ -1297,6 +1313,12 @@ public partial class SettingsWindow : MolaContentWindow
         if (name.Length == 0)
         {
             FailProviderEdit("给这个服务起个名字。");
+            entry = default!;
+            return false;
+        }
+        if (EditingMola && !IsMolaKey(PART_ProviderApiKey.Text))
+        {
+            FailProviderEdit("请先连接 MolaGPT 账号。");
             entry = default!;
             return false;
         }
@@ -1370,7 +1392,7 @@ public partial class SettingsWindow : MolaContentWindow
                     ? PART_ProviderImageEditPath.Text.Trim()
                     : null,
             ImageFormat: imageFormat,
-            CustomHeaders: !chatGpt && headers.Count > 0 ? headers : null,
+            CustomHeaders: !chatGpt && !EditingMola && headers.Count > 0 ? headers : null,
             ImageChatPath: image ? PART_ProviderImageChatPath.Text?.Trim() : null,
             BuiltinSearch: !image && !chatGpt && _editingProviderBuiltinSearch);
         return true;
@@ -1589,7 +1611,9 @@ public partial class SettingsWindow : MolaContentWindow
     {
         if (_loadingProviderForm || sender is not RadioButton { IsChecked: true }) return;
 
-        if (sender == PART_ProviderApiSource) PART_ProviderChatGptSource.IsChecked = false;
+        if (sender != PART_ProviderApiSource) PART_ProviderApiSource.IsChecked = false;
+        if (sender != PART_ProviderChatGptSource) PART_ProviderChatGptSource.IsChecked = false;
+        if (sender != PART_ProviderMolaSource) PART_ProviderMolaSource.IsChecked = false;
 
         _chatGptSignIn?.Cancel();
         PART_ChatGptError.IsVisible = false;
@@ -1597,15 +1621,35 @@ public partial class SettingsWindow : MolaContentWindow
         PART_ProviderStatus.IsVisible = false;
         CloseDetectedModels();
         _editingProviderBuiltinSearch = false;
+        ResetMolaConnection();
         _providerModels.Clear();
 
-        if (PART_ProviderPreset.SelectedItem is ProviderPresetRow preset)
+        var preset = PART_ProviderPreset.SelectedItem as ProviderPresetRow;
+        var name = PART_ProviderName.Text?.Trim();
+        var defaultName = string.IsNullOrEmpty(name) || name == preset?.Name || name is "ChatGPT" or MolaApiName;
+        if (EditingMola)
         {
-            var name = PART_ProviderName.Text?.Trim();
-            if (EditingChatGpt && (string.IsNullOrEmpty(name) || name == preset.Name))
-                PART_ProviderName.Text = "ChatGPT";
-            else if (!EditingChatGpt && name == "ChatGPT")
+            // The account fills address and key; nothing typed for another service carries over.
+            ApplyMolaEndpoint();
+            PART_ProviderApiKey.Text = string.Empty;
+            if (defaultName) PART_ProviderName.Text = MolaApiName;
+        }
+        else if (EditingChatGpt)
+        {
+            if (defaultName) PART_ProviderName.Text = "ChatGPT";
+        }
+        else if (preset is not null)
+        {
+            if (IsMolaKey(PART_ProviderApiKey.Text)
+                || string.Equals(NormalizeUrl(PART_ProviderBaseUrl.Text), NormalizeUrl(MolaApiBaseUrl), StringComparison.OrdinalIgnoreCase))
+            {
+                ApplyProviderPreset(preset);
+                PART_ProviderApiKey.Text = string.Empty;
+            }
+            else if (name is "ChatGPT" or MolaApiName)
+            {
                 PART_ProviderName.Text = preset.Name;
+            }
         }
         UpdateProviderPurposeUi();
         UpdateProviderEndpointPreview();
@@ -1634,8 +1678,8 @@ public partial class SettingsWindow : MolaContentWindow
             ? "适用于 Nano Banana 等可输出图像的多模态模型"
             : "适用于 gpt-image、Seedream、Qwen-Image 等图像模型";
         PART_ProviderImageEditPathField.IsVisible = image && !geminiImage && !OpenRouterAttribution.IsOpenRouterHost(PART_ProviderBaseUrl.Text);
-        PART_FetchEditingProviderPricing.IsVisible = !image && !EditingChatGpt;
-        PART_AddDetectedModels.Content = image || EditingChatGpt ? "添加选中模型" : "添加并获取价格";
+        PART_FetchEditingProviderPricing.IsVisible = !image && !EditingChatGpt && !EditingMola;
+        PART_AddDetectedModels.Content = image || EditingChatGpt || EditingMola ? "添加选中模型" : "添加并获取价格";
         foreach (var model in _providerModels)
         {
             model.IsImageProvider = image;
@@ -1775,12 +1819,23 @@ public partial class SettingsWindow : MolaContentWindow
         {
             var models = await FetchProviderModelsAsync(entry);
             _detectedModels.Clear();
+            _detectedProvider = entry;
             var existing = _providerModels.Select(model => model.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
             var detectedVendor = !ProviderPurpose.IsImage(entry.Purpose) && entry.Type != ChatGptType
                 ? BuiltinWebSearch.DetectVendor(entry.BaseUrl)
                 : null;
             foreach (var model in models)
             {
+                var adoptCapabilities = false;
+                if (model.CapabilitySource == ModelPricing.SourceModelsDev && SameDetectedProvider(entry)
+                    && _providerModels.FirstOrDefault(row => row.Id.Equals(model.Id, StringComparison.OrdinalIgnoreCase)) is { } existingRow)
+                {
+                    var previous = ToProviderModel(existingRow);
+                    if (previous.CapabilitySource == ModelPricing.SourceModelsDev)
+                        ApplyDetectedCapabilities(existingRow, previous, model);
+                    else if (previous.CapabilitySource is null)
+                        adoptCapabilities = true;
+                }
                 if (entry.Type == ChatGptType && model.EffortLevels is { Count: > 0 }
                     && _providerModels.FirstOrDefault(row => row.Id.Equals(model.Id, StringComparison.OrdinalIgnoreCase)) is { } row)
                 {
@@ -1794,10 +1849,13 @@ public partial class SettingsWindow : MolaContentWindow
                 var alreadyExists = existing.Contains(model.Id);
                 var defaultBuiltinSearch = detectedVendor is { } vendor
                     && BuiltinWebSearch.DefaultSupportsModel(vendor, model.Id, entry.Type);
-                _detectedModels.Add(new DetectedModelRow(model, false, !alreadyExists,
-                    alreadyExists ? "已存在" : string.Empty, defaultBuiltinSearch));
+                _detectedModels.Add(new DetectedModelRow(model, false, !alreadyExists || adoptCapabilities,
+                    adoptCapabilities ? "可更新模型能力" : alreadyExists ? "已存在" : string.Empty,
+                    defaultBuiltinSearch, adoptCapabilities));
             }
 
+            PART_AddDetectedModels.Content = _detectedModels.Any(model => model.AdoptCapabilities) ? "应用选中模型"
+                : ProviderPurpose.IsImage(entry.Purpose) || EditingChatGpt || EditingMola ? "添加选中模型" : "添加并获取价格";
             PART_DetectedModelsTitle.Text = $"检测到 {models.Count} 个模型";
             PART_DetectedModelSearch.Text = string.Empty;
             PART_SelectAllDetectedModels.IsChecked = false;
@@ -2132,18 +2190,43 @@ public partial class SettingsWindow : MolaContentWindow
     {
         var selected = PART_SelectAllDetectedModels.IsChecked == true;
         foreach (var item in PART_DetectedModels.ItemsSource?.Cast<DetectedModelRow>() ?? [])
-            if (item.IsEnabled) item.IsSelected = selected;
+            if (item.IsEnabled && (!selected || !item.AdoptCapabilities)) item.IsSelected = selected;
+    }
+
+    private bool SameDetectedProvider(ProviderEntry entry) =>
+        entry.Type == EditingProviderType && entry.Purpose == _editingProviderPurpose
+        && string.Equals(entry.BaseUrl?.TrimEnd('/'), PART_ProviderBaseUrl.Text?.Trim().TrimEnd('/'), StringComparison.OrdinalIgnoreCase)
+        && string.Equals(entry.ApiPath ?? "", PART_ProviderApiPath.Text?.Trim() ?? "", StringComparison.Ordinal);
+
+    private void ApplyDetectedCapabilities(ModelRow row, ProviderModelEntry previous, ProviderModelEntry detected)
+    {
+        var updated = CreateModelRow(detected with
+        {
+            DisplayName = previous.DisplayName, CustomBody = previous.CustomBody,
+            Pricing = previous.Pricing, BuiltinSearch = previous.BuiltinSearch
+        });
+        updated.IsExpanded = row.IsExpanded;
+        _providerModels[_providerModels.IndexOf(row)] = updated;
     }
 
     private async void OnAddDetectedModels(object? sender, RoutedEventArgs e)
     {
         var selected = _detectedModels.Where(item => item.IsEnabled && item.IsSelected).ToList();
-        var added = selected.Select(item => CreateModelRow(item.Entry)).ToList();
+        var updated = 0;
+        if (_detectedProvider is { } provider && SameDetectedProvider(provider))
+            foreach (var item in selected.Where(item => item.AdoptCapabilities))
+                if (_providerModels.FirstOrDefault(row => row.Id.Equals(item.Entry.Id, StringComparison.OrdinalIgnoreCase)) is { } row
+                    && ToProviderModel(row) is { CapabilitySource: null } previous)
+                {
+                    ApplyDetectedCapabilities(row, previous, item.Entry);
+                    updated++;
+                }
+        var added = selected.Where(item => !item.AdoptCapabilities).Select(item => CreateModelRow(item.Entry)).ToList();
         if (added.Count == 1) added[0].IsExpanded = true;
         foreach (var row in added) _providerModels.Add(row);
 
         var priced = 0;
-        if (_editingProviderPurpose != "image" && !EditingChatGpt && added.Count > 0)
+        if (_editingProviderPurpose != "image" && !EditingChatGpt && !EditingMola && added.Count > 0)
         {
             PART_AddDetectedModels.IsEnabled = false;
             PART_AddDetectedModels.Content = "获取价格中...";
@@ -2165,19 +2248,22 @@ public partial class SettingsWindow : MolaContentWindow
         }
 
         CloseDetectedModels();
-        ShowProviderStatus(selected.Count == 0
-            ? "未选择模型。"
-            : _editingProviderPurpose == "image" || EditingChatGpt
-                ? $"已添加 {selected.Count} 个模型，保存后生效。"
+        ShowProviderStatus(updated > 0
+            ? added.Count > 0 ? $"已添加 {added.Count} 个模型并更新 {updated} 个模型的能力，保存后生效。"
+                : $"已更新 {updated} 个模型的能力，保存后生效。"
+            : added.Count == 0 ? "未应用模型。"
+            : _editingProviderPurpose == "image" || EditingChatGpt || EditingMola
+                ? $"已添加 {added.Count} 个模型，保存后生效。"
             : priced > 0
-                ? $"已添加 {selected.Count} 个模型，并获取 {priced} 个模型的价格，保存后生效。"
-                : $"已添加 {selected.Count} 个模型，未找到公开价格，保存后生效。");
+                ? $"已添加 {added.Count} 个模型，并获取 {priced} 个模型的价格，保存后生效。"
+                : $"已添加 {added.Count} 个模型，未找到公开价格，保存后生效。");
     }
 
     private void CloseDetectedModels()
     {
         PART_DetectedModelsPanel.IsVisible = false;
         _detectedModels.Clear();
+        _detectedProvider = null;
         PART_DetectedModels.ItemsSource = null;
     }
 
@@ -3219,13 +3305,15 @@ public sealed partial class DetectedModelRow : CommunityToolkit.Mvvm.ComponentMo
         bool isSelected,
         bool isEnabled,
         string statusText,
-        bool supportsBuiltinSearch = false)
+        bool supportsBuiltinSearch = false,
+        bool adoptCapabilities = false)
     {
         Entry = entry;
         _isSelected = isSelected;
         IsEnabled = isEnabled;
         StatusText = statusText;
         SupportsBuiltinSearch = supportsBuiltinSearch;
+        AdoptCapabilities = adoptCapabilities;
     }
 
     public ProviderModelEntry Entry { get; }
@@ -3233,6 +3321,7 @@ public sealed partial class DetectedModelRow : CommunityToolkit.Mvvm.ComponentMo
     public bool IsEnabled { get; }
     public string StatusText { get; }
     public bool SupportsBuiltinSearch { get; }
+    public bool AdoptCapabilities { get; }
 
     public string CapabilitySummary
     {

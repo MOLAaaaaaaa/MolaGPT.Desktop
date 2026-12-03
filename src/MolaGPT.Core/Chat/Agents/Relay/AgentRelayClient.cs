@@ -1175,7 +1175,10 @@ public sealed class AgentRelayClient
             text = doc.RootElement.TryGetProperty("text", out var t) ? t.GetString() ?? string.Empty : string.Empty;
             if (doc.RootElement.TryGetProperty("images", out var imgs) && imgs.ValueKind == JsonValueKind.Array)
                 images = imgs.EnumerateArray().Select(i => i.GetString() ?? string.Empty).Where(s => s.Length > 0).ToList();
-            return true;
+            // A relay turn carries image bytes, never a reference for this desktop
+            // to resolve: a path or file URI would be read from local disk on the
+            // sender's behalf, outside the session's own file approvals.
+            return images.Count <= AgentTurnInput.MaxImages && images.All(AgentTurnInput.IsInlineImage);
         }
         catch { return false; }
     }

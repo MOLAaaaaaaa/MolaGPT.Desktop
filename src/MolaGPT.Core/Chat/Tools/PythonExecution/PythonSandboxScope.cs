@@ -6,11 +6,10 @@ namespace MolaGPT.Core.Chat.Tools.PythonExecution;
 /// The locations one run may touch, enforced inside the interpreter by the audit
 /// hook in <c>runner.py</c> rather than guessed from the source text.
 ///
-/// Read and write are separate lists on purpose, and seeded very differently.
-/// Writing is what cannot be taken back, so it stays narrow; reading is what
-/// makes ordinary work possible, so it is broad. This is the same split Codex
-/// draws with <c>workspace-write</c>, where reads are wide and only writes are
-/// pinned to the workspace.
+/// Read and write are separate lists on purpose, and seeded differently.
+/// Writing is what cannot be taken back, so it stays pinned to the workspace;
+/// reading also covers the program and font folders an interpreter needs, but
+/// not the user's own profile.
 /// </summary>
 /// <param name="Readable">Absolute roots readable by this run.</param>
 /// <param name="Writable">Absolute roots writable by this run. Always a subset of
@@ -18,16 +17,21 @@ namespace MolaGPT.Core.Chat.Tools.PythonExecution;
 /// <param name="Denied">Absolute paths refused under every circumstance, ranking
 /// above both lists above.</param>
 /// <param name="AllowNetwork">Whether outbound sockets are permitted.</param>
+/// <param name="AllowProcess">Whether the run may start child processes. A child
+/// is outside the audit hook, so only a run a person (or the review model) has
+/// actually looked at gets this; an automatic pass from the source analyzer does
+/// not.</param>
 public sealed record PythonSandboxScope(
     IReadOnlyList<string> Readable,
     IReadOnlyList<string> Writable,
     IReadOnlyList<string> Denied,
-    bool AllowNetwork)
+    bool AllowNetwork,
+    bool AllowProcess)
 {
     /// <summary>
-    /// The scope a run starts with: the workspace to write in, a broad view of
-    /// the machine to read from, and everything the interpreter needs in order to
-    /// be an interpreter.
+    /// The scope a run starts with: the workspace to write in, the machine-wide
+    /// program and font folders to read from, and everything the interpreter needs
+    /// in order to be an interpreter. The user's own profile is not among them.
     ///
     /// Writing starts at the workspace and nowhere else — not the desktop, not
     /// Documents, none of the user's own folders. Seeding those would make the
@@ -42,6 +46,7 @@ public sealed record PythonSandboxScope(
         string workspaceRoot,
         string? pythonExecutablePath,
         bool allowNetwork,
+        bool allowProcess,
         IEnumerable<string>? grantedWritable = null,
         IEnumerable<string>? grantedReadable = null)
     {
@@ -62,7 +67,8 @@ public sealed record PythonSandboxScope(
             Normalize(readable),
             Normalize(writable),
             Normalize(ProtectedPaths.All),
-            allowNetwork);
+            allowNetwork,
+            allowProcess);
     }
 
     /// <summary>
@@ -77,7 +83,8 @@ public sealed record PythonSandboxScope(
         Array.Empty<string>(),
         Array.Empty<string>(),
         Normalize(ProtectedPaths.All),
-        allowNetwork);
+        allowNetwork,
+        AllowProcess: true);
 
     /// <summary>
     /// The writable roots a run starts with, without building a whole scope.
@@ -94,17 +101,15 @@ public sealed record PythonSandboxScope(
     }
 
     /// <summary>
-    /// Broad on purpose. Reading is what a run has to do constantly and mostly
-    /// harmlessly — the interpreter reads its own standard library, matplotlib
-    /// enumerates every font on the machine before it can draw a single label —
-    /// and each omission surfaces as a broken feature rather than a question the
-    /// user can answer. Enumerating individual font directories was tried and is
-    /// a losing game: they live under Windows, under the per-user profile, and
-    /// under ProgramData for Office, and missing any one of them breaks plotting.
+    /// What a run reads to function at all, without the user's own files.
     ///
-    /// What keeps this from being "read anything": the deny list outranks it, and
-    /// writing stays pinned to <see cref="UserContentFolders"/> plus the
-    /// workspace. This is the shape Codex's workspace-write uses.
+    /// The interpreter's own installation (standard library, site-packages,
+    /// whatever a .pth file added) is added by <c>runner.py</c> from
+    /// <c>sys.prefix</c> and <c>sys.path</c>, because only the interpreter knows
+    /// where a venv's base install lives. Here: the machine-wide folders, and the
+    /// two per-user font folders matplotlib enumerates — the only part of the
+    /// profile a plot needs. Everything else under the profile is reached the way
+    /// any other folder is: declared and granted.
     /// </summary>
     private static IEnumerable<string> RuntimeReadRoots(string workspaceRoot, string? pythonExecutablePath)
     {
@@ -118,7 +123,6 @@ public sealed record PythonSandboxScope(
 
         var roots = new[]
         {
-            Environment.SpecialFolder.UserProfile,        // per-user fonts, and the user's own files
             Environment.SpecialFolder.Windows,            // system fonts, System32
             Environment.SpecialFolder.CommonApplicationData, // ProgramData: Office fonts, shared app data
             Environment.SpecialFolder.ProgramFiles,
@@ -129,6 +133,12 @@ public sealed record PythonSandboxScope(
         {
             var path = SafeFolder(root);
             if (path is not null) yield return path;
+        }
+
+        foreach (var appData in new[] { Environment.SpecialFolder.LocalApplicationData, Environment.SpecialFolder.ApplicationData })
+        {
+            var path = SafeFolder(appData);
+            if (path is not null) yield return Path.Combine(path, "Microsoft", "Windows", "Fonts");
         }
     }
 
@@ -159,6 +169,7 @@ public sealed record PythonSandboxScope(
         readable = Readable,
         writable = Writable,
         denied = Denied,
-        allow_network = AllowNetwork
+        allow_network = AllowNetwork,
+        allow_process = AllowProcess
     });
 }

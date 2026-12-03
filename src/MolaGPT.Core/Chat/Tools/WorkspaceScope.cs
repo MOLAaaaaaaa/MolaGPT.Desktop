@@ -38,6 +38,90 @@ public static class WorkspaceScope
         }
     }
 
+    /// <summary>
+    /// The path with every symbolic link and junction along it replaced by what
+    /// it points to: the place opening it would actually reach. A link inside the
+    /// workspace or a granted folder can lead anywhere, so every scope decision is
+    /// taken on this, not on the path as written.
+    ///
+    /// Followed one hop at a time from the link's own reparse data, never by
+    /// opening the target. Null when the answer is not safe to give: a cycle, too
+    /// many hops, or a link to a network or device path — merely looking at what a
+    /// network target is would already connect to that server with the user's
+    /// credentials. A network path given directly is returned untouched.
+    /// </summary>
+    public static string? ResolveLinks(string? path)
+    {
+        var current = Normalize(path);
+        for (var hops = 0; current is not null && hops <= MaxLinkHops; hops++)
+        {
+            var root = Path.GetPathRoot(current);
+            if (string.IsNullOrEmpty(root)) return null;
+            // A network path as given is left as it is — walking it would
+            // connect before anyone approved it; reached through a link, refused.
+            if (IsNetworkOrDevice(root)) return hops == 0 ? current : null;
+
+            var parts = current[root.Length..].Split(
+                [Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries);
+            var prefix = root;
+            string? redirected = null;
+            for (var i = 0; i < parts.Length && redirected is null; i++)
+            {
+                var next = Path.Combine(prefix, parts[i]);
+                FileAttributes attributes;
+                try { attributes = File.GetAttributes(next); }
+                catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+                {
+                    // Nothing exists from here on, so nothing further can redirect.
+                    return current;
+                }
+
+                if (attributes.HasFlag(FileAttributes.ReparsePoint))
+                {
+                    FileSystemInfo entry = attributes.HasFlag(FileAttributes.Directory)
+                        ? new DirectoryInfo(next)
+                        : new FileInfo(next);
+                    // Null for reparse points that are not links, such as cloud
+                    // placeholders: those are the file itself.
+                    if (entry.LinkTarget is { } target)
+                    {
+                        var resolved = LocalForm(Path.GetFullPath(target, Path.GetDirectoryName(next)!));
+                        if (resolved is null) return null;
+                        redirected = Normalize(Path.Combine([resolved, .. parts[(i + 1)..]]));
+                        if (redirected is null) return null;
+                    }
+                }
+                prefix = next;
+            }
+
+            if (redirected is null) return current;
+            current = redirected;
+        }
+        return null;
+    }
+
+    private const int MaxLinkHops = 32;
+
+    internal static string RequireUnchangedPath(string path)
+    {
+        if (!string.Equals(ResolveLinks(path), path, StringComparison.OrdinalIgnoreCase))
+            throw new IOException("路径在权限检查后发生了变化，请重新请求访问。");
+        return path;
+    }
+
+    private static bool IsNetworkOrDevice(string path) =>
+        path.StartsWith(@"\\", StringComparison.Ordinal) || path.StartsWith("//", StringComparison.Ordinal);
+
+    /// <summary>A link target as an ordinary local path: <c>\\?\C:\x</c> becomes
+    /// <c>C:\x</c>; network and device targets give null.</summary>
+    private static string? LocalForm(string path)
+    {
+        if (path.StartsWith(@"\\?\", StringComparison.Ordinal)
+            && path.Length >= 6 && char.IsAsciiLetter(path[4]) && path[5] == ':')
+            path = path[4..];
+        return IsNetworkOrDevice(path) ? null : path;
+    }
+
     /// <summary>True when <paramref name="fullPath"/> is <paramref name="prefix"/>
     /// itself or sits underneath it.</summary>
     public static bool Covers(string? prefix, string? fullPath)

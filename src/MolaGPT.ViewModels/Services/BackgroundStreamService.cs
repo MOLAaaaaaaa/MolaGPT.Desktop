@@ -40,6 +40,7 @@ public sealed class BackgroundStreamTask
     public bool IsInFlight => !Completion.IsCompleted;
     internal bool IsFinalizing => Volatile.Read(ref _finalizerClaimed) != 0 && IsInFlight;
     internal bool IsReadingStream { get; set; }
+    internal Func<Task>? ReadCompletedReplyAsync { get; set; }
     internal bool AcceptsMessages => IsReadingStream && !IsFinalizing && IsInFlight && !Cts.IsCancellationRequested;
     internal bool TryBeginFinalization() => Interlocked.CompareExchange(ref _finalizerClaimed, 1, 0) == 0;
     internal void Finish() => _completion.SetResult();

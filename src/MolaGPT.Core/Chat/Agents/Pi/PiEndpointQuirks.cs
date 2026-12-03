@@ -68,15 +68,18 @@ public static class PiEndpointQuirks
     /// if it could see it, as a JSON fragment for the model's <c>compat</c> field.
     /// Null means "Pi's default profile is right", which is the common case.
     ///
-    /// Every entry here mirrors a rule Pi already states in
-    /// <c>pi-ai/dist/api/openai-completions.js</c> (<c>detectCompat</c>) and keys on
-    /// the same hosts. This is not a second opinion about these providers — it is
-    /// handing back the one input the shim took away. Only the flags whose absence
-    /// changes the request are carried; the rest are left for Pi to default.
+    /// The endpoint profiles restore the compatibility flags Pi cannot infer
+    /// from the loopback shim URL.
     /// </summary>
     public static string? CompatJsonFor(string? endpoint)
     {
         if (string.IsNullOrWhiteSpace(endpoint)) return null;
+
+        if (OpenAiRequestParams.IsMistralChatEndpoint(endpoint))
+            return """
+                   {"supportsStore":false,"supportsDeveloperRole":false,"supportsUsageInStreaming":false,
+                    "maxTokensField":"max_tokens"}
+                   """;
 
         // Pi's "non-standard OpenAI" set: these reject `store` and the `developer`
         // role, and take max_tokens rather than max_completion_tokens.

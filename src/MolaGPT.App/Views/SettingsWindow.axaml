@@ -873,6 +873,8 @@
                              GroupName="providerSource" IsChecked="True" />
                 <RadioButton Name="PART_ProviderChatGptSource" Content="ChatGPT 套餐"
                              GroupName="providerSource" />
+                <RadioButton Name="PART_ProviderMolaSource" Content="MolaGPT 账号"
+                             GroupName="providerSource" IsVisible="False" />
               </StackPanel>
             </StackPanel>
 
@@ -932,6 +934,25 @@
               <TextBlock Name="PART_ChatGptError" Classes="hint" IsVisible="False"
                          TextWrapping="Wrap" Foreground="{DynamicResource Brush.Error}" />
               <Button Name="PART_ChatGptUsage" Classes="textlink" Content="管理用量"
+                      HorizontalAlignment="Left" />
+            </StackPanel>
+
+            <StackPanel Name="PART_MolaPanel" IsVisible="False" Spacing="10">
+              <TextBlock Classes="label" Text="MolaGPT 账号" />
+              <Grid ColumnDefinitions="*,Auto">
+                <StackPanel Grid.Column="0" Margin="0,0,16,0" VerticalAlignment="Center" Spacing="2">
+                  <TextBlock Name="PART_MolaStatus" Classes="rowtitle" TextWrapping="Wrap" />
+                  <TextBlock Name="PART_MolaDetail" Classes="hint" TextWrapping="Wrap" />
+                </StackPanel>
+                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8"
+                            VerticalAlignment="Center">
+                  <Button Name="PART_MolaReconnect" Classes="outline"
+                          Content="重新获取" Padding="12,6" />
+                  <Button Name="PART_MolaConnect" Classes="pillprimary"
+                          Content="连接" Padding="14,7" />
+                </StackPanel>
+              </Grid>
+              <Button Name="PART_MolaManage" Classes="textlink" Content="管理 API"
                       HorizontalAlignment="Left" />
             </StackPanel>
 

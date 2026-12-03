@@ -1324,6 +1324,10 @@ public sealed class CloudSyncService
                         metaNode.Remove("thinking");
                         metaNode.Remove("provider");
                         metaNode.Remove("content_parts");
+                        (metaNode["error"] as JsonObject)?.Remove("raw_details");
+                        if (metaNode["retry"] is JsonObject retry && retry["attempts"] is JsonArray attempts)
+                            foreach (var attempt in attempts.OfType<JsonObject>())
+                                (attempt["error"] as JsonObject)?.Remove("raw_details");
                         if (metaNode.Count > 0)
                             message["meta"] = metaNode.DeepClone();
                     }
@@ -1503,10 +1507,18 @@ public sealed class CloudSyncService
                + "</DSanalysis>\n\n";
     }
 
-    private static string WebToolIdentity(JsonObject tool) =>
-        ReadString(tool, "id") is { Length: > 0 } id
-            ? " data-tool-call=\"" + EscapeHtml(id) + "\" data-tool-name=\"" + EscapeHtml(ReadString(tool, "name") ?? "tool") + "\""
-            : string.Empty;
+    private static string WebToolIdentity(JsonObject tool)
+    {
+        if (ReadString(tool, "id") is not { Length: > 0 } id) return string.Empty;
+        var builder = new StringBuilder();
+        builder.Append(" data-tool-call=\"").Append(EscapeHtml(id))
+            .Append("\" data-tool-name=\"").Append(EscapeHtml(ReadString(tool, "name") ?? "tool")).Append('"');
+        if (ReadString(tool, "slides_id", "slidesId") is { Length: > 0 } slidesId)
+            builder.Append(" data-slides-id=\"").Append(EscapeHtml(slidesId)).Append('"');
+        if (ReadInt(tool, "slides_revision", "slidesRevision") is > 0 and var revision)
+            builder.Append(" data-slides-revision=\"").Append(revision).Append('"');
+        return builder.ToString();
+    }
 
     private static string BuildWebSearchMarkup(IReadOnlyList<SearchChip> chips, string phase, string identity)
     {

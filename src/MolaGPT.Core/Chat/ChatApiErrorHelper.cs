@@ -3,6 +3,7 @@ using System.Net.Http;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
 
 namespace MolaGPT.Core.Chat;
 
@@ -16,6 +17,10 @@ public sealed record ChatRequestError(
     [property: JsonPropertyName("retry_at")] long? RetryAt = null,
     [property: JsonPropertyName("work_resume_entry_id")] string? WorkResumeEntryId = null)
 {
+    [JsonPropertyName("raw_details")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? RawDetails { get; init; }
+
     [JsonExtensionData]
     public Dictionary<string, JsonElement>? Details { get; init; }
 
@@ -29,44 +34,95 @@ public sealed record ChatRequestError(
     public bool IsPausedWork => Type is "work_account_paused" or "work_paused";
 }
 
-public sealed class ChatRequestException(ChatRequestError error) : InvalidOperationException(error.Message)
+public sealed class ChatRequestException(ChatRequestError error, string? diagnosticMessage = null)
+    : InvalidOperationException(diagnosticMessage ?? error.Message)
 {
     public ChatRequestError Error { get; } = error;
+    public HttpStatusCode? UnstructuredHttpStatus { get; init; }
 }
 
 public static class ChatApiErrorHelper
 {
+    private static readonly Regex RawErrorSecrets = new(
+        """
+        \bBearer\s+[A-Za-z0-9._~+/\-]+=*
+        | ((?:authorization|x-(?:goog-)?api-key|api[_-]?key|access[_-]?token|refresh[_-]?token|token|password|(?:client[_-]?)?secret)["']?\s*[:=]\s*)
+          (?:"(?:\\.|[^"\\])*"?|'[^'\r\n]*'?|Bearer\s+[A-Za-z0-9._~+/\-]+=*|[^&\s,;}]+)
+        | \b(?:sk|sess)-[A-Za-z0-9_-]{12,}\b
+        | \beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b
+        """, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.IgnorePatternWhitespace | RegexOptions.NonBacktracking);
+
+    internal static ChatRequestError WithRawDetails(ChatRequestError error, string? body, int status = 0,
+        string? requestId = null, string? credential = null)
+    {
+        var details = new StringBuilder();
+        if (status > 0) details.Append("HTTP ").Append(status).AppendLine();
+        if (!string.IsNullOrWhiteSpace(requestId)) details.Append("Request ID: ").AppendLine(requestId);
+        if (!string.IsNullOrWhiteSpace(body)) details.Append(body.Trim());
+        var text = details.ToString().TrimEnd();
+        if (text.Length == 0) return error;
+
+        if (!string.IsNullOrEmpty(credential))
+            text = text.Replace(credential, "[redacted]", StringComparison.Ordinal);
+        text = RawErrorSecrets.Replace(text, match =>
+            match.Groups[1].Success ? match.Groups[1].Value + "\"[redacted]\"" : "[redacted]");
+        const int maxLength = 16 * 1024;
+        return error with { RawDetails = text.Length <= maxLength ? text : text[..maxLength] + "\n…" };
+    }
+
     public static async Task EnsureSuccessAsync(
         HttpResponseMessage response,
         string context,
         CancellationToken ct,
-        bool accountRequest = false)
+        bool accountRequest = false,
+        bool captureRawHttpError = false)
     {
         if (response.IsSuccessStatusCode) return;
 
         var body = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
         var status = (int)response.StatusCode;
+        var requestId = response.Headers.TryGetValues("x-request-id", out var ids) ? ids.FirstOrDefault()
+            : response.Headers.TryGetValues("cf-ray", out var rays) ? rays.FirstOrDefault() : null;
+        var credential = response.RequestMessage?.Headers.Authorization?.Parameter;
         if ((ReadHttpError(body, status, accountRequest)
             ?? (accountRequest && status == 401 ? AccountAuthExpired() : null)) is { } error)
-            throw new ChatRequestException(error);
+            throw new ChatRequestException(WithRawDetails(error, body, status, requestId, credential));
         // 服务端 nginx 的长连接并发上限触发时回的是一页 HTML，剥完标签只剩「429 Too Many Requests nginx」
-        if (status == 429 && body.TrimStart().StartsWith('<'))
-            throw new InvalidOperationException($"{context}失败：当前使用人数较多，请稍后再试。");
-        var message = ExtractErrorMessage(body);
+        var busy = status == 429 && body.TrimStart().StartsWith('<');
         var reason = response.ReasonPhrase;
         var label = string.IsNullOrWhiteSpace(reason) ? status.ToString() : $"{status} {reason}";
+        var diagnostic = busy ? $"{context}失败：当前使用人数较多，请稍后再试。"
+            : $"{context}失败：HTTP {label}";
 
-        throw new InvalidOperationException(string.IsNullOrWhiteSpace(message)
-            ? $"{context}失败：HTTP {label}"
-            : $"{context}失败：HTTP {label}，{message}");
+        if (!captureRawHttpError)
+        {
+            var message = busy ? string.Empty : ExtractErrorMessage(body);
+            throw new InvalidOperationException(string.IsNullOrWhiteSpace(message) ? diagnostic : $"{diagnostic}，{message}");
+        }
+        var fallback = status switch
+        {
+            402 => new ChatRequestError("model_entitlement", "当前模型不可用或余额不足。", NextAction: "switch_model"),
+            429 => new ChatRequestError("rate_limited", "当前使用人数较多，请稍后再试。", Retryable: true),
+            _ => new ChatRequestError("server_error", "请求暂时无法完成，请稍后重试。", Retryable: true)
+        };
+        throw new ChatRequestException(WithRawDetails(fallback, body, status, requestId, credential), diagnostic)
+        {
+            UnstructuredHttpStatus = response.StatusCode
+        };
     }
 
     public static async Task<ChatRequestError?> ReadAccountHttpErrorAsync(HttpResponseMessage response, CancellationToken ct)
     {
         var status = (int)response.StatusCode;
-        return ReadHttpError(await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false), status, accountRequest: true)
+        var body = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+        var error = ReadHttpError(body, status, accountRequest: true)
             ?? (status == 401 ? AccountAuthExpired() : null);
+        return error is null ? null : WithRawDetails(error, body, status,
+            credential: response.RequestMessage?.Headers.Authorization?.Parameter);
     }
+
+    internal static ChatRequestError ReadProviderHttpError(string body, int status) =>
+        ReadHttpError(body, status) ?? ReadProviderError(ExtractErrorMessage(body), status);
 
     private static ChatRequestError? ReadHttpError(string body, int status, bool accountRequest = false)
     {
@@ -110,6 +166,8 @@ public static class ChatApiErrorHelper
         if (httpStatus == 429 || new[] { "rate_limit_exceeded", "rate limit exceeded", "too many requests", "resource_exhausted" }
             .Any(s => probe.Contains(s, StringComparison.OrdinalIgnoreCase)))
             return new ChatRequestError("rate_limited", "当前模型请求较多，请稍后重试。", Retryable: true);
+        if (httpStatus is 400 or 422)
+            return new ChatRequestError("invalid_request", $"模型请求参数无效（HTTP {httpStatus}）。");
         return new ChatRequestError("upstream_unavailable", "模型暂时无法响应，请稍后重试。", Retryable: true);
     }
 

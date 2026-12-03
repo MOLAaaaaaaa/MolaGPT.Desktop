@@ -62,10 +62,32 @@ public sealed record AgentSessionOptions(
     /// it; ignored when resuming or when not a UUID. Codex assigns its own thread id.</summary>
     string? SessionId = null);
 
-/// <summary>One user turn, including optional image references from the relay.</summary>
+/// <summary>One user turn, including optional images from the relay.</summary>
+/// <param name="Images">Inline <c>data:image/…;base64,</c> URLs only — see
+/// <see cref="IsInlineImage"/>. A path or URL here would be read or fetched by
+/// this desktop on behalf of whoever sent the turn.</param>
 public sealed record AgentTurnInput(string Text, IReadOnlyList<string> Images)
 {
+    public const int MaxImages = 8;
+    public const int MaxImageDataUrlChars = 12 * 1024 * 1024;
+
     public static AgentTurnInput TextOnly(string text) => new(text, Array.Empty<string>());
+
+    /// <summary>A bounded base64 data URL of a common image type.</summary>
+    public static bool IsInlineImage(string value)
+    {
+        if (value.Length > MaxImageDataUrlChars) return false;
+        const string marker = ";base64,";
+        if (!value.StartsWith("data:image/", StringComparison.OrdinalIgnoreCase)) return false;
+        var idx = value.IndexOf(marker, StringComparison.OrdinalIgnoreCase);
+        if (idx < 0) return false;
+        var mediaType = value["data:".Length..idx].ToLowerInvariant();
+        if (mediaType is not ("image/png" or "image/jpeg" or "image/gif" or "image/webp")) return false;
+        var payload = value.AsSpan(idx + marker.Length);
+        if (payload.Length == 0 || payload.Length % 4 != 0) return false;
+        var bytes = new byte[payload.Length / 4 * 3];
+        return Convert.TryFromBase64Chars(payload, bytes, out _);
+    }
 }
 
 /// <summary>

@@ -1,5 +1,6 @@
 using System.Collections.Specialized;
 using System.ComponentModel;
+using System.Diagnostics;
 using System.Net.Http;
 using Avalonia;
 using Avalonia.Input.Platform;      // ClipboardExtensions.SetTextAsync
@@ -8,6 +9,7 @@ using Avalonia.Animation.Easings;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Media;
+using Avalonia.Platform.Storage;
 using Avalonia.Styling;
 using Avalonia.Threading;
 using MolaGPT.App.Infrastructure;
@@ -42,6 +44,10 @@ public partial class MainWindow : MolaWindow
     private readonly RemoteWorkSettingsViewModel _remoteWork;
     private readonly SponsorsService _sponsors;
     private readonly MembershipService _membership;
+    private readonly SlidesEditorService _slides;
+    private readonly SlidesPageRenderer _slidesRenderer;
+    private readonly Dictionary<string, SlidesEditorWindow> _slidesWindows = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _downloadingSlides = new(StringComparer.Ordinal);
     private bool _openingMembership;
 
     private bool _sidebarCollapsed;
@@ -88,7 +94,9 @@ public partial class MainWindow : MolaWindow
         Func<LoginWindow> createLoginWindow,
         RemoteWorkSettingsViewModel remoteWork,
         SponsorsService sponsors,
-        MembershipService membership)
+        MembershipService membership,
+        SlidesEditorService slides,
+        SlidesPageRenderer slidesRenderer)
     {
         _main = main;
         _main.CopyTextRequested += OnCopyTextRequested;
@@ -104,6 +112,8 @@ public partial class MainWindow : MolaWindow
         _httpClientFactory = httpClientFactory;
         _sponsors = sponsors;
         _membership = membership;
+        _slides = slides;
+        _slidesRenderer = slidesRenderer;
         _pythonSetup = pythonSetup;
         _agentRuntime = agentRuntime;
         _createSettingsWindow = createSettingsWindow;
@@ -261,6 +271,9 @@ public partial class MainWindow : MolaWindow
             catch (Exception ex) { _notifications.Error("无法建立分支", ex.Message, "conversation-fork"); }
         };
         PART_Transcript.StopTaskRequested += (_, taskId) => _chat.StopTask(taskId);
+        PART_Transcript.OpenSlidesRequested += (_, row) => OpenSlidesEditor(row);
+        PART_Transcript.DownloadSlidesRequested += async (_, row) => await DownloadSlidesFromCardAsync(row);
+        _auth.SessionChanged += OnAuthSessionChangedForSlides;
 
         PART_Transcript.ErrorActionRequested += async (_, message) =>
         {
@@ -336,6 +349,8 @@ public partial class MainWindow : MolaWindow
             _main.PropertyChanged -= OnMainPropertyChanged;
             _main.CopyTextRequested -= OnCopyTextRequested;
             _composer.Attachments.CollectionChanged -= OnComposerAttachmentsChanged;
+            _auth.SessionChanged -= OnAuthSessionChangedForSlides;
+            CloseAllSlidesWindows();
         };
     }
 
@@ -882,6 +897,153 @@ public partial class MainWindow : MolaWindow
     {
         _main.NewConversationCommand.Execute(null);
         PART_Composer.FocusInput();
+    }
+
+    private void OnAuthSessionChangedForSlides(object? sender, EventArgs e)
+    {
+        Dispatcher.UIThread.Post(() =>
+        {
+            foreach (var editor in _slidesWindows.Values.ToArray())
+                if (!editor.BelongsTo(_auth.CurrentUsername) || string.IsNullOrEmpty(_auth.CurrentJwt)) editor.ForceClose();
+        });
+    }
+
+    private void CloseAllSlidesWindows()
+    {
+        foreach (var editor in _slidesWindows.Values.ToArray())
+            editor.ForceClose();
+        _slidesWindows.Clear();
+    }
+
+    private void OpenSlidesEditor(SlidesCardRow row)
+    {
+        if (_slidesWindows.TryGetValue(row.SlidesId, out var existing))
+        {
+            if (!existing.EditorClosed && existing.BelongsTo(_auth.CurrentUsername))
+            {
+                existing.BringToFront();
+                return;
+            }
+            existing.ForceClose();
+        }
+        if (string.IsNullOrEmpty(_auth.CurrentJwt))
+        {
+            _notifications.Warning("请先登录 MolaGPT", "登录后即可查看和编辑演示文稿。", "slides-auth");
+            return;
+        }
+        DiagnosticLog.Write("slides", $"editor_open presentation={row.SlidesId} revision={row.Revision}");
+        var editor = new SlidesEditorWindow(
+            row.SlidesId,
+            _chat.ConversationId,
+            row.Title,
+            _slides,
+            _slidesRenderer,
+            _notifications,
+            StartSlidesAiEditAsync,
+            _composer.ObserveCompletedServerRun,
+            FocusSlidesConversationAsync);
+        editor.Closed += async (_, _) =>
+        {
+            // Keep a closing writer reachable so reopening can cancel it before reading the draft.
+            await editor.CloseSync;
+            if (_slidesWindows.TryGetValue(row.SlidesId, out var current) && ReferenceEquals(editor, current))
+                _slidesWindows.Remove(row.SlidesId);
+        };
+        _slidesWindows[row.SlidesId] = editor;
+        editor.ShowNear(this);
+    }
+
+    private async Task<(string RunId, Task<string?> Failure)> StartSlidesAiEditAsync(string conversationId, string text)
+    {
+        if (!string.Equals(_chat.ConversationId, conversationId, StringComparison.Ordinal)
+            || _main.IsImageWorkbenchVisible)
+        {
+            var switched = await _main.OpenConversationAsync(conversationId);
+            if (!switched)
+                throw new InvalidOperationException("找不到该演示文稿所属的原对话，请先同步对话列表后再试");
+        }
+        return await _composer.StartDirectPromptAsync(text);
+    }
+
+    private async Task FocusSlidesConversationAsync(string? conversationId)
+    {
+        if (!string.IsNullOrWhiteSpace(conversationId)
+            && (!string.Equals(_chat.ConversationId, conversationId, StringComparison.Ordinal)
+                || _main.IsImageWorkbenchVisible))
+        {
+            await _main.OpenConversationAsync(conversationId);
+        }
+        if (!IsVisible) Show();
+        if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+        Activate();
+    }
+
+    private async Task DownloadSlidesFromCardAsync(SlidesCardRow row)
+    {
+        if (string.IsNullOrEmpty(_auth.CurrentJwt))
+        {
+            _notifications.Warning("请先登录 MolaGPT", "登录后即可下载演示文稿。", "slides-auth");
+            return;
+        }
+        if (!_downloadingSlides.Add(row.SlidesId)) return;
+
+        var key = "slides-download-" + row.SlidesId;
+        try
+        {
+            if (_slidesWindows.TryGetValue(row.SlidesId, out var openEditor) && !openEditor.EditorClosed && openEditor.BelongsTo(_auth.CurrentUsername))
+                await openEditor.EnsureSynced();
+            else
+            {
+                var draft = SlidesDocument.DraftFor(_slides, row.SlidesId);
+                if (draft.Read() && draft.Dirty)
+                {
+                    OpenSlidesEditor(row);
+                    await _slidesWindows[row.SlidesId].EnsureSynced();
+                }
+            }
+            var suggestedName = SlidesEditorService.SanitizeFileName(row.Title) + ".pptx";
+            var file = await StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
+            {
+                Title = "保存演示文稿",
+                SuggestedFileName = suggestedName,
+                DefaultExtension = "pptx",
+                FileTypeChoices = [new FilePickerFileType("PowerPoint 演示文稿") { Patterns = ["*.pptx"] }],
+            });
+            if (file is null) return;
+
+            var fileName = Path.GetFileName(file.Name);
+            _notifications.Progress(key, "正在导出演示文稿", fileName);
+            using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+            var progress = new Progress<double?>(ratio =>
+            {
+                if (ratio is { } value)
+                    _notifications.Progress(key, "正在导出演示文稿", fileName, value);
+            });
+
+            await using (var destination = await file.OpenWriteAsync())
+                await _slides.DownloadToStreamAsync(row.SlidesId, revision: null, destination, progress, cts.Token);
+
+            var localPath = file.TryGetLocalPath();
+            _notifications.Notify(new AppNotification
+            {
+                Key = key,
+                Kind = NotifyKind.Success,
+                Title = "已保存演示文稿",
+                Body = fileName,
+                ActionText = SlidesEditorWindow.CanOpenSavedPresentation(localPath) ? "打开 PPTX" : null,
+                Action = SlidesEditorWindow.CanOpenSavedPresentation(localPath)
+                    ? () => SlidesEditorWindow.OpenSavedPresentation(localPath!, _notifications) : null,
+            });
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.WriteFailure("slides", $"card_export presentation={row.SlidesId} revision={row.Revision}", ex);
+            _notifications.Error("演示文稿导出失败", ex.Message, key);
+        }
+        finally
+        {
+            _downloadingSlides.Remove(row.SlidesId);
+        }
     }
 
     private void OnArtifactClick(object? sender, Avalonia.Interactivity.RoutedEventArgs e)

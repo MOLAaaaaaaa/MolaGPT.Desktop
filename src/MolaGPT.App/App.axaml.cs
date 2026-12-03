@@ -73,6 +73,7 @@ public partial class App : Application
             _services = AppServices.Build();
             _services.GetRequiredService<MolaGptDatabase>().EnsureSchema();
             Resources["ServerToolActions"] = _services.GetRequiredService<ServerToolActions>();
+            Resources["SlidesEditorService"] = _services.GetRequiredService<SlidesEditorService>();
             CdnProxy.ConfigureProxy(_services.GetRequiredService<AppProxy>().General);
             _services.GetRequiredService<CredentialStore>().UpgradeEncryption();
             _services.GetRequiredService<PersonaListViewModel>().EnsureBuiltinsSeeded();
@@ -205,7 +206,9 @@ public partial class App : Application
                 uiServices.GetRequiredService<LoginWindow>,
                 remoteWorkSettings,
                 uiServices.GetRequiredService<SponsorsService>(),
-                uiServices.GetRequiredService<MembershipService>());
+                uiServices.GetRequiredService<MembershipService>(),
+                _services.GetRequiredService<SlidesEditorService>(),
+                _services.GetRequiredService<SlidesPageRenderer>());
             var powerMode = _services.GetRequiredService<AppPowerModeCoordinator>();
             _powerMode = powerMode;
             desktop.MainWindow = window;
@@ -305,16 +308,6 @@ public partial class App : Application
             // Remote clients control MolaGPT conversations while switched on: over the account
             // relay while signed in, and over the account-less link always.
             var remoteWork = _services.GetRequiredService<RemoteControlHost>();
-            remoteWork.ConfirmAccountPairingAsync = async device =>
-            {
-                powerMode.NotifyForegroundIntent("remote-pair-confirm");
-                if (!window.IsVisible) window.Show();
-                if (window.WindowState == WindowState.Minimized) window.WindowState = WindowState.Normal;
-                window.Activate();
-                return await Confirm.AskAsync(window, "允许新设备配对？",
-                    $"设备「{device}」正在申请查看并控制本机的 MolaGPT 对话。请确认这是你自己的设备。",
-                    "允许配对");
-            };
             var remoteSync = new SemaphoreSlim(1, 1);
             var remoteLifetime = new CancellationTokenSource();
             var remoteToken = remoteLifetime.Token;
@@ -328,7 +321,7 @@ public partial class App : Application
                 OfferRemoteWork();
             }
             // A code is typed at this desk, so its result shows on the settings page.
-            // Same-account clients are approved locally; announce the new device here.
+            // Announce newly paired same-account devices here.
             remoteWork.Paired += OnRemotePaired;
             void OnRemotePaired(string device, bool viaAccount)
             {
@@ -466,7 +459,6 @@ public partial class App : Application
                 remoteWorkSettings.EnabledChanged -= SyncRemoteWork;
                 settings.PropertyChanged -= OnRemoteAccountChanged;
                 remoteWork.Paired -= OnRemotePaired;
-                remoteWork.ConfirmAccountPairingAsync = null;
                 remoteLifetime.Cancel();
                 maintenanceLifetime.Cancel();
                 window.PropertyChanged -= OnMainWindowPropertyChanged;

@@ -16,7 +16,7 @@ internal sealed record StorageCategory(string Key, string Title, long Bytes, IRe
 internal sealed record ConversationWorkspace(string ConversationId, string Title, string Path, long Bytes, long UpdatedAt);
 internal sealed record StorageSnapshot(long TotalBytes, long RuntimeBytes, long DatabaseBytes, long MediaBytes, long OtherBytes,
     IReadOnlyList<StorageCategory> Categories, IReadOnlyList<ConversationWorkspace> Workspaces,
-    int DeletedCount, PythonRuntimeStorageUsage PythonUsage);
+    int DeletedCount, PythonRuntimeStorageUsage PythonUsage, long SlidesFontBytes);
 internal sealed record PurgeResult(int Removed, int Skipped, DiskDeleteResult Files, string? CompactError);
 
 internal sealed class StorageService(
@@ -30,6 +30,7 @@ internal sealed class StorageService(
     AgentTaskRegistry tasks,
     ImageWorkbenchTasks imageTasks,
     SettingsRepository settings,
+    SlidesFontPack slidesFonts,
     string? dataRoot = null,
     string? runtimeRoot = null)
 {
@@ -77,10 +78,19 @@ internal sealed class StorageService(
         var roles = Path.Combine(DataRoot, "role-assets");
         var media = (IsOwnedPath(attachments) ? DiskFootprint.Measure(attachments) : 0)
                     + (IsOwnedPath(roles) ? DiskFootprint.Measure(roles) : 0);
+        var fonts = DiskFootprint.Measure(slidesFonts.Root);
         var other = Math.Max(0, total - categories.Sum(category => category.Bytes)
-                                - workspaces.Sum(item => item.Bytes) - Math.Max(0, runtime) - db - media);
+                                - workspaces.Sum(item => item.Bytes) - Math.Max(0, runtime) - db - media - fonts);
         return new StorageSnapshot(total, Math.Max(0, runtime), db, media, other, categories, workspaces,
-            rows.Count(row => row.DeletedAt is not null), pythonUsage);
+            rows.Count(row => row.DeletedAt is not null), pythonUsage, fonts);
+    }
+
+    /// <summary>Downloaded again the next time a presentation needs them.</summary>
+    public DiskDeleteResult DeleteSlidesFonts()
+    {
+        var before = DiskFootprint.Measure(slidesFonts.Root);
+        slidesFonts.Delete();
+        return new DiskDeleteResult(before, 0);
     }
 
     public DiskDeleteResult Clean(IReadOnlyList<StorageCategory> selected)

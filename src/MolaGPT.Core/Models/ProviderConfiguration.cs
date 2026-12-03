@@ -49,7 +49,8 @@ public sealed record ProviderModelEntry(
     bool SupportsTopP = true,
     ModelPricing? Pricing = null,
     string? ImageFormat = null,
-    bool? BuiltinSearch = null);
+    bool? BuiltinSearch = null,
+    string? CapabilitySource = null);
 
 /// <summary>A user-defined HTTP header appended to a BYOK provider's requests.</summary>
 public sealed record CustomHeaderEntry(string Name = "", string Value = "");

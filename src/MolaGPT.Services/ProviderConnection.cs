@@ -12,6 +12,7 @@ namespace MolaGPT.Desktop.Services;
 public sealed class ProviderConnection(IHttpClientFactory httpClients)
 {
     private const string AnthropicVersion = "2023-06-01";
+    private readonly ModelsDevCatalog _modelsDev = new(() => httpClients.CreateClient(HttpClientNames.Byok));
 
     public async Task TestChatAsync(ProviderEntry entry, CancellationToken ct = default)
     {
@@ -74,10 +75,11 @@ public sealed class ProviderConnection(IHttpClientFactory httpClients)
 
         using var document = await FetchModelsDocumentAsync(entry, baseUrl, modelsPath, ct).ConfigureAwait(false);
         if (image) return ParseImageModels(document.RootElement, entry);
-        if (openRouter) return ParseOpenRouterModels(document.RootElement);
+        var capabilities = await _modelsDev.LoadCapabilitiesAsync(entry, ct).ConfigureAwait(false);
+        if (openRouter) return ParseOpenRouterModels(document.RootElement, entry, capabilities);
         return entry.Type == "gemini"
-            ? ParseGeminiModels(document.RootElement)
-            : ParseCompatibleModels(document.RootElement, entry);
+            ? ParseGeminiModels(document.RootElement, entry, capabilities)
+            : ParseCompatibleModels(document.RootElement, entry, capabilities);
     }
 
     private async Task<JsonDocument> FetchModelsDocumentAsync(ProviderEntry entry, string baseUrl, string path, CancellationToken ct)
@@ -173,7 +175,7 @@ public sealed class ProviderConnection(IHttpClientFactory httpClients)
         _ => "gpt-4o-mini"
     };
 
-    private static List<ProviderModelEntry> ParseCompatibleModels(JsonElement root, ProviderEntry entry)
+    private static List<ProviderModelEntry> ParseCompatibleModels(JsonElement root, ProviderEntry entry, ModelsDevCapabilities catalog)
     {
         if (!root.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Array) return [];
         var models = new List<ProviderModelEntry>();
@@ -186,7 +188,7 @@ public sealed class ProviderConnection(IHttpClientFactory httpClients)
             var output = ReadStringArray(item, "architecture", "output_modalities");
             var chat = input.Count > 0 && output.Count > 0
                 ? input.Any(value => IsAny(value, "text")) && output.Any(value => IsAny(value, "text"))
-                : LooksLikeChatModel(id);
+                : catalog.IsChat(id) ?? LooksLikeChatModel(id);
             if (!chat) continue;
             var display = item.TryGetProperty("display_name", out var displayNode) && displayNode.ValueKind == JsonValueKind.String
                 ? displayNode.GetString()
@@ -205,7 +207,7 @@ public sealed class ProviderConnection(IHttpClientFactory httpClients)
                 if (!declared) { kind = ThinkingParamKind.None; preset = null; }
                 else if (kind == ThinkingParamKind.None) kind = ThinkingParamKind.OpenAiReasoningEffort;
             }
-            models.Add(new ProviderModelEntry(
+            models.Add(catalog.Apply(new ProviderModelEntry(
                 id,
                 string.IsNullOrWhiteSpace(display) ? ProviderModelResolver.BeautifyModelName(id) : display!,
                 Vision: modalities.Count > 0 ? modalities.Any(value => IsAny(value, "image", "vision")) : LooksLikeVisionModel(id),
@@ -215,12 +217,12 @@ public sealed class ProviderConnection(IHttpClientFactory httpClients)
                 ThinkingParamKind: kind.ToString(),
                 EffortLevels: capability.Efforts.Count > 0 ? capability.Efforts.ToList() : preset?.EffortLevels?.ToList(),
                 DefaultEffort: capability.DefaultEffort ?? preset?.DefaultEffort,
-                ReasoningMandatory: capability.Declared ? capability.Mandatory : preset?.Mandatory == true));
+                ReasoningMandatory: capability.Declared ? capability.Mandatory : preset?.Mandatory == true), item, entry.BaseUrl));
         }
         return models.OrderByDescending(model => model.Tools).ThenBy(model => model.Id, StringComparer.OrdinalIgnoreCase).ToList();
     }
 
-    private static List<ProviderModelEntry> ParseOpenRouterModels(JsonElement root)
+    private static List<ProviderModelEntry> ParseOpenRouterModels(JsonElement root, ProviderEntry entry, ModelsDevCapabilities catalog)
     {
         if (!root.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Array) return [];
         var models = new List<ProviderModelEntry>();
@@ -244,7 +246,7 @@ public sealed class ProviderConnection(IHttpClientFactory httpClients)
             var effort = capability.SupportsEffort || parameters.Any(value => IsAny(value, "reasoning_effort", "reasoning_effort_max"));
             var reasoning = capability.Declared || effort || parameters.Any(value => IsAny(value, "reasoning", "include_reasoning"))
                 || !hasParameters && ThinkingParamKindInference.InferFromModelId(id) != ThinkingParamKind.None;
-            models.Add(new ProviderModelEntry(
+            models.Add(catalog.Apply(new ProviderModelEntry(
                 id,
                 string.IsNullOrWhiteSpace(name) ? id : name!,
                 Vision: modalities.Count > 0 ? modalities.Any(value => IsAny(value, "image", "vision")) : LooksLikeVisionModel(id),
@@ -258,7 +260,7 @@ public sealed class ProviderConnection(IHttpClientFactory httpClients)
                 DefaultEffort: capability.DefaultEffort,
                 SupportsTemperature: SupportsSampling(parameters, "temperature"),
                 SupportsTopP: SupportsSampling(parameters, "top_p", "topP"),
-                Pricing: ReadEndpointPricing(item)));
+                Pricing: ReadEndpointPricing(item)), item, entry.BaseUrl));
         }
         return models.OrderByDescending(model => model.Tools)
             .ThenByDescending(model => model.Thinking)
@@ -266,7 +268,7 @@ public sealed class ProviderConnection(IHttpClientFactory httpClients)
             .ToList();
     }
 
-    private static List<ProviderModelEntry> ParseGeminiModels(JsonElement root)
+    private static List<ProviderModelEntry> ParseGeminiModels(JsonElement root, ProviderEntry entry, ModelsDevCapabilities catalog)
     {
         if (!root.TryGetProperty("models", out var data) || data.ValueKind != JsonValueKind.Array) return [];
         var models = new List<ProviderModelEntry>();
@@ -288,14 +290,16 @@ public sealed class ProviderConnection(IHttpClientFactory httpClients)
             var declared = item.TryGetProperty("thinking", out var value) ? value.ValueKind : JsonValueKind.Undefined;
             var kind = declared == JsonValueKind.False ? ThinkingParamKind.None : ThinkingParamKindInference.InferFromModelId(id);
             var reasoning = declared == JsonValueKind.True || kind != ThinkingParamKind.None;
-            models.Add(new ProviderModelEntry(
+            if (catalog.IsChat(id) == false) continue;
+            models.Add(catalog.Apply(new ProviderModelEntry(
                 id,
                 string.IsNullOrWhiteSpace(display) ? ProviderModelResolver.BeautifyModelName(id) : display!,
                 Vision: LooksLikeVisionModel(id),
                 Thinking: reasoning,
                 ReasoningEffort: reasoning,
                 Tools: LooksLikeToolModel(id),
-                ThinkingParamKind: declared == JsonValueKind.False || kind != ThinkingParamKind.None ? kind.ToString() : null));
+                ThinkingParamKind: declared == JsonValueKind.False || kind != ThinkingParamKind.None ? kind.ToString() : null),
+                item, entry.BaseUrl));
         }
         return models.OrderBy(model => model.Id, StringComparer.OrdinalIgnoreCase).ToList();
     }

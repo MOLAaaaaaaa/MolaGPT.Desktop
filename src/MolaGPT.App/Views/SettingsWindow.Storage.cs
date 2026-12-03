@@ -53,7 +53,7 @@ public partial class SettingsWindow
     {
         var safeBytes = snapshot.Categories.Sum(item => item.Bytes);
         var workspaceBytes = snapshot.Workspaces.Sum(item => item.Bytes);
-        var otherBytes = snapshot.DatabaseBytes + snapshot.MediaBytes + snapshot.OtherBytes;
+        var otherBytes = snapshot.DatabaseBytes + snapshot.MediaBytes + snapshot.SlidesFontBytes + snapshot.OtherBytes;
         PART_StorageTotal.Text = FormatBytes(snapshot.TotalBytes);
         PART_StorageLegend.Text = $"可清理 {FormatBytes(safeBytes)}  ·  对话文件 {FormatBytes(workspaceBytes)}  ·  运行环境 {FormatBytes(snapshot.RuntimeBytes)}  ·  其他 {FormatBytes(otherBytes)}";
         var segments = new[] { safeBytes, workspaceBytes, snapshot.RuntimeBytes, otherBytes };
@@ -82,6 +82,10 @@ public partial class SettingsWindow
         compact.Click += async (_, _) => await RunStorageActionAsync(() => _storage.CompactDatabase());
         AddStorageRow(PART_StorageOtherRows, "对话数据库", FormatBytes(snapshot.DatabaseBytes), compact);
         AddStorageRow(PART_StorageOtherRows, "附件与角色素材", FormatBytes(snapshot.MediaBytes));
+        var fonts = StorageButton("删除");
+        fonts.IsEnabled = snapshot.SlidesFontBytes > 0;
+        fonts.Click += async (_, _) => await RunStorageActionAsync(_storage.DeleteSlidesFonts);
+        AddStorageRow(PART_StorageOtherRows, "演示文稿字体", FormatBytes(snapshot.SlidesFontBytes), fonts);
         AddStorageRow(PART_StorageOtherRows, "其他文件", FormatBytes(snapshot.OtherBytes));
     }
 

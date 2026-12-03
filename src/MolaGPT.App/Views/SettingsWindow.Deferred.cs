@@ -42,7 +42,9 @@ public partial class SettingsWindow
         PART_ProviderType.SelectionChanged += OnProviderTypeChanged;
         PART_ProviderApiSource.IsCheckedChanged += OnProviderSourceChanged;
         PART_ProviderChatGptSource.IsCheckedChanged += OnProviderSourceChanged;
+        PART_ProviderMolaSource.IsCheckedChanged += OnProviderSourceChanged;
         InitializeChatGpt();
+        InitializeMolaApi();
         PART_ProviderImageFormat.SelectionChanged += OnProviderImageFormatChanged;
         PART_ProviderBaseUrl.TextChanged += OnProviderEndpointChanged;
         PART_ProviderHttps.IsCheckedChanged += OnProviderHttpsChanged;
@@ -191,6 +193,13 @@ public partial class SettingsWindow
     private Button PART_ChatGptSignIn => PagePart<Button>(PAGE_Providers, nameof(PART_ChatGptSignIn));
     private TextBlock PART_ChatGptError => PagePart<TextBlock>(PAGE_Providers, nameof(PART_ChatGptError));
     private Button PART_ChatGptUsage => PagePart<Button>(PAGE_Providers, nameof(PART_ChatGptUsage));
+    private RadioButton PART_ProviderMolaSource => PagePart<RadioButton>(PAGE_Providers, nameof(PART_ProviderMolaSource));
+    private StackPanel PART_MolaPanel => PagePart<StackPanel>(PAGE_Providers, nameof(PART_MolaPanel));
+    private TextBlock PART_MolaStatus => PagePart<TextBlock>(PAGE_Providers, nameof(PART_MolaStatus));
+    private TextBlock PART_MolaDetail => PagePart<TextBlock>(PAGE_Providers, nameof(PART_MolaDetail));
+    private Button PART_MolaConnect => PagePart<Button>(PAGE_Providers, nameof(PART_MolaConnect));
+    private Button PART_MolaReconnect => PagePart<Button>(PAGE_Providers, nameof(PART_MolaReconnect));
+    private Button PART_MolaManage => PagePart<Button>(PAGE_Providers, nameof(PART_MolaManage));
     private Grid PART_ProviderHttpsRow => PagePart<Grid>(PAGE_Providers, nameof(PART_ProviderHttpsRow));
     private ToggleButton PART_ProviderHttps => PagePart<ToggleButton>(PAGE_Providers, nameof(PART_ProviderHttps));
     private StackPanel PART_ProviderBaseUrlField => PagePart<StackPanel>(PAGE_Providers, nameof(PART_ProviderBaseUrlField));

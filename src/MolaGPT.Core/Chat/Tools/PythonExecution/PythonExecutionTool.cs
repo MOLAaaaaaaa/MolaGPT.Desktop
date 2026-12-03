@@ -117,7 +117,7 @@ public sealed class PythonExecutionTool
                         {
                             type = "array",
                             items = new { type = "string" },
-                            description = "Folders outside the working directory this code needs to WRITE to, including the user's own folders such as the desktop (optional, but declare them whenever you already know them). Only the working directory is writable by default; declaring a folder turns what would otherwise be a failed run into one up-front question, and the user's answer is remembered. Reading is already allowed across the machine and never needs to be declared. An undeclared write fails with the refused path named — relay that to the user instead of retrying."
+                            description = "Folders outside the working directory this code needs to read or write, including the user's own folders such as the desktop, documents or downloads (optional, but declare them whenever you already know them). Only the working directory is readable and writable by default, plus the system and program folders the interpreter itself needs; declaring a folder turns what would otherwise be a failed run into one up-front question, and the user's answer is remembered. An undeclared access fails with the refused path named — relay that to the user instead of retrying."
                         }
                     },
                     required = new[] { "code", "description" }
@@ -255,17 +255,26 @@ public sealed class PythonExecutionTool
             // grant store here is deliberate: the user may have ticked "记住"
             // in the dialog above, and that folder should take effect now rather
             // than on the next call.
+            //
+            // Paths outside the workspace that the user saw named in the dialog and
+            // approved become readable for this run, which is what that dialog
+            // already promised; read grants from the file tools count too.
             var scope = effectiveOptions.PermissionMode == PythonPermissionMode.FullAccess
                 ? PythonSandboxScope.DenyOnly(options.AllowNetwork)
                 : PythonSandboxScope.CreateDefault(
                     sessionDir,
                     python.FileName,
                     options.AllowNetwork,
+                    allowProcess: permission.Reviewed,
                     grantedWritable: SplitPrefixes(effectiveOptions.AllowedPathPrefixes)
                         .Concat(run?.Unattended == true
                             ? Array.Empty<string>()
                             : _grants?.WritablePathPrefixes ?? Array.Empty<string>())
-                        .Concat(newScopeRequests));
+                        .Concat(newScopeRequests),
+                    grantedReadable: (permission.Reviewed ? ApprovedLiteralPaths(risk) : Array.Empty<string>())
+                        .Concat(run?.Unattended == true
+                            ? Array.Empty<string>()
+                            : _grants?.ReadablePathPrefixes ?? Array.Empty<string>()));
 
             AgentTaskReservation? reservation = null;
             if (background
@@ -411,6 +420,14 @@ public sealed class PythonExecutionTool
         }
     }
 
+    /// <summary>The literal paths outside the workspace the approval dialog named.</summary>
+    private static IEnumerable<string> ApprovedLiteralPaths(PythonExecutionRiskAnalysis risk) =>
+        risk.Flags
+            .Where(flag => flag.Code == "outside_workspace" && flag.Subject is not null)
+            .Select(flag => ResolveDeclaredPath(flag.Subject!))
+            .Where(path => path is not null)
+            .Select(path => path!);
+
     /// <summary>
     /// Expands a declared path into an absolute one. <c>~</c> is resolved against
     /// the real profile — the same place the interpreter now resolves it — so a
@@ -514,7 +531,7 @@ public sealed class PythonExecutionTool
                 new PythonReviewRequest(code, description, risk, newScopeRequests, workspaceRoot, options.AllowNetwork, review),
                 ct).ConfigureAwait(false);
         if (verdict is { Approved: true })
-            return new PermissionDecision(true, "自动审批已放行", verdict);
+            return new PermissionDecision(true, "自动审批已放行", verdict, Reviewed: true);
 
         if (unattended)
             return new PermissionDecision(false, verdict is null ? UnattendedReason : verdict.Describe() + "。" + UnattendedReason, verdict);
@@ -526,7 +543,7 @@ public sealed class PythonExecutionTool
                 code, description, options, risk, BuildCapabilities(options, risk), newScopeRequests, verdict?.Describe()),
             ct).ConfigureAwait(false);
         return decision == PythonExecutionApprovalDecision.Approved
-            ? new PermissionDecision(true, approvedReason, verdict)
+            ? new PermissionDecision(true, approvedReason, verdict, Reviewed: true)
             : new PermissionDecision(false, deniedReason, verdict);
     }
 
@@ -1096,18 +1113,29 @@ public sealed class PythonExecutionTool
         _writable = tuple(_scope.get("writable") or ())
         _denied = tuple(_scope.get("denied") or ())
         _allow_network = bool(_scope.get("allow_network"))
+        # A child process runs outside this hook, so it is allowed only when the
+        # run was looked at by a person or the review model.
+        _allow_process = bool(_scope.get("allow_process", True))
         # Two independent switches. Full-access runs carry a deny list and no
         # path scope: the user turned prompting off, so a scope violation would
         # have no way to be granted and would strand the task — but "never this
         # file" still holds, because that one is not a prompt in any mode.
         _enforce_scope = bool(_readable or _writable)
         _enforce = _enforce_scope or bool(_denied)
+        _hooked = _enforce or not _allow_process
+        if _enforce_scope:
+            # The interpreter's own installation stays readable: the standard
+            # library, site-packages, a venv's base install, and whatever a .pth
+            # file put on the path.
+            _readable += tuple(
+                p for p in (sys.prefix, sys.exec_prefix, sys.base_prefix, sys.base_exec_prefix, *sys.path)
+                if p and os.path.isabs(p))
 
         # Report file opened BEFORE the hook exists, and written afterwards with
         # os.write on the raw descriptor. Using open() from inside the hook would
         # fire the hook again.
         _report_fd = -1
-        if _enforce:
+        if _hooked:
             try:
                 _report_fd = os.open(
                     os.environ.get("MOLAGPT_SANDBOX_REPORT") or os.path.join(os.getcwd(), ".sandbox-report.jsonl"),
@@ -1192,7 +1220,17 @@ public sealed class PythonExecutionTool
                         + "\n请说明需要访问该位置的原因，由用户授权后重试。")
             _record(label, paths[0], True)
 
+        _PROCESS_EVENTS = frozenset((
+            "subprocess.Popen", "os.system", "os.exec", "os.spawn", "os.posix_spawn",
+            "os.startfile", "os.startfile/2", "os.fork", "os.forkpty", "pty.spawn",
+            "_winapi.CreateProcess"))
+
         def _hook(event, args):
+            if event in _PROCESS_EVENTS and not _allow_process:
+                _record("process", event, False)
+                raise PermissionError(
+                    "MolaGPT 沙盒：本次运行未经审批，不能启动子进程。"
+                    "需要运行外部命令时，在代码里直接写出 subprocess 调用，由用户审批后重试。")
             if not _enforce:
                 return
             if event == "open":
@@ -1226,16 +1264,15 @@ public sealed class PythonExecutionTool
                 _record("network", "socket.connect", False)
                 raise PermissionError("MolaGPT 沙盒：网络未启用")
 
-        if _enforce:
+        if _hooked:
             sys.addaudithook(_hook)
 
         workspace = os.getcwd()
         packages = os.path.join(workspace, ".packages")
         # -I deliberately ignores inherited PYTHONPATH and user site packages.
-        # Add only the current conversation workspace and its controlled package
-        # overlay back to sys.path.
-        if workspace not in sys.path:
-            sys.path.insert(0, workspace)
+        # Add back only the conversation's controlled package overlay here; the
+        # workspace itself joins sys.path after the bootstrap imports below, so a
+        # file in it cannot stand in for a library this runner imports itself.
         if os.path.isdir(packages):
             site.addsitedir(packages)
             if packages in sys.path:
@@ -1257,6 +1294,9 @@ public sealed class PythonExecutionTool
             matplotlib.rcParams["axes.unicode_minus"] = False
         except Exception:
             pass
+
+        if workspace not in sys.path:
+            sys.path.insert(0, workspace)
 
         runpy.run_path(os.environ.get("MOLAGPT_MAIN_SCRIPT") or "main.py", run_name="__main__")
         """;
@@ -1303,21 +1343,29 @@ public sealed class PythonExecutionTool
     /// Copies a user-attached file into the per-conversation Python workspace so
     /// the model can read it later via <see cref="ToolName"/> using a plain
     /// relative path. Mirrors <see cref="ResolveSessionDirectory"/> so the copied
-    /// file lands in the very directory each <c>execute_python_code</c> run uses
-    /// as its working directory. Returns the workspace-relative path (the file
-    /// name), which is what the model should pass to <c>open()</c>.
+    /// file lands under the very directory each <c>execute_python_code</c> run uses
+    /// as its working directory. Returns the workspace-relative path, which is
+    /// what the model should pass to <c>open()</c>.
     /// </summary>
     public static string CopyAttachmentToSession(string? conversationId, string fileName, byte[] bytes, CancellationToken ct = default)
     {
-        var sessionDir = ResolveSessionDirectory(conversationId);
-        Directory.CreateDirectory(sessionDir);
+        var directory = Path.Combine(ResolveSessionDirectory(conversationId), AttachmentsDirectoryName);
+        Directory.CreateDirectory(directory);
 
         var safeName = SanitizeAttachmentFileName(fileName);
-        var destination = EnsureUniquePath(sessionDir, safeName);
+        var destination = EnsureUniquePath(directory, safeName);
         File.WriteAllBytes(destination, bytes);
         ct.ThrowIfCancellationRequested();
-        return Path.GetFileName(destination);
+        return AttachmentsDirectoryName + "/" + Path.GetFileName(destination);
     }
+
+    /// <summary>
+    /// Where uploads land inside the workspace. Not the root: the root is on
+    /// <c>sys.path</c>, so an upload named <c>matplotlib.py</c> or
+    /// <c>pandas.py</c> would be imported in place of the library — by the
+    /// runner's own bootstrap, before any reviewed code ran.
+    /// </summary>
+    public const string AttachmentsDirectoryName = "attachments";
 
     /// <summary>Strips directory components and illegal characters from an
     /// attachment file name, falling back to a generic name when nothing usable
@@ -1818,7 +1866,10 @@ public sealed class PythonExecutionTool
         string? StdoutFullFile = null,
         string? StderrFullFile = null);
 
-    private sealed record PermissionDecision(bool Approved, string Reason, PythonReviewVerdict? Review = null);
+    /// <param name="Reviewed">A person or the review model looked at this code and
+    /// let it through, as opposed to the source analyzer finding nothing to ask
+    /// about. Only a reviewed run may start child processes.</param>
+    private sealed record PermissionDecision(bool Approved, string Reason, PythonReviewVerdict? Review = null, bool Reviewed = false);
 
     private sealed record PythonArtifact(
         string Name,

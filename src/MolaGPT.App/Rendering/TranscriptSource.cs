@@ -2,7 +2,9 @@ using System.Collections.ObjectModel;
 using System.Collections.Specialized;
 using System.ComponentModel;
 using System.Text.RegularExpressions;
+using Avalonia;
 using Avalonia.Threading;
+using MolaGPT.Desktop.Services;
 using MolaGPT.Presentation;
 using MolaGPT.Presentation.Artifacts;
 using MolaGPT.ViewModels;
@@ -470,6 +472,8 @@ public sealed class TranscriptSource : ObservableCollection<TranscriptRow>, IDis
         var followingProse = new Dictionary<ToolRunRow, int>();
         var pendingTools = new List<IReadOnlyList<ToolCallViewModel>>();
         var pendingProcess = new List<ProcessRunInput>();
+        var pendingSlides = new List<SlidesCardRow>();
+        var messageSlides = new Dictionary<string, SlidesCardRow>(StringComparer.Ordinal);
         var markupTools = new Dictionary<string, MarkupUnitBlock>();
         var thinkingTools = message.ToolCalls.Count > 0 ? WebToolPresentation.ThinkingTools(message) : null;
         var seenWebCalls = new HashSet<string>(StringComparer.Ordinal);
@@ -477,7 +481,45 @@ public sealed class TranscriptSource : ObservableCollection<TranscriptRow>, IDis
             ? MolaGptMarkupSplitter.Split(message.Content).Where(unit => unit.ToolCallId is not null)
                 .ToDictionary(unit => unit.ToolCallId!, StringComparer.Ordinal)
             : null;
+        var slidesService = Application.Current?.Resources["SlidesEditorService"] as SlidesEditorService;
         ToolRunRow? precedingRun = null;
+
+        void RecordSlides(MolaGptMarkupSplitter.MarkupUnit unit)
+        {
+            if (unit.ToolVariant is not (MolaGptMarkupSplitter.Variant.Completed or MolaGptMarkupSplitter.Variant.Success)
+                || unit.ToolName is not ("slides_create" or "slides_edit")
+                || !SlidesEditorService.IsPresentationId(unit.SlidesId))
+                return;
+
+            var slidesId = unit.SlidesId!;
+            var (title, slideCount) = SlidesEditorService.ParseToolMetadata(unit.Metadata);
+            var revision = unit.SlidesRevision;
+            if (slidesService is not null)
+            {
+                if (slidesService.TryGetSummary(slidesId, out var cached)
+                    && (revision is null || cached.Revision is null || cached.Revision >= revision))
+                {
+                    title = cached.Title ?? title;
+                    slideCount = cached.SlideCount ?? slideCount;
+                    revision = cached.Revision ?? revision;
+                }
+                if ((message.IsStreaming || message.IsRevealing) && unit.SlidesRevision is > 0 and var liveRev)
+                    slidesService.NotifyAiUpdated(slidesId, liveRev);
+            }
+
+            if (messageSlides.TryGetValue(slidesId, out var existing))
+            {
+                existing.Update(title, slideCount, revision);
+                rows.Remove(existing);
+                pendingSlides.Remove(existing);
+                pendingSlides.Add(existing);
+                return;
+            }
+
+            var card = new SlidesCardRow(message, slidesId, title, slideCount, revision);
+            messageSlides[slidesId] = card;
+            pendingSlides.Add(card);
+        }
 
         void AddPendingTools(IReadOnlyList<ToolCallViewModel> tools)
         {
@@ -538,49 +580,57 @@ public sealed class TranscriptSource : ObservableCollection<TranscriptRow>, IDis
 
         void FlushProcess(bool hasFollowingBody)
         {
-            if (pendingProcess.Count == 0) return;
-
-            if (pendingProcess.Any(step => step is ProcessThinkingInput))
+            if (pendingProcess.Count > 0)
             {
-                var firstKey = pendingProcess[0] switch
+                if (pendingProcess.Any(step => step is ProcessThinkingInput))
                 {
-                    ProcessThinkingInput thinking => $"t:{thinking.Segment.TimelineIndex}",
-                    ProcessToolInput tools when tools.Tools.Count > 0 => $"g:{tools.Tools[0].Id}",
-                    _ => $"i:{rows.Count}"
-                };
-                var initial = !cachedTimelines.TryGetValue(firstKey, out var timeline);
-                if (initial)
-                {
-                    timeline = new ProcessTimelineRow(message, firstKey);
-                    timeline.Changed += OnProcessTimelineChanged;
-                    cachedTimelines[firstKey] = timeline;
+                    var firstKey = pendingProcess[0] switch
+                    {
+                        ProcessThinkingInput thinking => $"t:{thinking.Segment.TimelineIndex}",
+                        ProcessToolInput tools when tools.Tools.Count > 0 => $"g:{tools.Tools[0].Id}",
+                        _ => $"i:{rows.Count}"
+                    };
+                    var initial = !cachedTimelines.TryGetValue(firstKey, out var timeline);
+                    if (initial)
+                    {
+                        timeline = new ProcessTimelineRow(message, firstKey);
+                        timeline.Changed += OnProcessTimelineChanged;
+                        cachedTimelines[firstKey] = timeline;
+                    }
+                    _building = true;
+                    try
+                    {
+                        timeline!.Sync(
+                            pendingProcess,
+                            animateNewEntries: !messageDone,
+                            markupTools,
+                            hasFollowingBody,
+                            settled: messageDone,
+                            initial);
+                    }
+                    finally { _building = false; }
+                    seenTimelines.Add(firstKey);
+                    rows.Add(timeline!);
+                    precedingRun = null;
+                    pendingProcess.Clear();
                 }
-                _building = true;
-                try
+                else
                 {
-                    timeline!.Sync(
-                        pendingProcess,
-                        animateNewEntries: !messageDone,
-                        markupTools,
-                        hasFollowingBody,
-                        settled: messageDone,
-                        initial);
+                    foreach (var step in pendingProcess)
+                    {
+                        if (step is ProcessToolInput tools)
+                            WebToolPresentation.Add(pendingTools, tools.Tools);
+                    }
+                    pendingProcess.Clear();
+                    FlushTools();
                 }
-                finally { _building = false; }
-                seenTimelines.Add(firstKey);
-                rows.Add(timeline!);
-                precedingRun = null;
-                pendingProcess.Clear();
-                return;
             }
 
-            foreach (var step in pendingProcess)
+            if (pendingSlides.Count > 0)
             {
-                if (step is ProcessToolInput tools)
-                    WebToolPresentation.Add(pendingTools, tools.Tools);
+                rows.AddRange(pendingSlides);
+                pendingSlides.Clear();
             }
-            pendingProcess.Clear();
-            FlushTools();
         }
 
         for (var i = 0; i < message.DisplayBlocks.Count; i++)
@@ -588,14 +638,24 @@ public sealed class TranscriptSource : ObservableCollection<TranscriptRow>, IDis
             var block = message.DisplayBlocks[i];
             if (block.Tool is { } tool)
             {
-                if (thinkingTools?.TryGetValue(tool.Id, out var thinkingMarkup) == true) markupTools[tool.Id] = thinkingMarkup.Markup;
+                if (thinkingTools?.TryGetValue(tool.Id, out var thinkingMarkup) == true)
+                {
+                    markupTools[tool.Id] = thinkingMarkup.Markup;
+                    RecordSlides(thinkingMarkup.Markup.Unit);
+                }
                 AddPendingTools([tool]);
                 continue;
             }
             if (block.ToolGroup is { } group && group.Items.Count > 0)
             {
                 foreach (var item in group.Items)
-                    if (thinkingTools?.TryGetValue(item.Id, out var thinkingMarkup) == true) markupTools[item.Id] = thinkingMarkup.Markup;
+                {
+                    if (thinkingTools?.TryGetValue(item.Id, out var thinkingMarkup) == true)
+                    {
+                        markupTools[item.Id] = thinkingMarkup.Markup;
+                        RecordSlides(thinkingMarkup.Markup.Unit);
+                    }
+                }
                 AddPendingTools(group.Items.ToArray());
                 continue;
             }
@@ -630,6 +690,7 @@ public sealed class TranscriptSource : ObservableCollection<TranscriptRow>, IDis
                         var presentationPending = !messageDone && unit.PresentationPending && i == message.DisplayBlocks.Count - 1;
                         var webTool = WebToolPresentation.Update(message, markup, segment.WebTools, id, messageDone, presentationPending);
                         markupTools[id] = markup;
+                        RecordSlides(unit);
                         AddPendingTools([webTool]);
                         continue;
                     }
@@ -664,6 +725,11 @@ public sealed class TranscriptSource : ObservableCollection<TranscriptRow>, IDis
                 // 先前已出现的纯工具调用（例如口播正文后的执行动作）不被后续思考倒吸。
                 if (pendingProcess.Count > 0 && !pendingProcess.Any(step => step is ProcessThinkingInput))
                     FlushProcess(hasFollowingBody: true);
+                if (thinking.Source.Contains("data-slides-id", StringComparison.OrdinalIgnoreCase))
+                {
+                    foreach (var unit in MolaGptMarkupSplitter.Split(thinking.Source))
+                        RecordSlides(unit);
+                }
                 pendingProcess.Add(new ProcessThinkingInput(thinking));
             }
         }
@@ -724,7 +790,7 @@ public sealed class TranscriptSource : ObservableCollection<TranscriptRow>, IDis
         {
             if (rows[index] is MarkupRow markup && hasLaterActivity && markup.Block.Unit.PresentationPending)
                 markup.Refresh(markup.Block with { Unit = markup.Block.Unit with { PresentationPending = false } });
-            if (rows[index] is MarkupRow or ThinkingRow or ProcessTimelineRow or ProseRow or ToolRunRow) hasLaterActivity = true;
+            if (rows[index] is MarkupRow or ThinkingRow or ProcessTimelineRow or ProseRow or ToolRunRow or SlidesCardRow) hasLaterActivity = true;
         }
 
         // Both flags are the view model's own rules, the same ones the WPF
@@ -814,6 +880,8 @@ public sealed class TranscriptSource : ObservableCollection<TranscriptRow>, IDis
                 markup.Refresh(replacement.Block);
             if (carried is ArtifactFenceRow artifact && next[i] is ArtifactFenceRow nextArtifact)
                 artifact.Refresh(nextArtifact);
+            if (carried is SlidesCardRow slides && next[i] is SlidesCardRow nextSlides)
+                slides.Refresh(nextSlides);
             if (carried is UiBlockRow ui && next[i] is UiBlockRow nextUi)
                 ui.Refresh(nextUi);
             if (carried is ProseRow prose && next[i] is ProseRow nextProse && prose.Refresh(nextProse.Block))

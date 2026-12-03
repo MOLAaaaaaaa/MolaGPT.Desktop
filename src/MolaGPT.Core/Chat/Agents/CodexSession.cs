@@ -210,25 +210,13 @@ internal sealed partial class CodexSession : IAgentSession
 
         foreach (var image in input.Images)
         {
-            if (string.IsNullOrWhiteSpace(image)) continue;
-            if (IsLikelyLocalPath(image))
-                items.Add(new { type = "localImage", path = image });
-            else
+            if (AgentTurnInput.IsInlineImage(image))
                 items.Add(new { type = "image", url = image });
         }
 
         if (items.Count == 0)
             items.Add(new { type = "text", text = string.Empty, text_elements = Array.Empty<object>() });
         return items.ToArray();
-    }
-
-    private static bool IsLikelyLocalPath(string value)
-    {
-        if (value.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
-            return false;
-        if (Uri.TryCreate(value, UriKind.Absolute, out var uri))
-            return uri.IsFile;
-        return Path.IsPathRooted(value);
     }
 
     private bool SafeHasExited()

@@ -30,7 +30,8 @@ public sealed record ChatRequest(
     ChatRequest? Parent = null,
     string? WorkResumeEntryId = null,
     IProgress<PendingStatusDelta>? WorkStatus = null,
-    Action<string>? ResolvedEndpoint = null);
+    Action<string>? ResolvedEndpoint = null,
+    Action<string>? ResolvedRoutesModelKey = null);
 
 /// <summary>
 /// Keys the app packs into <see cref="ChatRequest.ExtraBody"/> for its own

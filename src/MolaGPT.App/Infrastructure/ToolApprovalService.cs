@@ -286,7 +286,7 @@ internal sealed class ToolApprovalService : IToolApprovalService, IPythonExecuti
         if (ApprovalScope.ConversationId is not { Length: > 0 } conversationId) return null;
         // A grant for "this tool" says nothing about a path outside the workspace,
         // so that question is only ever answered for this one call.
-        var oneCallOnly = request.AlwaysAsk || request.Capabilities.HasFlag(ToolCapability.OutsideWorkspace);
+        var oneCallOnly = ToolApprovalPolicy.OneCallOnly(request) || request.Capabilities.HasFlag(ToolCapability.OutsideWorkspace);
         return new RemoteApprovalPrompt(
             Guid.NewGuid().ToString("N"),
             conversationId,
@@ -463,7 +463,7 @@ internal sealed class ToolApprovalService : IToolApprovalService, IPythonExecuti
             Child = new TextBlock
             {
                 Text = $"涉及权限：{Describe(request.Capabilities)} · 审批模式：{FormatMode(mode)}"
-                       + (request.AlwaysAsk ? " · 该操作每次均需确认" : string.Empty),
+                       + (ToolApprovalPolicy.OneCallOnly(request) ? " · 该操作每次均需确认" : string.Empty),
                 TextWrapping = TextWrapping.Wrap
             }
         });
@@ -534,7 +534,7 @@ internal sealed class ToolApprovalService : IToolApprovalService, IPythonExecuti
             remember.IsEnabled = menu.Items.Count > 0;
             buttons.Children.Add(remember);
         }
-        else
+        else if (!ToolApprovalPolicy.OneCallOnly(request))
         {
             // Three tiers rather than two. "始终允许" used to be the only way to
             // stop being asked, which made one hurried click a permanent grant;

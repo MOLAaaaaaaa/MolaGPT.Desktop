@@ -196,14 +196,21 @@ public sealed class ChatToolHost : IChatToolHost
 
         if (toolName is "search_web" or "web_fetch" or "read_file" or "glob_files" or "grep_files")
         {
-            var request = WithWorkspaceScope(
-                ToolCapabilityCatalog.ForBuiltIn(toolName, argumentsJson), toolName, argumentsJson, options);
+            string? target = null;
+            if (toolName is "read_file" or "glob_files" or "grep_files")
+            {
+                target = LocalToolRegistry.ResolveApprovalTarget(toolName, argumentsJson, options);
+                if (target is null)
+                    return ToolError("无法确定要读取的路径，请检查 path 参数。");
+            }
+
+            var request = WithWorkspaceScope(ToolCapabilityCatalog.ForBuiltIn(toolName, argumentsJson), target, options);
             if (!await IsApprovedAsync(request, session, options.IsSubagent, Review, ct).ConfigureAwait(false))
                 return PermissionDenied(toolName);
             if (context.LocalHttpClient is null)
                 return ToolError("Local HTTP client is unavailable.");
             return await LocalToolRegistry.ExecuteAsync(
-                toolName, argumentsJson, options, context.LocalHttpClient, ct, _accountSearch).ConfigureAwait(false);
+                toolName, argumentsJson, options, context.LocalHttpClient, ct, _accountSearch, target).ConfigureAwait(false);
         }
 
         if (string.Equals(toolName, VisionProxyTool.ToolName, StringComparison.Ordinal))
@@ -235,19 +242,14 @@ public sealed class ChatToolHost : IChatToolHost
             // A picture outside the working directory is the user's own file, and
             // this tool does not merely read it — it uploads it. Same prompt as
             // the file tools, for the same reason, on the same resolved path.
-            var target = ImageAnalysisTool.ResolveApprovalTarget(argumentsJson, options);
-            if (target is not null && !NeedsNoPrompt(options, target))
-            {
-                request = request with
-                {
-                    Capabilities = request.Capabilities | ToolCapability.OutsideWorkspace,
-                    ResolvedPath = target
-                };
-            }
+            var (target, query, error) = ImageAnalysisTool.ResolveInput(argumentsJson, options);
+            if (target is null)
+                return ToolError(error!);
+            request = WithWorkspaceScope(request, target, options);
 
             if (!await IsApprovedAsync(request, ToolApprovalPolicy.Combine(session, options.VisionPermissionMode), options.IsSubagent, Review, ct).ConfigureAwait(false))
                 return PermissionDenied(toolName);
-            return await _imageAnalysis.ExecuteAsync(argumentsJson, options, ct).ConfigureAwait(false);
+            return await _imageAnalysis.ExecuteResolvedAsync(target, query, options, ct).ConfigureAwait(false);
         }
 
         if (string.Equals(toolName, ImageGenerationTool.ToolName, StringComparison.Ordinal))
@@ -466,14 +468,9 @@ public sealed class ChatToolHost : IChatToolHost
     /// </summary>
     private static ToolApprovalRequest WithWorkspaceScope(
         ToolApprovalRequest request,
-        string toolName,
-        string argumentsJson,
+        string? target,
         LocalToolOptions options)
     {
-        if (toolName is not ("read_file" or "glob_files" or "grep_files"))
-            return request;
-
-        var target = LocalToolRegistry.ResolveApprovalTarget(toolName, argumentsJson, options);
         if (target is null || NeedsNoPrompt(options, target))
             return request;
 
@@ -495,9 +492,16 @@ public sealed class ChatToolHost : IChatToolHost
     /// with no decision in it, and prompts with no decision in them are how people
     /// learn to click through the ones that matter.
     /// </summary>
+    /// <param name="target">Link-resolved, so the roots are compared the same way.</param>
     private static bool NeedsNoPrompt(LocalToolOptions options, string target) =>
-        WorkspaceScope.IsInside(options.WorkspaceRoot, target)
-        || options.ReadableRootList.Any(root => WorkspaceScope.Covers(root, target));
+        WorkspaceScope.IsInside(ResolveRoot(options.WorkspaceRoot), target)
+        || options.ReadableRootList.Any(root => WorkspaceScope.Covers(ResolveRoot(root), target));
+
+    private static string? ResolveRoot(string? root)
+    {
+        try { return WorkspaceScope.ResolveLinks(root); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
+    }
 
     /// <summary>The conversation whose working directory this turn's tools use: the
     /// request's own, except for a sub-agent, which works in its parent's.</summary>

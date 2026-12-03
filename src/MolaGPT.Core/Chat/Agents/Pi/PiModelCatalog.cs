@@ -61,7 +61,14 @@ public static class PiModelCatalog
                 ["maxTokens"] = model.MaxOutputTokens is > 0 ? model.MaxOutputTokens.Value : DefaultMaxTokens,
             };
             if (BuildThinkingLevelMap(model, api) is { } levelMap) entry["thinkingLevelMap"] = levelMap;
-            if (compat is not null) entry["compat"] = compat;
+            if (api == "anthropic-messages" && model.ResolveThinkingConfig()?.Kind == ThinkingParamKind.AnthropicAdaptive)
+            {
+                var modelCompat = compat?.EnumerateObject().ToDictionary(p => p.Name, p => (object?)p.Value)
+                                  ?? new Dictionary<string, object?>();
+                modelCompat["forceAdaptiveThinking"] = true;
+                entry["compat"] = modelCompat;
+            }
+            else if (compat is not null) entry["compat"] = compat;
             return entry;
         }).ToArray();
 
@@ -70,18 +77,22 @@ public static class PiModelCatalog
 
     /// <summary>
     /// Pi treats an explicit null off mapping as "off is unavailable" and clamps it
-    /// to minimal. Completions needs a real off level: Pi then omits its effort field,
-    /// and <see cref="ThinkingParams"/> supplies the endpoint's off expression.
-    /// Responses keeps the existing mapping because its default off expression is
-    /// effort: none, which some endpoints reject.
+    /// to minimal. Responses retains that mapping; Anthropic uses it only for models
+    /// with mandatory thinking. Adaptive models also declare their higher effort levels.
+    /// Completions keeps a real off level so <see cref="ThinkingParams"/> can express it.
     /// </summary>
     private static Dictionary<string, object?>? BuildThinkingLevelMap(ProviderModel model, string api)
     {
-        if (api != "openai-responses") return null;
-        var map = new Dictionary<string, object?>(StringComparer.Ordinal) { ["off"] = null };
-        foreach (var level in ThinkingEffortLevels.Normalize(model.ThinkingConfig?.EffortLevels))
+        var config = model.ResolveThinkingConfig();
+        var anthropic = api == "anthropic-messages" && config?.Kind == ThinkingParamKind.AnthropicAdaptive;
+        if (api != "openai-responses" && !anthropic) return null;
+        var map = new Dictionary<string, object?>(StringComparer.Ordinal);
+        if (!anthropic || config!.Mandatory) map["off"] = null;
+        foreach (var level in anthropic
+                     ? ThinkingEffortLevels.Resolve(config, ThinkingParamKind.AnthropicAdaptive)
+                     : ThinkingEffortLevels.Normalize(model.ThinkingConfig?.EffortLevels))
             if (level is "xhigh" or "max") map[level] = level;
-        return map;
+        return map.Count > 0 ? map : null;
     }
 
     /// <summary>Pi reads all four rates unconditionally, so a missing cache price

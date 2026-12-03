@@ -1,10 +1,16 @@
 using System.Text.Json;
 using MolaGPT.Core.Auth;
+using MolaGPT.Core.Models;
 
 namespace MolaGPT.Core.Chat;
 
 internal static class OpenAiRequestParams
 {
+    public static bool IsMistralChatEndpoint(string? endpoint) =>
+        Uri.TryCreate(endpoint, UriKind.Absolute, out var uri)
+        && uri.Scheme == Uri.UriSchemeHttps && uri.Host == "api.mistral.ai" && uri.IsDefaultPort
+        && uri.AbsolutePath is "/v1/chat/completions" or "/v1/chat/completions/";
+
     public static string? OfficialPath(string? endpoint)
     {
         if (!Uri.TryCreate(endpoint, UriKind.Absolute, out var uri)
@@ -19,6 +25,26 @@ internal static class OpenAiRequestParams
         };
     }
 
+    public static void RemoveEmptyAssistantItems(IDictionary<string, object?> body)
+    {
+        if (!body.TryGetValue("input", out var value) || value is not JsonElement { ValueKind: JsonValueKind.Array } input)
+            return;
+
+        // Pi can serialize a blank text block from another protocol as a separate
+        // message between a tool call and its output. Responses parsers may close
+        // the tool-call group at that message and reject the following output.
+        var items = input.EnumerateArray().Where(item =>
+            !(ReadString(item, "type") == "message" && ReadString(item, "role") == "assistant"
+              && item.TryGetProperty("content", out var content) && content.ValueKind == JsonValueKind.Array
+              && content.EnumerateArray().All(part => ReadString(part, "type") == "output_text"
+                  && string.IsNullOrWhiteSpace(ReadString(part, "text"))))).ToArray();
+        if (items.Length != input.GetArrayLength()) body["input"] = items;
+    }
+
+    private static string? ReadString(JsonElement item, string key) =>
+        item.ValueKind == JsonValueKind.Object && item.TryGetProperty(key, out var value)
+        && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+
     public static void Apply(IDictionary<string, object?> body, string? officialPath)
     {
         if (officialPath is null) return;
@@ -29,12 +55,24 @@ internal static class OpenAiRequestParams
             _ => null,
         } : null;
 
-        // Ordinary requests omit sampling. A saved override can still contain fields this family rejects.
-        if (!ChatGptAccount.IsGpt62Model(model)) return;
+        var responses = officialPath == "/v1/responses";
+        if (!ChatGptAccount.IsGpt62Model(model))
+        {
+            if (ModelCapabilityCatalog.Find(model)?.CanonicalId is not ("openai/gpt-6-luna" or "openai/gpt-6.1-terra"))
+                return;
+            if (body.TryGetValue(responses ? "reasoning" : "reasoning_effort", out var rawEffort))
+            {
+                var reasoning = JsonSerializer.SerializeToElement(rawEffort);
+                var effort = responses ? ReadString(reasoning, "effort")
+                    : reasoning.ValueKind == JsonValueKind.String ? reasoning.GetString() : null;
+                if (effort == "none") return;
+            }
+        }
+
         body.Remove("temperature");
         body.Remove("top_p");
         body.Remove("top_logprobs");
-        if (officialPath == "/v1/chat/completions")
+        if (!responses)
         {
             body.Remove("logprobs");
         }
