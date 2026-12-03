@@ -67,6 +67,22 @@ internal sealed class SlidesPageRenderer(SlidesFontPack fonts)
             else attribute.Remove();
         }
 
+        // Svg.Skia drops the source graphic for feDropShadow. Expand the slides core's
+        // single-primitive shadow into the equivalent SVG filter primitives.
+        var ns = xml.Root!.Name.Namespace;
+        foreach (var shadow in xml.Descendants(ns + "feDropShadow").ToArray())
+        {
+            shadow.ReplaceWith(
+                new XElement(ns + "feGaussianBlur", new XAttribute("in", "SourceAlpha"), shadow.Attribute("stdDeviation")!),
+                new XElement(ns + "feOffset", shadow.Attribute("dx")!, shadow.Attribute("dy")!, new XAttribute("result", "offsetBlur")),
+                new XElement(ns + "feFlood", shadow.Attribute("flood-color")!, shadow.Attribute("flood-opacity")!),
+                new XElement(ns + "feComposite", new XAttribute("in2", "offsetBlur"), new XAttribute("operator", "in"),
+                    new XAttribute("result", "shadow")),
+                new XElement(ns + "feMerge",
+                    new XElement(ns + "feMergeNode", new XAttribute("in", "shadow")),
+                    new XElement(ns + "feMergeNode", new XAttribute("in", "SourceGraphic"))));
+        }
+
         var settings = new SKSvgSettings();
         var provider = new Typefaces(_faces);
         settings.TypefaceProviders!.Insert(0, provider);
