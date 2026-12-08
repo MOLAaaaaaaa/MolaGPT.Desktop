@@ -129,6 +129,33 @@ public sealed partial class MessageViewModel : ObservableObject, IDisposable
     /// </summary>
     [ObservableProperty] private bool _wasStopped;
 
+    [ObservableProperty] private string? _streamRunId;
+    [ObservableProperty] private string? _streamRunStatus;
+    [ObservableProperty] private long _streamRunStartedAt;
+    [ObservableProperty] private bool _streamRunIsRegen;
+    [ObservableProperty] private bool _streamRunIsContinue;
+    [ObservableProperty] private string? _streamRunModelId;
+    [ObservableProperty] private string? _streamRunModelLabel;
+    [ObservableProperty] private bool _isStopPending;
+
+    partial void OnIsStopPendingChanged(bool value)
+    {
+        if (_disposed) return;
+        if (value)
+        {
+            PendingLabel = "停止待确认";
+            PendingDetail = "等待网络恢复";
+            IsPending = true;
+            _explicitStatusUntil = DateTimeOffset.MaxValue;
+        }
+        else if (string.Equals(PendingLabel, "停止待确认", StringComparison.Ordinal))
+        {
+            _explicitStatusUntil = null;
+            if (HasVisibleOutput || !IsStreaming)
+                StopPending();
+        }
+    }
+
     /// <summary>
     /// How the provider said the turn ended. Only a non-"stop" value is worth
     /// persisting; today the one the transcript reacts to is "length".
@@ -1186,7 +1213,7 @@ public sealed partial class MessageViewModel : ObservableObject, IDisposable
 
     private void UpdatePendingCopy()
     {
-        if (_disposed || !IsPending || _pendingStartedAt is null) return;
+        if (_disposed || !IsPending || _pendingStartedAt is null || IsStopPending) return;
         var now = DateTimeOffset.UtcNow;
         if (_explicitStatusUntil is { } until && now < until) return;
         _explicitStatusUntil = null;
@@ -1418,7 +1445,7 @@ public sealed partial class MessageViewModel : ObservableObject, IDisposable
         // draws nothing, and tearing the pill down on arrival left the answer a
         // blank gap under the model name until real text showed up — which for a
         // reasoning model is the whole thinking phase.
-        if (IsPending && HasVisibleOutput) StopPending();
+        if (IsPending && HasVisibleOutput && !IsStopPending) StopPending();
     }
 
     /// <summary>

@@ -12,10 +12,35 @@ public sealed class SlidesCore
 {
     private readonly object _gate = new();
     private Engine? _engine;
-    private JsValue? _slideSvg, _diff, _replay, _runLogFeed, _runLogDrop;
+    private JsValue? _slideSvg, _slideSvgWithVectors, _diff, _replay, _runLogFeed, _runLogDrop;
+    private bool _mathLoaded;
+
+    public static bool NeedsExtendedLayout(string layout, string slide) =>
+        slide.Contains("\"type\":\"math\"", StringComparison.Ordinal)
+        || slide.Contains("\"type\":\"path\"", StringComparison.Ordinal)
+        || layout.Contains("\"fonts\":[", StringComparison.Ordinal);
 
     /// <summary>Page SVG with fonts named "MolaSlides …" and images referenced as asset:&lt;id&gt;.</summary>
-    public string Svg(string layout, string slide) => Call(() => _slideSvg!, layout, slide).AsString();
+    public string Svg(string layout, string slide, string? hideTextOf = null)
+    {
+        if (hideTextOf is null && !NeedsExtendedLayout(layout, slide))
+            return Call(() => _slideSvg!, layout, slide).AsString();
+        var hasMath = slide.Contains("\"type\":\"math\"", StringComparison.Ordinal);
+        return Call(() =>
+        {
+            if (_slideSvgWithVectors is null)
+            {
+                _engine!.Execute(ReadResource("Slides.Vectors.js"));
+                _slideSvgWithVectors = _engine.GetValue("molaSlidesSvgWithVectors");
+            }
+            if (hasMath && !_mathLoaded)
+            {
+                _engine!.Execute(ReadResource("Slides.Math.js"));
+                _mathLoaded = true;
+            }
+            return _slideSvgWithVectors;
+        }, layout, slide, hideTextOf ?? "").AsString();
+    }
 
     public JsonArray Diff(JsonObject from, JsonObject to) =>
         JsonNode.Parse(Call(() => _diff!, from.ToJsonString(), to.ToJsonString()).AsString())!.AsArray();
@@ -33,8 +58,12 @@ public sealed class SlidesCore
 
     public void RunLogDrop(string run) => Call(() => _runLogDrop!, run);
 
-    public static string Layout(JsonObject deck) =>
-        new JsonObject { ["size"] = deck["size"]!.DeepClone(), ["theme"] = deck["theme"]!.DeepClone() }.ToJsonString();
+    public static string Layout(JsonObject deck)
+    {
+        var layout = new JsonObject { ["size"] = deck["size"]!.DeepClone(), ["theme"] = deck["theme"]!.DeepClone() };
+        if (deck["fonts"] is JsonArray { Count: > 0 } fonts) layout["fonts"] = fonts.DeepClone();
+        return layout.ToJsonString();
+    }
 
     private JsValue Call(Func<JsValue> function, params string[] args)
     {
@@ -42,9 +71,7 @@ public sealed class SlidesCore
         {
             if (_engine is null)
             {
-                using var stream = typeof(SlidesCore).Assembly.GetManifestResourceStream("Slides.Core.js")!;
-                using var reader = new StreamReader(stream);
-                _engine = new Engine(options => options.TimeoutInterval(TimeSpan.FromSeconds(15))).Execute(reader.ReadToEnd());
+                _engine = new Engine(options => options.TimeoutInterval(TimeSpan.FromSeconds(15))).Execute(ReadResource("Slides.Core.js"));
                 var core = _engine.GetValue("MolaSlidesCore").AsObject();
                 _slideSvg = core.Get("slideSvg");
                 _diff = core.Get("diff");
@@ -54,5 +81,12 @@ public sealed class SlidesCore
             }
             return _engine.Invoke(function(), args.Cast<object>().ToArray());
         }
+    }
+
+    private static string ReadResource(string name)
+    {
+        using var stream = typeof(SlidesCore).Assembly.GetManifestResourceStream(name)!;
+        using var reader = new StreamReader(stream);
+        return reader.ReadToEnd();
     }
 }

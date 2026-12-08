@@ -717,7 +717,12 @@ public sealed partial class MainViewModel : ObservableObject
                 await Load();
             if (navigation.IsCancellationRequested) return;
             Composer.ReattachFromBackground(id, navigation);
-            if (!navigation.IsCancellationRequested) Composer.RestoreUnsentInjections(id);
+            if (!navigation.IsCancellationRequested)
+            {
+                Composer.RestoreUnsentInjections(id);
+                if (!Composer.IsSending && _backgroundStreams?.HasTask(id) != true)
+                    _ = Composer.ReconcileOfficialRunsAsync(id);
+            }
         }
         catch (OperationCanceledException) when (navigation.IsCancellationRequested) { }
         finally

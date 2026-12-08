@@ -7,7 +7,7 @@ namespace MolaGPT.Desktop.Services;
 public enum SlidesSyncState { Loading, Saved, Pending, Saving, Offline, Failed, ReadOnly }
 
 /// <summary>Content replaced by something other than a local edit: a cloud version, or local edits merged onto one.</summary>
-public sealed record SlidesReplacement(IReadOnlyList<string> ChangedSlides, bool Merged);
+public sealed record SlidesReplacement(IReadOnlyList<string> ChangedSlides, bool Merged, bool SaveReconciled = false);
 
 /// <summary>
 /// One presentation on this device: the cloud version the working copy is based on, the working copy,
@@ -192,10 +192,25 @@ public sealed class SlidesDocument
                 var ops = _service.Core.Diff(_draft.Base, snapshot);
                 try
                 {
-                    var revision = ops.Count == 0 ? _draft.Revision : await _service.SaveAsync(Id, _draft.Revision, ops, _life.Token);
+                    var saved = ops.Count == 0 ? new SlidesSaveResult(_draft.Revision, null)
+                        : await _service.SaveAsync(Id, _draft.Revision, ops, _life.Token);
                     CheckAccount();
                     AdoptRegisteredAssets(snapshot);
-                    _draft.Accept(snapshot, revision, false);
+                    var canonical = saved.Deck ?? snapshot;
+                    var before = _draft.Deck;
+                    if (!JsonNode.DeepEquals(canonical, snapshot))
+                    {
+                        var pending = _service.Core.Diff(snapshot, before);
+                        var working = pending.Count == 0 ? (JsonObject)canonical.DeepClone()
+                            : _service.Core.Replay(canonical, pending, snapshot);
+                        _draft.Accept(canonical, saved.Revision, false);
+                        _draft.SetWorking(working);
+                        Replaced?.Invoke(new(ChangedSlides(before, working), pending.Count > 0, SaveReconciled: true));
+                    }
+                    else
+                    {
+                        _draft.Accept(canonical, saved.Revision, false);
+                    }
                     Persist();
                     Publish();
                     if (!flush) break;
@@ -223,7 +238,7 @@ public sealed class SlidesDocument
         _draft.CanEdit = (bool)cloud["can_edit"]!;
         _draft.Conversation = (string?)cloud["presentation"]?["conversation_id"] ?? _draft.Conversation;
         _draft.ConversationDeleted = (bool?)cloud["presentation"]?["conversation_deleted"] ?? false;
-        if (revision != _draft.Revision)
+        if (revision != _draft.Revision || !JsonNode.DeepEquals(deck, _draft.Base))
         {
             var before = _draft.Deck;
             var merged = Dirty;

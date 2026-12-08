@@ -16,6 +16,9 @@ namespace MolaGPT.App.Views;
 
 public partial class ComposerView : UserControl
 {
+    public event EventHandler? SlidesRequested;
+    public event EventHandler? SlidesLibraryRequested;
+
     public ComposerView()
     {
         InitializeComponent();
@@ -37,6 +40,29 @@ public partial class ComposerView : UserControl
             if (DataContext is ComposerViewModel vm) _ = PrewarmProviderAsync(vm);
         };
         PART_Attach.Click += OnAttachClick;
+        PART_SlidesExit.Click += (_, _) =>
+        {
+            (DataContext as ComposerViewModel)?.ExitSlidesMode();
+            FocusInput();
+        };
+        PART_MenuSlidesCreate.Click += (_, _) =>
+        {
+            PART_MoreTools.Flyout?.Hide();
+            if (DataContext is ComposerViewModel { IsSlidesModeActive: true } vm)
+            {
+                vm.ExitSlidesMode();
+                FocusInput();
+            }
+            else
+            {
+                SlidesRequested?.Invoke(this, EventArgs.Empty);
+            }
+        };
+        PART_MenuSlidesLibrary.Click += (_, _) =>
+        {
+            PART_MoreTools.Flyout?.Hide();
+            SlidesLibraryRequested?.Invoke(this, EventArgs.Empty);
+        };
         PART_SearchProviderList.AddHandler(Button.ClickEvent, OnSearchProviderRowClicked,
             RoutingStrategies.Bubble);
         if (PART_SearchProvider.Flyout is { } searchFlyout)

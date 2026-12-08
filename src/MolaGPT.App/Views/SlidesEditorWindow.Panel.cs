@@ -720,8 +720,9 @@ internal sealed partial class SlidesEditorWindow
         }
         Visit(_doc.Deck["slides"]);
         var theme = _doc.Deck["theme"];
-        var first = new[] { (string?)theme?["textColor"], (string?)theme?["background"] }.OfType<string>()
-            .Where(IsHexColor).Select(c => c.ToUpperInvariant()).ToList();
+        IEnumerable<string?> palette = (theme?["palette"] as JsonArray)?.Select(c => (string?)c) ?? [];
+        var first = new[] { (string?)theme?["textColor"], (string?)theme?["background"] }.Concat(palette).OfType<string>()
+            .Where(IsHexColor).Select(c => c.ToUpperInvariant()).Distinct().ToList();
         return first.Concat(counts.OrderByDescending(p => p.Value).Select(p => p.Key).Where(c => !first.Contains(c))).Take(16).ToList();
     }
 

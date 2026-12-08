@@ -22,6 +22,8 @@ public partial class SidebarView : UserControl
         Interval = ConversationGroupRestoreDelay
     };
 
+    public event EventHandler? SlidesLibraryRequested;
+
     public SidebarView()
     {
         InitializeComponent();
@@ -51,6 +53,7 @@ public partial class SidebarView : UserControl
         PART_ByokHeader.Click += OnConversationGroupHeaderClick;
         PART_MolaGptHeader.Click += OnConversationGroupHeaderClick;
         PART_NewChat.Click += (_, _) => NewConversationRequested?.Invoke(this, EventArgs.Empty);
+        PART_SlidesLibrary.Click += (_, _) => SlidesLibraryRequested?.Invoke(this, EventArgs.Empty);
         PART_NewImageTask.Click += (_, _) => NewImageTaskRequested?.Invoke(this, EventArgs.Empty);
         PART_Collapse.Click += (_, _) => CollapseRequested?.Invoke(this, EventArgs.Empty);
         DataContextChanged += (_, _) => Attach(DataContext as ConversationListViewModel);

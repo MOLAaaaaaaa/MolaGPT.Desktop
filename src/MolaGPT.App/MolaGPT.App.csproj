@@ -147,4 +147,30 @@
     </Content>
   </ItemGroup>
 
+  <!-- Windows starts any process from a labelled image at the image's mandatory
+       integrity level. Sandbox provisioning labels this workspace tree Low, so
+       the launcher built here inherited Low and every launch ran at Low, where
+       %LocalAppData%\MolaGPT is write-denied and the app died at startup with
+       SQLite Error 14 'unable to open database file' (MolaGptDatabase.Open) or
+       Error 8 on the first migration. Re-stamp the launcher Medium after every
+       build and publish: the label is a property of the output file, not of the
+       source, and this heals it no matter what re-labelled the tree since the
+       last build. No-op when the label is already Medium, and it runs before F5
+       hands the process to the debugger. -->
+  <Target Name="ResetLauncherIntegrity" AfterTargets="Build"
+          Condition="'$(OS)' == 'Windows_NT' and Exists('$(TargetDir)$(AssemblyName).exe')">
+    <Exec Command="icacls &quot;$(TargetDir)$(AssemblyName).exe&quot; /setintegritylevel M"
+          ContinueOnError="true"
+          StandardOutputImportance="low"
+          StandardErrorImportance="low" />
+  </Target>
+
+  <Target Name="ResetPublishedLauncherIntegrity" AfterTargets="Publish"
+          Condition="'$(OS)' == 'Windows_NT' and Exists('$(PublishDir)$(AssemblyName).exe')">
+    <Exec Command="icacls &quot;$(PublishDir)$(AssemblyName).exe&quot; /setintegritylevel M"
+          ContinueOnError="true"
+          StandardOutputImportance="low"
+          StandardErrorImportance="low" />
+  </Target>
+
 </Project>

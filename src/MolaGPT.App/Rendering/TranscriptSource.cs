@@ -487,7 +487,7 @@ public sealed class TranscriptSource : ObservableCollection<TranscriptRow>, IDis
         void RecordSlides(MolaGptMarkupSplitter.MarkupUnit unit)
         {
             if (unit.ToolVariant is not (MolaGptMarkupSplitter.Variant.Completed or MolaGptMarkupSplitter.Variant.Success)
-                || unit.ToolName is not ("slides_create" or "slides_edit")
+                || unit.ToolName is not ("slides_create" or "slides_edit" or "slides_import")
                 || !SlidesEditorService.IsPresentationId(unit.SlidesId))
                 return;
 

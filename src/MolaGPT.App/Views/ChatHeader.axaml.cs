@@ -111,7 +111,8 @@ public partial class ChatHeader : UserControl
         // SelectionChanged for the removal, and without the guard that reads as
         // the user picking a row.
         PART_ModelList.SelectedItem = null;
-        var list = ModelSelectorRow.Build(_registry, chat, PART_ModelSearch.Text, _showingOtherSide);
+        var list = ModelSelectorRow.Build(
+            _registry, chat, PART_ModelSearch.Text, _showingOtherSide, _main?.Composer.SlidesAllowedModels);
         PART_ModelList.ItemsSource = list.Rows;
 
         PART_CrossModeNotice.IsVisible = list.NoticeText is not null;
@@ -141,10 +142,10 @@ public partial class ChatHeader : UserControl
     {
         if (_main is not { } main) return;
         if (PART_ModelList.SelectedItem is not ModelSelectorRow row) return;
-        if (row.Provider is null || row.Model is null)
+        if (row.Provider is null || row.Model is null || row.IsSlidesUnsupported)
         {
-            // Headers and hints are in the same list; clicking one must not
-            // leave it looking selected.
+            // Headers, hints, and PPT-incompatible rows are in the same list;
+            // clicking one must not leave it looking selected.
             PART_ModelList.SelectedItem = null;
             return;
         }

@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Net.NetworkInformation;
 using System.Runtime.InteropServices;
 using Avalonia;
 using Avalonia.Controls;
@@ -52,6 +53,8 @@ public partial class App : Application
     private AppPowerModeCoordinator? _powerMode;
     private readonly List<IDisposable> _windowPowerSubscriptions = [];
     private long _lastBackgroundTrimTicks;
+    private long _lastForegroundReconcileTicks;
+    private bool _refreshingCloudDetail;
     private bool _backgroundMode;
     private bool _pendingBackgroundTrim;
     private volatile bool _shuttingDown;
@@ -125,6 +128,18 @@ public partial class App : Application
 
             main.EnsureConversationDetailAsync = cloudSync.FetchConversationToLocalAsync;
             main.Composer.ConversationCompletedAsync = cloudSync.CompleteConversationTurnAsync;
+            main.Composer.PushPlaceholderAsync = cloudSync.PushPlaceholderAsync;
+            main.Composer.ConversationCompletedWithConfirmAsync = async (conversationId, runId, ct) =>
+            {
+                var (title, push) = await cloudSync.CompleteConversationTurnWithOutcomeAsync(conversationId, runId, ct)
+                    .ConfigureAwait(false);
+                return (title, push.Succeeded || string.Equals(push.Status, "deleted", StringComparison.Ordinal));
+            };
+            main.Composer.RefreshConversationRunAsync = cloudSync.RefreshConversationRunAsync;
+            main.Composer.StreamRunLog = message => DiagnosticLog.Write("stream-run", message);
+            main.Composer.IsCloudSyncEnabled = () => cloudSync.IsCloudSyncEnabled;
+            main.Composer.BuildCloudMessageJson = CloudSyncService.ToCloudMessageJson;
+            main.Composer.ReloadConversationListAsync = () => main.ConversationList.ReloadAsync();
             main.Composer.ResponsePostProcessingFailed += message =>
                 notifications.Error("回答后处理失败", message, key: "response-postprocessing");
 
@@ -133,8 +148,13 @@ public partial class App : Application
                 _services.GetRequiredService<ConversationTitleService>()
                     .GenerateAsync(conversationId, providerId, modelId, ct);
 
+            cloudSync.IsDeletionPendingUndo = main.ConversationList.IsPendingUndo;
             cloudSync.LocalConversationsChanged += (_, _) =>
                 Dispatcher.UIThread.Post(() => _ = main.ConversationList.ReloadAsync(), DispatcherPriority.Background);
+            cloudSync.ListSynchronized += (_, _) =>
+                Dispatcher.UIThread.Post(
+                    () => _ = RefreshActiveCloudConversationAsync(cloudSync, main),
+                    DispatcherPriority.Background);
             cloudSync.StatusChanged += (_, status) =>
             {
                 Dispatcher.UIThread.Post(
@@ -153,8 +173,11 @@ public partial class App : Application
             };
             main.ConversationList.ConversationsDeleted += async (_, ids) =>
             {
-                try { await cloudSync.PushDeletedConversationsAsync(ids); }
-                catch { }
+                foreach (var id in ids)
+                {
+                    try { await main.Composer.StopAndDiscardConversationRunAsync(id); }
+                    catch { }
+                }
 
                 // 会话的标签组归这个对话所有。对话删了标签还开着，用户就得自己去浏览器
                 // 里认领一堆没人管的标签页——而它们本来就是我们开的。
@@ -165,6 +188,11 @@ public partial class App : Application
                     try { await browser.CloseSessionAsync(id, settings.BrowserToolEnabled); }
                     catch { }
                 }
+            };
+            main.ConversationList.ConversationsDeletionConfirmed += async (_, ids) =>
+            {
+                try { await cloudSync.PushDeletedConversationsAsync(ids); }
+                catch { }
             };
 
             var uiServices = _services;
@@ -405,11 +433,17 @@ public partial class App : Application
                 (_, _) => RefreshWindowPowerState(desktop, "window-visible")));
             _windowPowerSubscriptions.Add(Window.WindowStateProperty.Changed.AddClassHandler<Window>(
                 (_, _) => RefreshWindowPowerState(desktop, "window-state")));
+            var maintenanceLifetime = new CancellationTokenSource();
+            var maintenanceToken = maintenanceLifetime.Token;
             _windowPowerSubscriptions.Add(WindowBase.IsActiveProperty.Changed.AddClassHandler<Window>(
                 (activeWindow, e) =>
                 {
                     if (e.GetNewValue<bool>() && IsVisibleUnminimized(activeWindow))
+                    {
                         powerMode.NotifyForegroundIntent("window-activated");
+                        if (ReferenceEquals(activeWindow, window) && !_backgroundMode)
+                            TriggerForegroundCloudCatchUp(cloudSync, main, maintenanceToken);
+                    }
                 }));
             powerMode.EnteredBackgroundIdle += OnPowerModeEnteredBackgroundIdle;
             RefreshWindowPowerState(desktop, "startup");
@@ -420,10 +454,29 @@ public partial class App : Application
                 if (!string.IsNullOrEmpty(deepLink)) _ = HandleOAuthDeepLinkAsync(deepLink, window);
             }));
 
-            var maintenanceLifetime = new CancellationTokenSource();
-            var maintenanceToken = maintenanceLifetime.Token;
+            var streamRunRepo = _services.GetRequiredService<StreamRunRepository>();
+            void OnNetworkAvailabilityChanged(object? sender, NetworkAvailabilityEventArgs e)
+            {
+                if (!e.IsAvailable || _shuttingDown) return;
+                _ = main.Composer.ReconcileOfficialRunsAsync(main.Chat.ConversationId, maintenanceToken);
+                _ = cloudSync.RequestForegroundSyncAsync(maintenanceToken, userInitiated: false);
+            }
+            NetworkChange.NetworkAvailabilityChanged += OnNetworkAvailabilityChanged;
+            void OnAccountLoginChangedForStreamRuns(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+            {
+                if (e.PropertyName != nameof(SettingsViewModel.IsLoggedIn)) return;
+                if (!settings.IsLoggedIn)
+                {
+                    try { streamRunRepo.DeleteAll(); } catch { }
+                }
+                else if (!_shuttingDown)
+                {
+                    _ = main.Composer.ReconcileOfficialRunsAsync(main.Chat.ConversationId, maintenanceToken);
+                }
+            }
+            settings.PropertyChanged += OnAccountLoginChangedForStreamRuns;
             cloudSync.StartPeriodicSync();
-            _ = RunStartupCloudSyncAsync(cloudSync, main.ConversationList, maintenanceToken);
+            _ = RunStartupCloudSyncAsync(cloudSync, main.ConversationList, main.Composer, main.Chat, maintenanceToken);
             var startupStorage = Task.Run(() =>
             {
                 try { storage.StartupMaintenance(); }
@@ -458,6 +511,8 @@ public partial class App : Application
                 _shuttingDown = true;
                 remoteWorkSettings.EnabledChanged -= SyncRemoteWork;
                 settings.PropertyChanged -= OnRemoteAccountChanged;
+                settings.PropertyChanged -= OnAccountLoginChangedForStreamRuns;
+                NetworkChange.NetworkAvailabilityChanged -= OnNetworkAvailabilityChanged;
                 remoteWork.Paired -= OnRemotePaired;
                 remoteLifetime.Cancel();
                 maintenanceLifetime.Cancel();
@@ -472,6 +527,16 @@ public partial class App : Application
                 // Drain captured writes before disposing their services.
                 try { main.Composer.SaveInProgressMessagesAsync().GetAwaiter().GetResult(); }
                 catch (Exception ex) { DiagnosticLog.Write("storage", $"退出时保存消息失败：{ex.Message}"); }
+                var pendingDeletes = main.ConversationList.FlushPendingDeletes();
+                if (pendingDeletes.Count > 0)
+                {
+                    try
+                    {
+                        using var flushCts = new CancellationTokenSource(TimeSpan.FromMilliseconds(1500));
+                        cloudSync.PushDeletedConversationsAsync(pendingDeletes, flushCts.Token).GetAwaiter().GetResult();
+                    }
+                    catch { }
+                }
                 _backgroundCheck?.Dispose();
                 cloudSync.StopPeriodicSync();
                 _notificationRouter?.Dispose();
@@ -764,9 +829,36 @@ public partial class App : Application
         }
     }
 
+    private async Task RefreshActiveCloudConversationAsync(
+        CloudSyncService cloudSync,
+        MainViewModel main)
+    {
+        var cid = main.Chat.ConversationId;
+        if (_shuttingDown || _refreshingCloudDetail || string.IsNullOrWhiteSpace(cid)
+            || main.Composer.IsSending)
+            return;
+
+        try
+        {
+            if (!cloudSync.IsCloudSyncEnabled || main.Chat.HasUnsettledOfficialRun(cid) || !cloudSync.NeedsDetailRefresh(cid))
+                return;
+            _refreshingCloudDetail = true;
+            if (await cloudSync.FetchConversationToLocalAsync(cid)
+                && !_shuttingDown && !main.Composer.IsSending && !main.Chat.HasUnsettledOfficialRun(cid))
+                await main.Chat.ReloadIfDisplayedAsync(cid);
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Write("sync", $"refresh active conversation failed: {ex.Message}");
+        }
+        finally { _refreshingCloudDetail = false; }
+    }
+
     private static async Task RunStartupCloudSyncAsync(
         CloudSyncService cloudSync,
         ConversationListViewModel conversations,
+        ComposerViewModel composer,
+        ChatViewModel chat,
         CancellationToken ct)
     {
         try
@@ -776,7 +868,15 @@ public partial class App : Application
             await cloudSync.RequestForegroundSyncAsync(ct, userInitiated: false).ConfigureAwait(false);
             if (!ct.IsCancellationRequested) await conversations.ReloadAsync().ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
+        catch { }
+
+        if (!ct.IsCancellationRequested)
+        {
+            try { await composer.ReconcileOfficialRunsAsync(chat.ConversationId, ct).ConfigureAwait(false); }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+            catch (Exception ex) { DiagnosticLog.Write("stream-runs", "启动恢复失败：" + ex.Message); }
+        }
     }
 
     private void SweepOrphanedPiSessions(DateTime cutoff, CancellationToken ct)
@@ -1151,12 +1251,32 @@ public partial class App : Application
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
     private delegate void DxgiTrimDevice(nint device);
 
+    private void TriggerForegroundCloudCatchUp(CloudSyncService cloudSync, MainViewModel main, CancellationToken ct)
+    {
+        if (_shuttingDown) return;
+        _ = cloudSync.TrySyncIfStaleAsync(CloudSyncService.ForegroundCatchUpInterval, ct);
+        TryReconcileForegroundRuns(main, ct);
+    }
+
+    private void TryReconcileForegroundRuns(MainViewModel main, CancellationToken ct)
+    {
+        if (_shuttingDown) return;
+        var nowTicks = DateTime.UtcNow.Ticks;
+        var prevTicks = Interlocked.Read(ref _lastForegroundReconcileTicks);
+        if (nowTicks - prevTicks < CloudSyncService.ForegroundCatchUpInterval.Ticks) return;
+        if (Interlocked.CompareExchange(ref _lastForegroundReconcileTicks, nowTicks, prevTicks) != prevTicks) return;
+        _ = main.Composer.ReconcileOfficialRunsAsync(main.Chat.ConversationId, ct);
+    }
+
     private void ExitBackground()
     {
         _pendingBackgroundTrim = false;
         _services?.GetRequiredService<AgentBridgeService>().SetBackgroundMode(false);
         _services?.GetRequiredService<PiRuntime>().SetBackgroundMode(false);
         _services?.GetRequiredService<CloudSyncService>().SetBackgroundMode(false);
+        var main = _services?.GetService<MainViewModel>();
+        if (main is not null)
+            TryReconcileForegroundRuns(main, CancellationToken.None);
     }
 
     private void BringToFront(Window window)

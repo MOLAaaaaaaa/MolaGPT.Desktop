@@ -1,0 +1,302 @@
+<views:MolaContentWindow xmlns="https://github.com/avaloniaui"
+                         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                         xmlns:views="clr-namespace:MolaGPT.App.Views"
+                         x:Class="MolaGPT.App.Views.SlidesLibraryWindow"
+                         Title="我的演示文稿"
+                         Width="680" Height="540"
+                         MinWidth="520" MinHeight="420"
+                         CanResize="True"
+                         ShowInTaskbar="False"
+                         WindowStartupLocation="CenterOwner">
+
+  <Grid RowDefinitions="Auto,*">
+
+    <!-- Top navigation & primary import action (never a row of competing buttons) -->
+    <Grid Grid.Row="0" Name="PART_TopBar"
+          ColumnDefinitions="Auto,*,Auto"
+          MinHeight="34"
+          Margin="24,14,24,12">
+      <Border Grid.Column="0" Name="PART_TabBar" Classes="segtrack" VerticalAlignment="Center" IsVisible="False">
+        <StackPanel Orientation="Horizontal" Spacing="2">
+          <Button Name="PART_TabDecks" Classes="segtab">
+            <TextBlock Name="PART_TabDecksText" Text="演示文稿" VerticalAlignment="Center" />
+          </Button>
+          <Button Name="PART_TabStyles" Classes="segtab">
+            <TextBlock Name="PART_TabStylesText" Text="设计风格" VerticalAlignment="Center" />
+          </Button>
+        </StackPanel>
+      </Border>
+
+      <TextBlock Grid.Column="0" Name="PART_SingleTitle"
+                 Text="全部演示文稿" FontSize="13" FontWeight="SemiBold"
+                 Foreground="{DynamicResource Brush.Text.Secondary}"
+                 IsVisible="False"
+                 VerticalAlignment="Center" />
+
+      <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+        <!-- Import menu when both presentation import and style import are available -->
+        <Button Name="PART_ImportMenuBtn" Classes="outline" IsVisible="False" Padding="12,6">
+          <StackPanel Classes="inlinerow" Orientation="Horizontal">
+            <TextBlock Classes="icon" Text="&#xE898;" FontSize="12" Margin="0,0,6,0" />
+            <TextBlock Name="PART_ImportMenuLabel" Text="导入" FontSize="13" />
+            <TextBlock Classes="icon" Text="&#xE70D;" FontSize="9" Margin="6,1,0,0" Opacity="0.65" />
+          </StackPanel>
+          <Button.Flyout>
+            <Flyout Placement="BottomEdgeAlignedRight" FlyoutPresenterClasses="molaflyout">
+              <Border Classes="flyoutsurface" Padding="6" Width="264">
+                <StackPanel>
+                  <Button Name="PART_MenuImportDeck" Classes="menurow">
+                    <Grid ColumnDefinitions="18,10,*">
+                      <TextBlock Classes="icon" Text="&#xE786;" FontSize="13" Margin="0,2,0,0" />
+                      <StackPanel Grid.Column="2" Spacing="1">
+                        <TextBlock Text="导入 PPTX 文稿" FontWeight="SemiBold" />
+                        <TextBlock Text="转为可编辑演示文稿并打开" Classes="muted"
+                                   FontSize="{DynamicResource Font.Size.XSmall}" TextWrapping="Wrap" />
+                      </StackPanel>
+                    </Grid>
+                  </Button>
+                  <Button Name="PART_MenuImportStyle" Classes="menurow">
+                    <Grid ColumnDefinitions="18,10,*">
+                      <TextBlock Classes="icon" Text="&#xE790;" FontSize="13" Margin="0,2,0,0" />
+                      <StackPanel Grid.Column="2" Spacing="1">
+                        <TextBlock Text="导入为设计风格" FontWeight="SemiBold" />
+                        <TextBlock Text="提取配色与版式，供后续制作复用" Classes="muted"
+                                   FontSize="{DynamicResource Font.Size.XSmall}" TextWrapping="Wrap" />
+                      </StackPanel>
+                    </Grid>
+                  </Button>
+                </StackPanel>
+              </Border>
+            </Flyout>
+          </Button.Flyout>
+        </Button>
+
+        <!-- Direct import when only presentation import is permitted -->
+        <Button Name="PART_ImportDeckDirect" Classes="outline" IsVisible="False" Padding="12,6">
+          <StackPanel Classes="inlinerow" Orientation="Horizontal">
+            <TextBlock Classes="icon" Text="&#xE898;" FontSize="12" Margin="0,0,6,0" />
+            <TextBlock Name="PART_ImportDeckDirectLabel" Text="导入 PPTX" FontSize="13" />
+          </StackPanel>
+        </Button>
+
+        <!-- Direct style import when on the Design Styles tab -->
+        <Button Name="PART_ImportStyleDirect" Classes="outline" IsVisible="False" Padding="12,6">
+          <StackPanel Classes="inlinerow" Orientation="Horizontal">
+            <TextBlock Classes="icon" Text="&#xE898;" FontSize="12" Margin="0,0,6,0" />
+            <TextBlock Name="PART_ImportStyleDirectLabel" Text="导入设计风格" FontSize="13" />
+          </StackPanel>
+        </Button>
+      </StackPanel>
+    </Grid>
+
+    <!-- Tab 1: Presentations library -->
+    <Grid Grid.Row="1" Name="PART_DecksPane" RowDefinitions="Auto,*">
+      <Border Grid.Row="0" Classes="searchbox" Height="36" Margin="24,0,24,10" Padding="12,6">
+        <Grid ColumnDefinitions="Auto,*,Auto,Auto">
+          <TextBlock Classes="icon" Text="&#xE721;" FontSize="12" Margin="0,0,8,0"
+                     VerticalAlignment="Center" Foreground="{DynamicResource Brush.Text.Muted}" />
+          <TextBox Grid.Column="1" Name="PART_Search" PlaceholderText="搜索演示文稿" IsEnabled="False"
+                   FontSize="{DynamicResource Font.Size.Body}" VerticalContentAlignment="Center" />
+          <TextBlock Grid.Column="2" Name="PART_FilterSummary"
+                     Classes="muted" FontSize="12"
+                     VerticalAlignment="Center" Margin="8,0,2,0" />
+          <Button Grid.Column="3" Name="PART_ClearSearch" Classes="toolchip"
+                  IsVisible="False" Width="24" Height="24" MinHeight="24" Padding="0" Margin="4,0,0,0"
+                  ToolTip.Tip="清空搜索" AutomationProperties.Name="清空搜索">
+            <TextBlock Classes="icon" Text="&#xE711;" FontSize="10" />
+          </Button>
+        </Grid>
+      </Border>
+
+      <Panel Grid.Row="1">
+        <ScrollViewer Name="PART_DeckScroll" IsVisible="False"
+                      Padding="16,0,16,18"
+                      VerticalScrollBarVisibility="Auto"
+                      HorizontalScrollBarVisibility="Disabled">
+          <StackPanel Name="PART_DeckRows" Spacing="2" />
+        </ScrollViewer>
+
+        <TextBlock Name="PART_Loading" Text="正在加载演示文稿…"
+                   Classes="emptystate" />
+
+        <StackPanel Name="PART_DecksEmpty" IsVisible="False"
+                    HorizontalAlignment="Center" VerticalAlignment="Center"
+                    Spacing="8" Margin="24,0,24,32">
+          <TextBlock Classes="icon" Text="&#xE786;" FontSize="26"
+                     HorizontalAlignment="Center"
+                     Foreground="{DynamicResource Brush.Text.Muted}" />
+          <TextBlock Name="PART_DecksEmptyTitle" Text="还没有演示文稿"
+                     FontSize="14" FontWeight="SemiBold" HorizontalAlignment="Center" />
+          <TextBlock Name="PART_DecksEmptyHint"
+                     Text="在对话的更多工具中开始制作 PPT，或点击右上角导入已有 PPTX"
+                     Classes="emptystate" />
+        </StackPanel>
+      </Panel>
+    </Grid>
+
+    <!-- Tab 2: Personal design styles management -->
+    <Grid Grid.Row="1" Name="PART_StylesPane" RowDefinitions="Auto,*" IsVisible="False">
+      <Grid Grid.Row="0" ColumnDefinitions="*,Auto" Margin="24,0,24,10">
+        <TextBlock Text="个人设计风格" Classes="label" VerticalAlignment="Center" />
+        <TextBlock Grid.Column="1" Text="内置设计可在制作 PPT 时直接选用"
+                   Classes="muted" FontSize="12" VerticalAlignment="Center" />
+      </Grid>
+
+      <Panel Grid.Row="1">
+        <ScrollViewer Name="PART_StyleScroll"
+                      Padding="16,0,16,18"
+                      VerticalScrollBarVisibility="Auto"
+                      HorizontalScrollBarVisibility="Disabled">
+          <StackPanel Name="PART_StyleRows" Spacing="4" />
+        </ScrollViewer>
+
+        <TextBlock Name="PART_StylesLoading" Text="正在加载设计风格…"
+                   Classes="emptystate" IsVisible="False" />
+
+        <StackPanel Name="PART_StylesEmpty" IsVisible="False"
+                    HorizontalAlignment="Center" VerticalAlignment="Center"
+                    Spacing="8" Margin="24,0,24,32">
+          <TextBlock Classes="icon" Text="&#xE790;" FontSize="26"
+                     HorizontalAlignment="Center"
+                     Foreground="{DynamicResource Brush.Text.Muted}" />
+          <TextBlock Text="还没有个人设计风格" FontSize="14" FontWeight="SemiBold"
+                     HorizontalAlignment="Center" />
+          <TextBlock Text="把常用的 PPTX 导入为风格，提取配色、字体与版式供后续制作复用"
+                     Classes="emptystate" Margin="0,0,0,6" />
+          <Button Name="PART_StylesEmptyImport" Classes="outline" HorizontalAlignment="Center"
+                  IsVisible="False">
+            <StackPanel Classes="inlinerow" Orientation="Horizontal">
+              <TextBlock Classes="icon" Text="&#xE898;" FontSize="12" Margin="0,0,6,0" />
+              <TextBlock Text="导入 PPTX 为设计风格" FontSize="13" />
+            </StackPanel>
+          </Button>
+        </StackPanel>
+      </Panel>
+    </Grid>
+  </Grid>
+
+  <Window.Styles>
+    <Style Selector="Border.segtrack">
+      <Setter Property="Background" Value="{DynamicResource Brush.Bg.Tertiary}" />
+      <Setter Property="CornerRadius" Value="{DynamicResource Radius.Sm}" />
+      <Setter Property="Padding" Value="3" />
+    </Style>
+    <Style Selector="Button.segtab">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderBrush" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Secondary}" />
+      <Setter Property="CornerRadius" Value="{DynamicResource Radius.Xs}" />
+      <Setter Property="Padding" Value="12,0" />
+      <Setter Property="Height" Value="28" />
+      <Setter Property="MinHeight" Value="28" />
+      <Setter Property="FontSize" Value="12.5" />
+      <Setter Property="FontWeight" Value="Medium" />
+    </Style>
+    <Style Selector="Button.segtab:pointerover">
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Primary}" />
+    </Style>
+    <Style Selector="Button.segtab.active">
+      <Setter Property="Background" Value="{DynamicResource Brush.Bg.Primary}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border.Subtle}" />
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Primary}" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+    </Style>
+    <Style Selector="Button.segtab TextBlock">
+      <Setter Property="FontSize" Value="12.5" />
+      <Setter Property="TextWrapping" Value="NoWrap" />
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Secondary}" />
+    </Style>
+    <Style Selector="Button.segtab:pointerover TextBlock">
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Primary}" />
+    </Style>
+    <Style Selector="Button.segtab.active TextBlock">
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Primary}" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+    </Style>
+
+    <Style Selector="Button.menurow">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Primary}" />
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="Padding" Value="10,8" />
+      <Setter Property="CornerRadius" Value="{DynamicResource Radius.Sm}" />
+      <Setter Property="HorizontalAlignment" Value="Stretch" />
+      <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+    </Style>
+    <Style Selector="Button.menurow:pointerover /template/ Border#PART_Root">
+      <Setter Property="Background" Value="{DynamicResource Brush.Bg.HoverOverlay}" />
+    </Style>
+
+    <!-- Frameless, scannable presentation row -->
+    <Style Selector="Button.libraryrow">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="CornerRadius" Value="{DynamicResource Radius.Md}" />
+      <Setter Property="Padding" Value="10,9" />
+      <Setter Property="HorizontalAlignment" Value="Stretch" />
+      <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Primary}" />
+    </Style>
+    <Style Selector="Button.libraryrow:pointerover /template/ Border#PART_Root">
+      <Setter Property="Background" Value="{DynamicResource Brush.Bg.HoverOverlay}" />
+    </Style>
+    <Style Selector="Border.libraryicon">
+      <Setter Property="Width" Value="36" />
+      <Setter Property="Height" Value="36" />
+      <Setter Property="CornerRadius" Value="{DynamicResource Radius.Sm}" />
+      <Setter Property="Background" Value="{DynamicResource Brush.Bg.Tertiary}" />
+    </Style>
+    <Style Selector="Button.libraryrow:pointerover Border.libraryicon">
+      <Setter Property="Background" Value="{DynamicResource Brush.Primary.Tint}" />
+    </Style>
+    <Style Selector="Button.libraryrow TextBlock.libraryglyph">
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Secondary}" />
+    </Style>
+    <Style Selector="Button.libraryrow:pointerover TextBlock.libraryglyph">
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary}" />
+    </Style>
+    <Style Selector="Button.libraryrow TextBlock.librarychevron">
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Muted}" />
+      <Setter Property="Opacity" Value="0.6" />
+    </Style>
+    <Style Selector="Button.libraryrow:pointerover TextBlock.librarychevron">
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Secondary}" />
+      <Setter Property="Opacity" Value="1" />
+    </Style>
+
+    <!-- Personal style row with 16:9 thumbnail + inline rename/delete -->
+    <Style Selector="Border.stylerow">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="CornerRadius" Value="{DynamicResource Radius.Md}" />
+      <Setter Property="Padding" Value="10,9" />
+    </Style>
+    <Style Selector="Border.stylerow:pointerover">
+      <Setter Property="Background" Value="{DynamicResource Brush.Bg.HoverOverlay}" />
+    </Style>
+    <Style Selector="Border.stylemini">
+      <Setter Property="Width" Value="96" />
+      <Setter Property="Height" Value="54" />
+      <Setter Property="CornerRadius" Value="{DynamicResource Radius.Sm}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border.Strong}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="ClipToBounds" Value="True" />
+      <Setter Property="Background" Value="{DynamicResource Brush.Bg.Secondary}" />
+    </Style>
+    <Style Selector="Border.rowdivider">
+      <Setter Property="Height" Value="1" />
+      <Setter Property="Margin" Value="58,0,12,0" />
+      <Setter Property="Background" Value="{DynamicResource Brush.Divider}" />
+    </Style>
+    <Style Selector="Button.inlineaction.danger:pointerover">
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Error}" />
+    </Style>
+    <Style Selector="Button.outline.danger">
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Danger.Foreground}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource Brush.Danger.Border}" />
+    </Style>
+    <Style Selector="Button.outline.danger:pointerover /template/ Border#PART_Root">
+      <Setter Property="Background" Value="{DynamicResource Brush.Danger.Surface}" />
+    </Style>
+  </Window.Styles>
+</views:MolaContentWindow>

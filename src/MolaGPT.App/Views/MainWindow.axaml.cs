@@ -128,8 +128,12 @@ public partial class MainWindow : MolaWindow
         PART_Composer.DataContext = _composer;
         // The composer floats over the transcript; whatever height it has is kept
         // clear at the transcript's bottom.
-        PART_ComposerOverlay.SizeChanged += (_, e) => PART_Transcript.SetBottomReserve(
-            e.NewSize.Height + PART_ComposerOverlay.Margin.Bottom - ComposerOverTranscriptPadding);
+        PART_ComposerOverlay.SizeChanged += (_, e) =>
+        {
+            var reserve = e.NewSize.Height + PART_ComposerOverlay.Margin.Bottom - ComposerOverTranscriptPadding;
+            PART_Transcript.SetBottomReserve(reserve);
+            PART_SlidesHome.SetBottomReserve(reserve);
+        };
         DataContext = _main;
         ApplyFontScale(_settings.FontScale);
         StreamTailFade.Configure(_settings.StreamFadeEnabled);
@@ -273,6 +277,10 @@ public partial class MainWindow : MolaWindow
         PART_Transcript.StopTaskRequested += (_, taskId) => _chat.StopTask(taskId);
         PART_Transcript.OpenSlidesRequested += (_, row) => OpenSlidesEditor(row);
         PART_Transcript.DownloadSlidesRequested += async (_, row) => await DownloadSlidesFromCardAsync(row);
+        PART_Composer.SlidesRequested += async (_, _) => await EnterSlidesModeAsync();
+        PART_Composer.SlidesLibraryRequested += async (_, _) => await ShowSlidesLibraryAsync();
+        PART_Sidebar.SlidesLibraryRequested += async (_, _) => await ShowSlidesLibraryAsync();
+        WireSlidesHome();
         _auth.SessionChanged += OnAuthSessionChangedForSlides;
 
         PART_Transcript.ErrorActionRequested += async (_, message) =>
@@ -376,6 +384,7 @@ public partial class MainWindow : MolaWindow
         PART_TitleBar.SetAccountFeaturesVisible(show);
         _conversations.ShowAccountConversations = show;
         _chat.AccountProvidersAllowed = show;
+        _composer.RefreshSlidesEntryVisibility();
         if (!show) _main.LeaveHiddenAccountProviders();
     }
 
@@ -895,6 +904,7 @@ public partial class MainWindow : MolaWindow
 
     private void NewConversation()
     {
+        _composer.ExitSlidesMode();
         _main.NewConversationCommand.Execute(null);
         PART_Composer.FocusInput();
     }
@@ -903,6 +913,11 @@ public partial class MainWindow : MolaWindow
     {
         Dispatcher.UIThread.Post(() =>
         {
+            if (_slidesModeAccount != _auth.CurrentUsername) _composer.ExitSlidesMode();
+            if (_slidesWorkspaceAccount != _auth.CurrentUsername || string.IsNullOrEmpty(_auth.CurrentJwt))
+                _slidesWorkspaceWindow?.Close();
+            _slidesHomeAccess = null;
+            UpdateSlidesHomeVisibility();
             foreach (var editor in _slidesWindows.Values.ToArray())
                 if (!editor.BelongsTo(_auth.CurrentUsername) || string.IsNullOrEmpty(_auth.CurrentJwt)) editor.ForceClose();
         });
@@ -915,9 +930,12 @@ public partial class MainWindow : MolaWindow
         _slidesWindows.Clear();
     }
 
-    private void OpenSlidesEditor(SlidesCardRow row)
+    private void OpenSlidesEditor(SlidesCardRow row) =>
+        OpenSlidesEditor(row.SlidesId, row.Title, row.Revision, _chat.ConversationId);
+
+    private void OpenSlidesEditor(string id, string? title, int? revision, string? conversation)
     {
-        if (_slidesWindows.TryGetValue(row.SlidesId, out var existing))
+        if (_slidesWindows.TryGetValue(id, out var existing))
         {
             if (!existing.EditorClosed && existing.BelongsTo(_auth.CurrentUsername))
             {
@@ -931,11 +949,11 @@ public partial class MainWindow : MolaWindow
             _notifications.Warning("请先登录 MolaGPT", "登录后即可查看和编辑演示文稿。", "slides-auth");
             return;
         }
-        DiagnosticLog.Write("slides", $"editor_open presentation={row.SlidesId} revision={row.Revision}");
+        DiagnosticLog.Write("slides", $"editor_open presentation={id} revision={revision}");
         var editor = new SlidesEditorWindow(
-            row.SlidesId,
-            _chat.ConversationId,
-            row.Title,
+            id,
+            conversation,
+            title,
             _slides,
             _slidesRenderer,
             _notifications,
@@ -946,10 +964,10 @@ public partial class MainWindow : MolaWindow
         {
             // Keep a closing writer reachable so reopening can cancel it before reading the draft.
             await editor.CloseSync;
-            if (_slidesWindows.TryGetValue(row.SlidesId, out var current) && ReferenceEquals(editor, current))
-                _slidesWindows.Remove(row.SlidesId);
+            if (_slidesWindows.TryGetValue(id, out var current) && ReferenceEquals(editor, current))
+                _slidesWindows.Remove(id);
         };
-        _slidesWindows[row.SlidesId] = editor;
+        _slidesWindows[id] = editor;
         editor.ShowNear(this);
     }
 
@@ -962,6 +980,17 @@ public partial class MainWindow : MolaWindow
             if (!switched)
                 throw new InvalidOperationException("找不到该演示文稿所属的原对话，请先同步对话列表后再试");
         }
+        var account = _slides.Account;
+        var access = await _slides.GetAccessAsync(CancellationToken.None);
+        if (account != _slides.Account || _chat.ConversationId != conversationId)
+            throw new InvalidOperationException("账户或对话已切换，请重新打开演示文稿");
+        if (!access.CanCreate || _chat.ActiveProvider is not { Kind: ProviderKind.MolaGptProxy } provider)
+            throw new InvalidOperationException("当前账户暂未开放演示文稿 AI 修改");
+        var models = provider.Models.Where(model => access.Models.Contains(model.MolaGptModelKey)).ToArray();
+        var selected = models.FirstOrDefault(model => model.Id == _chat.ActiveModel?.Id)
+            ?? models.FirstOrDefault(model => model.MolaGptModelKey == access.PreferredModel) ?? models.FirstOrDefault()
+            ?? throw new InvalidOperationException("演示文稿修改模型暂不可用");
+        ApplySlidesModel(provider, selected);
         return await _composer.StartDirectPromptAsync(text);
     }
 

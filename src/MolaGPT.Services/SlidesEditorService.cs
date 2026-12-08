@@ -20,9 +20,172 @@ public sealed record SlidesPresentationSummary(
 /// <summary>The cloud already holds a newer version than the save was based on.</summary>
 public sealed class SlidesRevisionConflictException(string message) : Exception(message);
 
+public sealed record SlidesSaveResult(int Revision, JsonObject? Deck);
+public sealed record SlidesAccess(bool CanCreate, bool CanImport, bool CanUseStyles,
+    string? PreferredModel, IReadOnlySet<string> Models, long MaxImportBytes);
+public sealed record SlidesLibraryItem(string Id, string Title, int Revision, int? SlideCount,
+    string? ConversationId, bool ConversationDeleted, long? UpdatedAt = null);
+public sealed record SlidesStyle(
+    string Id,
+    string Name,
+    bool Builtin,
+    string? Description = null,
+    string? Category = null,
+    IReadOnlyList<string>? Colors = null,
+    string? ThumbnailUrl = null,
+    string? SourceName = null,
+    int? SourcePages = null,
+    string? Status = null,
+    int Revision = 0,
+    long? UpdatedAt = null);
+
 public sealed class SlidesEditorService(HttpClient http, MolaGptAuthService auth)
 {
     public SlidesCore Core { get; } = new();
+
+    public async Task<SlidesAccess> GetAccessAsync(CancellationToken ct)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, Endpoint + "?action=status");
+        var result = await ReadObjectAsync(request, ct);
+        var models = (result["creation_models"] as JsonArray ?? []).Select(node => (string?)node)
+            .OfType<string>().ToHashSet(StringComparer.Ordinal);
+        return new((bool?)result["enabled"] == true && (bool?)result["can_edit"] == true
+            && (bool?)result["skill_enabled"] == true,
+            (bool?)result["import_enabled"] == true, (bool?)result["styles_enabled"] == true,
+            (string?)result["preferred_creation_model"], models, (long?)result["max_import_bytes"] ?? 0);
+    }
+
+    public async Task<IReadOnlyList<SlidesLibraryItem>> ListAsync(CancellationToken ct)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, Endpoint + "?action=list");
+        var result = await ReadObjectAsync(request, ct);
+        return result["items"]!.AsArray().OfType<JsonObject>()
+            .Where(item => IsPresentationId((string?)item["id"]))
+            .Select(item => new SlidesLibraryItem(
+                (string)item["id"]!,
+                (string?)item["title"] is { Length: > 0 } title ? title : "演示文稿",
+                (int)item["revision"]!,
+                (int?)item["slide_count"],
+                (string?)item["conversation_id"],
+                (bool?)item["conversation_deleted"] == true,
+                (long?)item["updated_at"])).ToArray();
+    }
+
+    public async Task<IReadOnlyList<SlidesStyle>> GetStylesAsync(CancellationToken ct)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, Endpoint + "?action=styles");
+        var result = await ReadObjectAsync(request, ct);
+        return result["items"]!.AsArray().OfType<JsonObject>().Select(item =>
+        {
+            var colors = (item["colors"] as JsonArray ?? [])
+                .Select(node => (string?)node)
+                .Where(c => !string.IsNullOrWhiteSpace(c))
+                .Cast<string>()
+                .Take(6)
+                .ToArray();
+            return new SlidesStyle(
+                (string)item["id"]!,
+                (string)item["name"]!,
+                (bool?)item["builtin"] == true,
+                (string?)item["description"],
+                (string?)item["design_category"],
+                colors,
+                (string?)item["thumbnail_url"],
+                (string?)item["source_name"],
+                (int?)item["source_pages"],
+                (string?)item["status"],
+                (int?)item["revision"] ?? 0,
+                (long?)item["updated_at"]);
+        }).ToArray();
+    }
+
+    public async Task<byte[]?> ReadStyleThumbnailAsync(SlidesStyle style, CancellationToken ct)
+    {
+        var key = style.Builtin
+            ? $"builtin:{style.Id}:{style.Revision}"
+            : $"user:{Account ?? ""}:{style.Id}:{style.Revision}";
+        if (_styleThumbnails.TryGetValue(key, out var cached)) return cached;
+
+        byte[]? bytes = null;
+        if (style.Builtin && style.ThumbnailUrl is { Length: > 0 } rel
+            && rel.StartsWith("/v2/slides/presets/", StringComparison.Ordinal))
+        {
+            try
+            {
+                using var response = await http.GetAsync(EditorOrigin + rel, HttpCompletionOption.ResponseHeadersRead, ct);
+                if (response.IsSuccessStatusCode)
+                    bytes = await response.Content.ReadAsByteArrayAsync(ct);
+            }
+            catch (HttpRequestException) { }
+        }
+
+        if (bytes is not { Length: > 0 } && !string.IsNullOrEmpty(auth.CurrentJwt))
+        {
+            await _styleThumbGate.WaitAsync(ct);
+            try
+            {
+                if (_styleThumbnails.TryGetValue(key, out cached)) return cached;
+                var url = style.Builtin
+                    ? $"{Endpoint}?action=style_sample&id={Uri.EscapeDataString(style.Id)}&slide=cover&width=480"
+                    : $"{Endpoint}?action=style_page&id={Uri.EscapeDataString(style.Id)}&page=1&width=480";
+                using var request = new HttpRequestMessage(HttpMethod.Get, url);
+                using var response = await SendAsync(request, ct);
+                bytes = await response.Content.ReadAsByteArrayAsync(ct);
+            }
+            finally { _styleThumbGate.Release(); }
+        }
+
+        if (bytes is { Length: > 0 }) _styleThumbnails[key] = bytes;
+        return bytes;
+    }
+
+    public void InvalidateStyleThumbnail(string id)
+    {
+        foreach (var key in _styleThumbnails.Keys)
+        {
+            if (key.Contains($":{id}:", StringComparison.Ordinal))
+                _styleThumbnails.TryRemove(key, out _);
+        }
+    }
+
+    public async Task RenameStyleAsync(string id, string name, CancellationToken ct)
+    {
+        var account = Account;
+        using var get = new HttpRequestMessage(HttpMethod.Get, $"{Endpoint}?action=style&id={Uri.EscapeDataString(id)}");
+        var current = await ReadObjectAsync(get, ct);
+        if (account != Account) throw new OperationCanceledException("登录账户已更改");
+        if ((bool?)current["can_edit"] != true || (string?)current["style"]?["status"] != "ready")
+            throw new InvalidOperationException("请先在网页端确认设计风格，再修改名称");
+        var profile = current["profile"]!.AsObject();
+        profile["name"] = name;
+        using var request = new HttpRequestMessage(HttpMethod.Post, Endpoint)
+        {
+            Content = JsonContent.Create(new { action = "style_save", id, base_revision = (int)current["revision"]!, profile })
+        };
+        _ = await ReadObjectAsync(request, ct);
+    }
+
+    public async Task DeleteStyleAsync(string id, CancellationToken ct)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Post, Endpoint)
+        {
+            Content = JsonContent.Create(new { action = "style_delete", id })
+        };
+        _ = await ReadObjectAsync(request, ct);
+        InvalidateStyleThumbnail(id);
+    }
+
+    public async Task<JsonObject> ImportAsync(Stream stream, string name, bool asStyle, CancellationToken ct)
+    {
+        using var body = new MultipartFormDataContent();
+        body.Add(new StringContent("import"), "action");
+        body.Add(new StringContent(asStyle ? "style" : "presentation"), "as");
+        var file = new StreamContent(stream);
+        file.Headers.ContentType = new MediaTypeHeaderValue("application/vnd.openxmlformats-officedocument.presentationml.presentation");
+        body.Add(file, "file", name);
+        using var request = new HttpRequestMessage(HttpMethod.Post, Endpoint) { Content = body };
+        return await ReadObjectAsync(request, ct);
+    }
 
     private const string Endpoint = "https://chatgpt.wljay.cn/v2/api/auth/slides.php";
     private const string EditorOrigin = "https://chatgpt.wljay.cn";
@@ -33,6 +196,8 @@ public sealed class SlidesEditorService(HttpClient http, MolaGptAuthService auth
 
     private readonly ConcurrentDictionary<string, SlidesPresentationSummary> _summaries = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, int> _aiRevisions = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, byte[]> _styleThumbnails = new(StringComparer.Ordinal);
+    private readonly SemaphoreSlim _styleThumbGate = new(2, 2);
 
     public event EventHandler<SlidesPresentationSummary>? SummaryUpdated;
     public event EventHandler<(string Id, int Revision)>? AiUpdated;
@@ -148,6 +313,15 @@ public sealed class SlidesEditorService(HttpClient http, MolaGptAuthService auth
         return await response.Content.ReadAsByteArrayAsync(ct);
     }
 
+    public async Task<byte[]> ReadPreviewAsync(string id, string slideId, int revision, CancellationToken ct)
+    {
+        ValidateId(id);
+        using var request = new HttpRequestMessage(HttpMethod.Get,
+            $"{Endpoint}?action=thumbnail&id={id}&slide={Uri.EscapeDataString(slideId)}&revision={revision}");
+        using var response = await SendAsync(request, ct);
+        return await response.Content.ReadAsByteArrayAsync(ct);
+    }
+
     public async Task<JsonObject> UploadAsync(string id, byte[] image, string mime, CancellationToken ct)
     {
         ValidateId(id);
@@ -161,14 +335,15 @@ public sealed class SlidesEditorService(HttpClient http, MolaGptAuthService auth
         return (await ReadObjectAsync(request, ct))["asset"]!.AsObject();
     }
 
-    public async Task<int> SaveAsync(string id, int revision, JsonArray ops, CancellationToken ct)
+    public async Task<SlidesSaveResult> SaveAsync(string id, int revision, JsonArray ops, CancellationToken ct)
     {
         ValidateId(id);
         using var request = new HttpRequestMessage(HttpMethod.Post, Endpoint)
         {
             Content = JsonContent.Create(new { action = "save", id, base_revision = revision, ops })
         };
-        return (int)(await ReadObjectAsync(request, ct))["revision"]!;
+        var result = await ReadObjectAsync(request, ct);
+        return new((int)result["revision"]!, result["deck"] as JsonObject);
     }
 
     /// <summary>Saves the given version again as the newest one.</summary>

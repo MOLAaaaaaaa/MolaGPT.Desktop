@@ -194,7 +194,31 @@ public sealed partial class ConversationListViewModel : ObservableObject
     /// <summary>Raised whenever the active conversation changes (click, new, programmatic).</summary>
     public event EventHandler<string>? ConversationSelected;
     public event EventHandler<IReadOnlyList<string>>? ConversationsDeleted;
+    /// <summary>Raised once the undo window expires or is superseded by a new delete.</summary>
+    public event EventHandler<IReadOnlyList<string>>? ConversationsDeletionConfirmed;
     public event EventHandler<IReadOnlyList<string>>? SelectionRestoreRequested;
+
+    public bool IsPendingUndo(string conversationId)
+    {
+        if (string.IsNullOrWhiteSpace(conversationId)) return false;
+        lock (_undoGate)
+            return _pendingUndoIds?.Contains(conversationId) == true;
+    }
+
+    public IReadOnlyList<string> FlushPendingDeletes()
+    {
+        List<string>? ids;
+        lock (_undoGate)
+        {
+            ids = _pendingUndoIds;
+            _pendingUndoIds = null;
+            _undoTimer?.Dispose();
+            _undoTimer = null;
+        }
+        HasPendingUndo = false;
+        PendingUndoMessage = string.Empty;
+        return ids ?? (IReadOnlyList<string>)[];
+    }
 
     public IRelayCommand DeleteSelectedConversationsCommand { get; }
 
@@ -788,45 +812,55 @@ public sealed partial class ConversationListViewModel : ObservableObject
 
         if (deleted.Count == 0) return;
 
-        _repository?.SoftDeleteMany(deleted, timestamp);
-
         if (SelectedId is not null && idSet.Contains(SelectedId))
             SelectedId = null;
 
         RefreshSelectionProperties();
-        BeginUndoWindow(deleted);
+        BeginUndoWindow(deleted, timestamp);
         ConversationsDeleted?.Invoke(this, deleted);
     }
 
     /// <summary>Arm the undo toast for a freshly soft-deleted batch. Only the most
     /// recent batch is undoable (last-action semantics); the previous window, if
     /// any, is discarded. Auto-expires after <see cref="UndoWindowMs"/>.</summary>
-    private void BeginUndoWindow(IReadOnlyList<string> ids)
+    private void BeginUndoWindow(List<string> ids, long timestamp)
     {
         if (_repository is null || ids.Count == 0) return;
 
+        List<string>? superseded;
+        var uiContext = SynchronizationContext.Current;
         lock (_undoGate)
         {
-            _pendingUndoIds = ids.ToList();
+            _repository.SoftDeleteMany(ids, timestamp);
+            superseded = _pendingUndoIds;
+            _pendingUndoIds = ids;
             _undoTimer?.Dispose();
             _undoTimer = new System.Threading.Timer(
-                _ => ExpireUndo(), null, UndoWindowMs, System.Threading.Timeout.Infinite);
+                _ =>
+                {
+                    if (uiContext is null) ExpireUndo(ids);
+                    else uiContext.Post(_ => ExpireUndo(ids), null);
+                }, null, UndoWindowMs, System.Threading.Timeout.Infinite);
         }
 
         PendingUndoMessage = ids.Count == 1 ? "已删除 1 个对话" : $"已删除 {ids.Count} 个对话";
         HasPendingUndo = true;
+        if (superseded is not null)
+            ConversationsDeletionConfirmed?.Invoke(this, superseded);
     }
 
-    private void ExpireUndo()
+    private void ExpireUndo(List<string> ids)
     {
         lock (_undoGate)
         {
+            if (!ReferenceEquals(_pendingUndoIds, ids)) return;
             _pendingUndoIds = null;
             _undoTimer?.Dispose();
             _undoTimer = null;
         }
         HasPendingUndo = false;
         PendingUndoMessage = string.Empty;
+        ConversationsDeletionConfirmed?.Invoke(this, ids);
     }
 
     /// <summary>Restore the last soft-deleted batch. Reloads from SQLite so the
@@ -837,10 +871,11 @@ public sealed partial class ConversationListViewModel : ObservableObject
     [RelayCommand]
     private void UndoDelete()
     {
-        List<string>? ids;
+        if (_repository is null) return;
         lock (_undoGate)
         {
-            ids = _pendingUndoIds;
+            if (_pendingUndoIds is not { } ids) return;
+            _repository.RestoreMany(ids);
             _pendingUndoIds = null;
             _undoTimer?.Dispose();
             _undoTimer = null;
@@ -849,10 +884,7 @@ public sealed partial class ConversationListViewModel : ObservableObject
         HasPendingUndo = false;
         PendingUndoMessage = string.Empty;
 
-        if (ids is null || ids.Count == 0 || _repository is null) return;
-
         var keepSelected = SelectedId;
-        _repository.RestoreMany(ids);
         ApplyRows(_repository.ListActive());
         if (!string.IsNullOrEmpty(keepSelected) && FindItem(keepSelected) is not null)
             SelectedId = keepSelected;

@@ -31,7 +31,10 @@ public sealed record ChatRequest(
     string? WorkResumeEntryId = null,
     IProgress<PendingStatusDelta>? WorkStatus = null,
     Action<string>? ResolvedEndpoint = null,
-    Action<string>? ResolvedRoutesModelKey = null);
+    Action<string>? ResolvedRoutesModelKey = null,
+    SlidesChatMode? SlidesMode = null);
+
+public sealed record SlidesChatMode(string? StyleId = null, bool Brand = true);
 
 /// <summary>
 /// Keys the app packs into <see cref="ChatRequest.ExtraBody"/> for its own
@@ -46,8 +49,9 @@ public static class InternalExtraBodyKeys
 {
     public const string EnabledTools = "enabled_tools";
     public const string PrivacyMode = "privacy_mode";
+    public const string RunSeed = "run_seed";
 
-    public static bool IsInternal(string key) => key is EnabledTools or PrivacyMode;
+    public static bool IsInternal(string key) => key is EnabledTools or PrivacyMode or RunSeed;
 
     /// <summary>Merges the wire-safe part of <paramref name="extraBody"/> into
     /// <paramref name="body"/>, dropping the internal keys.</summary>

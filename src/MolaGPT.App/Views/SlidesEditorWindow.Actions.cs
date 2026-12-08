@@ -297,7 +297,7 @@ internal sealed partial class SlidesEditorWindow
                 {
                     var image = new Image { Stretch = Stretch.Uniform };
                     preview.Children.Add(new Border { Classes = { "se-historythumb" }, Width = width, Height = height, Child = image });
-                    var bitmap = await RenderSlideAsync(slide, 400, false, _life.Token, deck, revision);
+                    var bitmap = await RenderSlideAsync(slide, 400, false, _life.Token, deck, revision, useServerThumbnail: true);
                     if (mine != ticket || !dialog.IsVisible) { bitmap.Dispose(); return; }
                     bitmaps.Add(bitmap); image.Source = bitmap;
                     previewText.IsVisible = false;

@@ -21,6 +21,9 @@
   <!-- Built by the slides repository (scripts/build-desktop.ts, scripts/build-desktop-fonts.ts). -->
   <ItemGroup>
     <EmbeddedResource Include="Resources\slides-core.js" LogicalName="Slides.Core.js" />
+    <EmbeddedResource Include="Resources\slides-vectors.js" LogicalName="Slides.Vectors.js" />
+    <EmbeddedResource Include="Resources\math-browser.js" LogicalName="Slides.Math.js" />
+    <EmbeddedResource Include="Resources\MATHJAX-LICENSE.txt" LogicalName="Slides.Math.License.txt" />
     <EmbeddedResource Include="Resources\slides-fonts.json" LogicalName="Slides.Fonts.json" />
   </ItemGroup>
 

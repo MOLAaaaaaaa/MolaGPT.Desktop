@@ -20,6 +20,8 @@ using MolaGPT.Core.Chat.Tasks;
 using MolaGPT.Core.Models;
 using MolaGPT.Core.Runtime;
 using MolaGPT.Presentation;
+using MolaGPT.Storage;
+using MolaGPT.Storage.Repositories;
 using MolaGPT.ViewModels.Services;
 
 namespace MolaGPT.ViewModels;
@@ -121,6 +123,13 @@ public sealed partial class ComposerViewModel : ObservableObject
     public ObservableCollection<Attachment> Attachments { get; } = new();
 
     public Func<string, CancellationToken, Task<string?>>? ConversationCompletedAsync { get; set; }
+    public StreamRunRepository? StreamRunRepo { get; set; }
+    public Func<string, CancellationToken, Task>? PushPlaceholderAsync { get; set; }
+    public Func<string, string?, CancellationToken, Task<(string? Title, bool CloudConfirmed)>>? ConversationCompletedWithConfirmAsync { get; set; }
+    public Func<string, string, bool, CancellationToken, Task<bool>>? RefreshConversationRunAsync { get; set; }
+    public Func<bool>? IsCloudSyncEnabled { get; set; }
+    public Func<MessageRow, JsonObject>? BuildCloudMessageJson { get; set; }
+    public Func<Task>? ReloadConversationListAsync { get; set; }
 
     /// <summary>Generates a title for the first successful turn of a local
     /// BYOK/Work conversation. The desktop host supplies the persistence service.</summary>
@@ -229,6 +238,8 @@ public sealed partial class ComposerViewModel : ObservableObject
             }
             if (e.PropertyName is nameof(ChatViewModel.ConversationId))
             {
+                if (SlidesMode is not null && _slidesConversation != _chat.ConversationId)
+                    ExitSlidesMode();
                 PruneOrphanedArtifactContexts();
                 ArtifactReferences.Clear();
                 _pendingMemoryOverride = null;
@@ -237,6 +248,8 @@ public sealed partial class ComposerViewModel : ObservableObject
             }
             if (e.PropertyName is nameof(ChatViewModel.ActiveProvider) or nameof(ChatViewModel.ActiveModel))
             {
+                if (_chat.ActiveProvider?.Kind != ProviderKind.MolaGptProxy) ExitSlidesMode();
+                OnPropertyChanged(nameof(IsSlidesMenuVisible));
                 // The gauge is only actionable on providers that own an agent loop,
                 // so the popup's controls appear and disappear with the provider
                 // rather than sitting there dead.
@@ -547,6 +560,97 @@ public sealed partial class ComposerViewModel : ObservableObject
     /// <summary>Attach button is always shown; text/document attachments are
     /// validated at send time, while images also require vision support.</summary>
     public bool IsAttachVisible => true;
+
+    private string? _slidesConversation;
+    private IReadOnlySet<string>? _slidesModels;
+    public SlidesChatMode? SlidesMode { get; private set; }
+    public IReadOnlySet<string>? SlidesAllowedModels => SlidesMode is not null ? _slidesModels : null;
+    public string? SlidesModeStyleName { get; private set; }
+    public string SlidesModeLabel { get; private set; } = "制作 PPT";
+    public bool IsSlidesModeActive => SlidesMode is not null;
+    public string SlidesActiveChipLabel => SlidesModeStyleName is { Length: > 0 } name ? $"PPT · {name}" : "制作 PPT";
+    public string SlidesActiveChipToolTip => SlidesModeStyleName is { Length: > 0 } name
+        ? $"PPT 制作模式（{name}）"
+        : "PPT 制作模式（自动设计）";
+    public bool IsSlidesMenuVisible => _chat.AccountProvidersAllowed
+        && _chat.ActiveProvider?.Kind == ProviderKind.MolaGptProxy && !IsImageGenerationMode;
+    public string SlidesMenuActionTitle => IsSlidesModeActive ? "退出制作 PPT" : "制作 PPT";
+    public string SlidesMenuActionDetail => IsSlidesModeActive
+        ? (SlidesModeStyleName is { Length: > 0 } name ? $"当前风格：{name}" : "已开启 PPT 制作模式")
+        : "选择设计风格并在当前对话生成演示文稿";
+
+    public void RefreshSlidesEntryVisibility()
+    {
+        if (!_chat.AccountProvidersAllowed) ExitSlidesMode();
+        OnPropertyChanged(nameof(IsSlidesMenuVisible));
+    }
+
+    public void EnterSlidesMode(IReadOnlySet<string> models, string? styleId, string? styleName, bool brand)
+    {
+        _slidesConversation = _chat.ConversationId;
+        _slidesModels = models;
+        SlidesMode = new(styleId, brand);
+        SlidesModeStyleName = styleName;
+        SlidesModeLabel = styleName is null ? "制作 PPT · 已开启" : $"制作 PPT · {styleName}";
+        IsImageGenerationMode = false;
+        RaiseSlidesStateChanged();
+    }
+
+    public void UpdateSlidesStyle(string? styleId, string? styleName, bool brand)
+    {
+        if (SlidesMode is null) return;
+        SlidesMode = new(styleId, brand);
+        SlidesModeStyleName = styleName;
+        SlidesModeLabel = styleName is null ? "制作 PPT · 已开启" : $"制作 PPT · {styleName}";
+        RaiseSlidesStateChanged();
+    }
+
+    public void SyncSlidesStyleRenamed(string styleId, string newName)
+    {
+        if (SlidesMode?.StyleId != styleId) return;
+        SlidesModeStyleName = newName;
+        SlidesModeLabel = $"制作 PPT · {newName}";
+        RaiseSlidesStateChanged();
+    }
+
+    public void SyncSlidesStyleDeleted(string styleId)
+    {
+        if (SlidesMode?.StyleId != styleId) return;
+        SlidesMode = new(null, true);
+        SlidesModeStyleName = null;
+        SlidesModeLabel = "制作 PPT · 已开启";
+        RaiseSlidesStateChanged();
+    }
+
+    public void ExitSlidesMode()
+    {
+        if (SlidesMode is null) return;
+        SlidesMode = null;
+        SlidesModeStyleName = null;
+        _slidesConversation = null;
+        _slidesModels = null;
+        SlidesModeLabel = "制作 PPT";
+        RaiseSlidesStateChanged();
+    }
+
+    private void RaiseSlidesStateChanged()
+    {
+        OnPropertyChanged(nameof(SlidesMode));
+        OnPropertyChanged(nameof(SlidesModeStyleName));
+        OnPropertyChanged(nameof(SlidesModeLabel));
+        OnPropertyChanged(nameof(IsSlidesModeActive));
+        OnPropertyChanged(nameof(SlidesActiveChipLabel));
+        OnPropertyChanged(nameof(SlidesActiveChipToolTip));
+        OnPropertyChanged(nameof(SlidesAllowedModels));
+        OnPropertyChanged(nameof(IsSlidesMenuVisible));
+        OnPropertyChanged(nameof(SlidesMenuActionTitle));
+        OnPropertyChanged(nameof(SlidesMenuActionDetail));
+        OnPropertyChanged(nameof(ComposerPlaceholder));
+        SendCommand.NotifyCanExecuteChanged();
+    }
+
+    private bool AllowsSlidesModel(ProviderModel? model) =>
+        _slidesModels is null || model is not null && _slidesModels.Contains(model.MolaGptModelKey);
     public bool CanAcceptImageAttachments =>
         _chat.ActiveProvider?.Kind == ProviderKind.MolaGptProxy
         || _chat.ActiveModel?.SupportsVision == true
@@ -646,7 +750,7 @@ public sealed partial class ComposerViewModel : ObservableObject
     public bool IsImageOptionsVisible =>
         IsImageGenerationAvailable
         && IsImageGenerationMode;
-    public string ComposerPlaceholder => IsImageGenerationMode
+    public string ComposerPlaceholder => SlidesMode is not null ? "描述演示文稿的主题和要求…" : IsImageGenerationMode
         ? "描述你想要的画面；如有参考图，可在左侧上传..."
         : "输入消息...";
     public bool IsComposerPlaceholderVisible => string.IsNullOrEmpty(Text);
@@ -809,6 +913,8 @@ public sealed partial class ComposerViewModel : ObservableObject
             return;
 
         IsImageGenerationMode = !IsImageGenerationMode;
+        if (IsImageGenerationMode) ExitSlidesMode();
+        OnPropertyChanged(nameof(IsSlidesMenuVisible));
     }
 
     [RelayCommand]
@@ -856,8 +962,8 @@ public sealed partial class ComposerViewModel : ObservableObject
 
     public void ObserveCompletedServerRun(string conversationId, string runId)
     {
-        if (StreamFor(conversationId) is { } turn && turn.SessionId == runId)
-            _ = turn.ReadCompletedReplyAsync?.Invoke();
+        if (StreamFor(conversationId) is null)
+            _ = ReconcileOfficialRunsAsync(conversationId);
     }
 
     private async Task RunDirectPromptAsync(string prompt, TaskCompletionSource<BackgroundStreamTask> started)
@@ -894,6 +1000,7 @@ public sealed partial class ComposerViewModel : ObservableObject
         if (navigation.IsCancellationRequested || (!isDirect && !CanSend())
             || _chat.ActiveProvider is not { } provider || _chat.ActiveModel is not { } model) return;
 
+        var slidesMode = provider.Kind == ProviderKind.MolaGptProxy ? (isDirect ? new SlidesChatMode() : SlidesMode) : null;
         var isMolaGptImageGenerationSend = !isDirect && provider.Kind == ProviderKind.MolaGptProxy && IsImageGenerationMode;
         var imageGenerationAspectRatio = isMolaGptImageGenerationSend ? ImageAspectRatio : null;
         var imageGenerationStyle = isMolaGptImageGenerationSend ? ImageStyle : null;
@@ -901,6 +1008,7 @@ public sealed partial class ComposerViewModel : ObservableObject
             && provider.Kind != ProviderKind.MolaGptProxy;
         var memoryOverride = _pendingMemoryOverride;
         var conversationId = _chat.ConversationId ?? CreateWebCompatibleConversationId();
+        if (!isDirect && slidesMode is not null) _slidesConversation = conversationId;
         var artifactReferences = isDirect ? new List<ArtifactReferenceViewModel>() : ArtifactReferences.ToList();
         _chat.ConversationId = conversationId;
         var userText = isDirect
@@ -918,7 +1026,21 @@ public sealed partial class ComposerViewModel : ObservableObject
 
         var userMsg = _chat.Messages.LastOrDefault(m => m.Role == ChatMessage.RoleUser);
         var assistantMsg = _chat.BeginAssistantMessage();
-        var generationId = Guid.NewGuid().ToString("N");
+        var isOfficial = provider is MolaGptProxyProvider;
+        var isPrivacy = _settings is not null && !_settings.TracksEnabled;
+        var startedAtMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var generationId = isOfficial ? CreateOfficialRunId() : Guid.NewGuid().ToString("N");
+        if (isOfficial)
+        {
+            assistantMsg.StreamRunId = generationId;
+            assistantMsg.StreamRunStatus = "streaming";
+            assistantMsg.StreamRunStartedAt = startedAtMs;
+            assistantMsg.StreamRunIsRegen = false;
+            assistantMsg.StreamRunIsContinue = false;
+            assistantMsg.StreamRunModelId = model.Id;
+            assistantMsg.StreamRunModelLabel = model.DisplayName;
+            assistantMsg.IsStopPending = false;
+        }
         var cts = new CancellationTokenSource();
         var streamContext = new BackgroundStreamTask
         {
@@ -931,11 +1053,20 @@ public sealed partial class ComposerViewModel : ObservableObject
             AssistantMessage = assistantMsg,
             Cts = cts,
             SessionId = generationId,
+            IsOfficialV2 = isOfficial,
+            IsPrivacyMode = isPrivacy,
+            RunKind = "turn",
+            StartedAtMs = startedAtMs,
             RoleRevision = _chat.RoleContext.HistoryRevision,
             GenerateTitleOnCompletion = generateTitle
         };
         using var turnLease = _activity.Acquire("chat-turn");
         AttachTurn(streamContext);
+        if (isOfficial)
+        {
+            await SaveMessageAsync(conversationId, assistantMsg);
+            UpsertInitialStreamRun(streamContext);
+        }
         if (!isDirect)
         {
             Text = string.Empty;
@@ -978,7 +1109,7 @@ public sealed partial class ComposerViewModel : ObservableObject
                 UseThinking: IsThinkingEnabled, ReasoningEffort: IsReasoningEffortVisible ? ReasoningEffort : null,
                 ExtraBody: extras, ThinkingBudgetTokens: IsThinkingEnabled ? ThinkingBudgetTokens : null,
                 ThinkingParamKind: ResolveActiveThinkingParamKind(), RolePrompt: role?.Plan,
-                WorkStatus: CreateWorkStatus(provider, assistantMsg)), BuildHistorySeed(userMsg), maxTokens);
+                WorkStatus: CreateWorkStatus(provider, assistantMsg), SlidesMode: slidesMode), BuildHistorySeed(userMsg), maxTokens);
 
             var outgoingUserText = userText;
             if (outgoingAttachments.Count > 0 && provider is MolaGptProxyProvider proxy)
@@ -1065,6 +1196,12 @@ public sealed partial class ComposerViewModel : ObservableObject
                 Attachments: attachments.Count > 0 ? attachments : null));
             BuildImageGenerationExtras(extras, isMolaGptImageGenerationSend, outgoingAttachments,
                 imageGenerationAspectRatio, imageGenerationStyle);
+            if (isOfficial)
+            {
+                AttachRunSeed(extras, streamContext, userMsg, model, anchorRunId: null);
+                if (!isPrivacy)
+                    _ = PushPlaceholderAsync?.Invoke(conversationId, CancellationToken.None);
+            }
             RememberTurnTemplate(conversationId, provider, model, request, assistantMsg);
             await RunStreamLoopAsync(provider, request, streamContext);
             if (streamContext.CompletedSuccessfully)
@@ -1140,156 +1277,38 @@ public sealed partial class ComposerViewModel : ObservableObject
 
     private async Task RunStreamLoopAsync(IChatProvider provider, ChatRequest request, BackgroundStreamTask turn)
     {
+        if (provider is MolaGptProxyProvider officialProxy)
+        {
+            await RunOfficialV2StreamLoopAsync(officialProxy, request, turn);
+            return;
+        }
+
         var assistant = turn.AssistantMessage;
         assistant.MarkRequestStarted();
         RememberArtifactContext(assistant, PythonArtifactMarkdownRewriter.CreateWorkspaceContext(request.ConversationId));
         var ct = turn.Cts.Token;
         using var checkpointCancellation = new CancellationTokenSource();
         var checkpointTask = SaveStreamProgressAsync(turn, checkpointCancellation.Token);
-        var proxy = provider as MolaGptProxyProvider;
-        var decoder = proxy is null ? null : new MolaGptStreamDecoder();
-        var accountGeneration = proxy?.AccountSessionGeneration;
-        string? route = null;
-        if (proxy is not null)
-        {
-            assistant.RoutesModelKey = null;
-            request = request with
-            {
-                ResolvedEndpoint = endpoint => route = endpoint,
-                ResolvedRoutesModelKey = key => assistant.RoutesModelKey = key
-            };
-        }
 
-        var finished = false;
-        ChatRequestException? transportError = null;
-        CompletedStreamData? verifiedReply = null;
-        bool CanRecoverRead(Exception ex) => !ct.IsCancellationRequested
-            && (IsStreamTransportFailure(ex) || (verifiedReply is not null && ex is OperationCanceledException));
-        using var liveRead = proxy is null ? null : CancellationTokenSource.CreateLinkedTokenSource(ct);
-        var liveToken = liveRead?.Token ?? ct;
-        if (proxy is not null && liveRead is not null && request.SessionId is { } runId)
-        {
-            turn.ReadCompletedReplyAsync = async () =>
-            {
-                using var lookup = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                lookup.CancelAfter(TimeSpan.FromSeconds(10));
-                try
-                {
-                    var data = await proxy.FetchCompletedStreamAsync(runId, lookup.Token, cleanup: false);
-                    if (data is { Error: null } && turn.ReadCompletedReplyAsync is not null && !ct.IsCancellationRequested
-                        && proxy.AccountSessionGeneration == accountGeneration)
-                    {
-                        verifiedReply = data;
-                        liveRead.Cancel();
-                    }
-                }
-                catch (Exception ex) when (ex is OperationCanceledException or ChatRequestException or HttpRequestException or IOException or JsonException)
-                {
-                    // The live connection remains available unless replay succeeded.
-                }
-            };
-        }
         turn.IsReadingStream = true;
         if (ReferenceEquals(_activeTask, turn)) NotifyInjectState();
         try
         {
-            try
+            await foreach (var chunk in provider.StreamChatAsync(request, ct).WithCancellation(ct))
             {
-                var chunks = proxy is not null && decoder is not null
-                    ? proxy.StreamChatAsync(request, decoder, liveToken)
-                    : provider.StreamChatAsync(request, ct);
-                await foreach (var chunk in chunks.WithCancellation(liveToken))
+                if (chunk.PromptTrace is { } trace)
+                    _chat.SetRolePromptTrace(turn.ConversationId, trace);
+                turn.HasUnsavedChanges = true;
+                if (chunk.Injected is { } injected)
                 {
-                    if (chunk.PromptTrace is { } trace)
-                        _chat.SetRolePromptTrace(turn.ConversationId, trace);
-                    turn.HasUnsavedChanges = true;
-                    if (chunk.Injected is { } injected)
-                    {
-                        RecordSlidesTools(turn, "continued");
-                        assistant = await SplitAtInjectionAsync(turn, assistant, injected.Text);
-                        RememberArtifactContext(assistant, PythonArtifactMarkdownRewriter.CreateWorkspaceContext(request.ConversationId));
-                        continue;
-                    }
-                    if (chunk.Tool is { } tool) TrackTool(turn, tool);
-                    ApplyStreamChunk(assistant, chunk, request.ConversationId);
-                    if (chunk.FinishReason is null) continue;
-                    finished = true;
-                    break;
+                    RecordSlidesTools(turn, "continued");
+                    assistant = await SplitAtInjectionAsync(turn, assistant, injected.Text);
+                    RememberArtifactContext(assistant, PythonArtifactMarkdownRewriter.CreateWorkspaceContext(request.ConversationId));
+                    continue;
                 }
-            }
-            catch (Exception ex) when (proxy is not null && route is not null && CanRecoverRead(ex))
-            {
-                // The server may have accepted this turn even if the gateway rejected its response.
-                transportError = ex as ChatRequestException;
-            }
-
-            ct.ThrowIfCancellationRequested();
-            if (!finished && proxy is not null && decoder is not null && route is not null && request.SessionId is { } sessionId)
-            {
-                if (proxy.AccountSessionGeneration != accountGeneration)
-                    throw new OperationCanceledException("账户已切换，原请求已取消。");
-                using var resumeLease = _activity.Acquire("chat-turn-resume");
-                StreamSessionStatus? status = null;
-                try { if (verifiedReply is null) status = await proxy.CheckStreamStatusAsync(sessionId, liveToken); }
-                catch (Exception ex) when (CanRecoverRead(ex)) { }
-                if (proxy.AccountSessionGeneration != accountGeneration)
-                    throw new OperationCanceledException("账户已切换，原请求已取消。");
-                if (verifiedReply is null && status is { Status: not "completed" })
-                {
-                    try
-                    {
-                        await foreach (var chunk in proxy.ResumeStreamAsync(sessionId, decoder, route, liveToken, missingRunError: transportError?.Error))
-                        {
-                            turn.HasUnsavedChanges = true;
-                            ApplyStreamChunk(assistant, chunk, request.ConversationId);
-                            if (chunk.FinishReason is null) continue;
-                            finished = true;
-                            break;
-                        }
-                    }
-                    catch (Exception ex) when (CanRecoverRead(ex))
-                    {
-                        transportError ??= ex as ChatRequestException;
-                    }
-                }
-
-                if (!finished)
-                {
-                    if (proxy.AccountSessionGeneration != accountGeneration)
-                        throw new OperationCanceledException("账户已切换，原请求已取消。");
-                    CompletedStreamData? data;
-                    try { data = verifiedReply ?? await proxy.FetchCompletedStreamAsync(sessionId, ct, cleanup: false); }
-                    catch (Exception ex) when (transportError is not null && !ct.IsCancellationRequested && IsStreamTransportFailure(ex))
-                    {
-                        throw transportError;
-                    }
-                    if (proxy.AccountSessionGeneration != accountGeneration)
-                        throw new OperationCanceledException("账户已切换，原请求已取消。");
-                    if (data is null)
-                        throw transportError ?? new ChatRequestException(new ChatRequestError("stream_unavailable", "暂时无法读取原有回答。"));
-                    if (data.Error is { } failure)
-                        throw new ChatRequestException(failure with { RawDetails = failure.RawDetails ?? transportError?.Error.RawDetails });
-                    turn.HasUnsavedChanges = true;
-                    assistant.ReplaceContent(data.Text);
-                    if (data.Thinking is { } thinking)
-                    {
-                        assistant.StopThinking();
-                        assistant.Thinking = thinking.Count == 0 ? null : string.Concat(thinking.Select(segment => segment.Text));
-                        assistant.RestoreThinkingSegments(thinking
-                            .Select(segment => new ThinkingSegmentDelta(segment.Text, segment.ContentOffset,
-                                TimelineIndex: segment.TimelineIndex)).ToArray());
-                    }
-                    if (data.ToolCalls is { } tools)
-                    {
-                        assistant.ToolCalls.Clear();
-                        foreach (var tool in tools) assistant.ApplyToolDelta(tool);
-                    }
-                    if (data.Usage is not null) assistant.Usage = data.Usage;
-                    if (data.FinishReason is not null) assistant.FinishReason = data.FinishReason;
-                    assistant.ServerSubagents = data.Subagents;
-                    if (data.Sources is { Count: > 0 }) assistant.Sources = data.Sources;
-                    _chat.RefreshServerSubagents();
-                }
+                if (chunk.Tool is { } tool) TrackTool(turn, tool);
+                ApplyStreamChunk(assistant, chunk, request.ConversationId);
+                if (chunk.FinishReason is not null) break;
             }
 
             ct.ThrowIfCancellationRequested();
@@ -1303,7 +1322,6 @@ public sealed partial class ComposerViewModel : ObservableObject
         }
         finally
         {
-            turn.ReadCompletedReplyAsync = null;
             turn.IsReadingStream = false;
             if (ReferenceEquals(_activeTask, turn)) NotifyInjectState();
             checkpointCancellation.Cancel();
@@ -1318,6 +1336,23 @@ public sealed partial class ComposerViewModel : ObservableObject
     private async Task SaveStreamProgressAsync(BackgroundStreamTask stream, CancellationToken ct)
     {
         stream.HasUnsavedChanges = false;
+        if (stream.IsOfficialV2 && StreamRunRepo is not null)
+        {
+            SaveOfficialCheckpoint(stream);
+            using var officialTimer = new PeriodicTimer(TimeSpan.FromSeconds(1));
+            try
+            {
+                while (await officialTimer.WaitForNextTickAsync(ct))
+                {
+                    if (!stream.HasUnsavedChanges) continue;
+                    stream.HasUnsavedChanges = false;
+                    SaveOfficialCheckpoint(stream);
+                }
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+            return;
+        }
+
         var retryPending = !await SaveMessageAsync(stream.ConversationId, stream.AssistantMessage);
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1));
         try
@@ -1344,11 +1379,21 @@ public sealed partial class ComposerViewModel : ObservableObject
     {
         var saves = new List<Task>();
         if (_activeTask is { IsFinalizing: false } active)
-            saves.Add(SaveMessageAsync(active.ConversationId, active.AssistantMessage));
+        {
+            if (active.IsOfficialV2 && StreamRunRepo is not null)
+                SaveOfficialCheckpoint(active);
+            else
+                saves.Add(SaveMessageAsync(active.ConversationId, active.AssistantMessage));
+        }
         if (_backgroundStreams is not null)
             foreach (var stream in _backgroundStreams.ActiveTasks)
                 if (!stream.IsFinalizing)
-                    saves.Add(SaveMessageAsync(stream.ConversationId, stream.AssistantMessage));
+                {
+                    if (stream.IsOfficialV2 && StreamRunRepo is not null)
+                        SaveOfficialCheckpoint(stream);
+                    else
+                        saves.Add(SaveMessageAsync(stream.ConversationId, stream.AssistantMessage));
+                }
 
         // Capture UI state before waiting so this also works during shutdown.
         await Task.WhenAll(saves).ConfigureAwait(false);
@@ -2121,6 +2166,12 @@ public sealed partial class ComposerViewModel : ObservableObject
     {
         // Stopping a turn stops the background work it started as well: 停止 means
         // "no more of this", not "no more of the part I can see".
+        if (_activeTask is { IsOfficialV2: true } officialTurn)
+        {
+            RequestOfficialStop(officialTurn);
+            NotifyInjectState();
+            return;
+        }
         if (_activeTask is { SessionId: { } turn } stream)
             _chat.Tasks?.StopTurn(stream.ConversationId, turn);
         _activeTask?.Cts.Cancel();
@@ -2167,6 +2218,23 @@ public sealed partial class ComposerViewModel : ObservableObject
         if (!newReply && activeProvider.Kind == ProviderKind.MolaGptProxy
             && !await _chat.MarkCloudReplyStartedAsync(conversationId)) return;
 
+        var isOfficial = activeProvider is MolaGptProxyProvider;
+        var isPrivacy = _settings is not null && !_settings.TracksEnabled;
+        var startedAtMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var priorAnchorRunId = !newReply ? assistantMsg.StreamRunId : null;
+        string? continuePrefix = null;
+        string? continueBaseThinking = null;
+        IReadOnlyList<ThinkingSegmentDelta>? continueBaseThinkingSegments = null;
+        IReadOnlyList<ToolCallDelta>? continueBaseToolCalls = null;
+        if (continuation)
+        {
+            var prevAttempt = assistantMsg.CaptureRetryAttempt(includePendingThinking: true);
+            continuePrefix = prevAttempt.Content;
+            continueBaseThinking = prevAttempt.Thinking;
+            continueBaseThinkingSegments = prevAttempt.ThinkingSegments;
+            continueBaseToolCalls = prevAttempt.ToolCalls;
+        }
+
         if (!newReply)
         {
             if (continuation) assistantMsg.BeginContinuationAttempt();
@@ -2187,7 +2255,18 @@ public sealed partial class ComposerViewModel : ObservableObject
         using var retryLease = _activity.Acquire("chat-turn-retry");
         var cts = new CancellationTokenSource();
 
-        var sessionId = Guid.NewGuid().ToString("N");
+        var sessionId = isOfficial ? CreateOfficialRunId() : Guid.NewGuid().ToString("N");
+        if (isOfficial)
+        {
+            assistantMsg.StreamRunId = sessionId;
+            assistantMsg.StreamRunStatus = "streaming";
+            assistantMsg.StreamRunStartedAt = startedAtMs;
+            assistantMsg.StreamRunIsRegen = !newReply;
+            assistantMsg.StreamRunIsContinue = continuation;
+            assistantMsg.StreamRunModelId = activeModel.Id;
+            assistantMsg.StreamRunModelLabel = activeModel.DisplayName;
+            assistantMsg.IsStopPending = false;
+        }
 
         // A retry runs through the same machinery as a first send, and for the same
         // reasons: it is what publishes the completion notification, what lets the
@@ -2205,12 +2284,25 @@ public sealed partial class ComposerViewModel : ObservableObject
             AssistantMessage = assistantMsg,
             Cts = cts,
             SessionId = sessionId,
+            IsOfficialV2 = isOfficial,
+            IsPrivacyMode = isPrivacy,
+            RunKind = newReply ? "turn" : (continuation ? "continue" : "retry"),
+            StartedAtMs = startedAtMs,
             IsRegeneration = !newReply,
             IsContinuation = continuation,
+            ContinuePrefix = continuePrefix,
+            ContinueBaseThinking = continueBaseThinking,
+            ContinueBaseThinkingSegments = continueBaseThinkingSegments,
+            ContinueBaseToolCalls = continueBaseToolCalls,
             ResponsePostProcessingStartIndex = continuation ? assistantMsg.FullContent.Length : 0,
             RoleRevision = _chat.RoleContext.HistoryRevision
         };
         AttachTurn(streamContext);
+        if (isOfficial)
+        {
+            await SaveMessageAsync(conversationId, assistantMsg);
+            UpsertInitialStreamRun(streamContext);
+        }
         if (newReply)
         {
             MessageSubmitted?.Invoke();
@@ -2262,6 +2354,12 @@ public sealed partial class ComposerViewModel : ObservableObject
             else seed = BuildHistorySeed(previousUser);
 
             var extras = BuildExtras();
+            if (isOfficial)
+            {
+                AttachRunSeed(extras, streamContext, previousUser, activeModel, anchorRunId: priorAnchorRunId);
+                if (!isPrivacy)
+                    _ = PushPlaceholderAsync?.Invoke(conversationId, CancellationToken.None);
+            }
             var thinkingKind = ResolveActiveThinkingParamKind();
 
             var req = new ChatRequest(
@@ -2276,7 +2374,8 @@ public sealed partial class ComposerViewModel : ObservableObject
                 ThinkingParamKind: thinkingKind,
                 RolePrompt: role?.Plan,
                 WorkResumeEntryId: workResumeEntryId,
-                WorkStatus: CreateWorkStatus(activeProvider, assistantMsg));
+                WorkStatus: CreateWorkStatus(activeProvider, assistantMsg),
+                SlidesMode: activeProvider.Kind == ProviderKind.MolaGptProxy && AllowsSlidesModel(activeModel) ? SlidesMode : null);
             req = ApplyRoleRequestOptions(req, seed, maxTokens);
             RememberTurnTemplate(conversationId, activeProvider, activeModel, req, assistantMsg);
 
@@ -2327,12 +2426,14 @@ public sealed partial class ComposerViewModel : ObservableObject
     }
 
     private bool CanStartTurnHere => !IsSending && !_chat.IsConversationLoading
-        && (_chat.ConversationId is not { } id || StreamFor(id) is null);
+        && (_chat.ConversationId is not { } id
+            || (StreamFor(id) is null && !IsReconcilingConversation(id) && !_chat.HasUnsettledOfficialRun(id)));
 
     private bool CanSend()
     {
         var providerReady = _chat.ActiveProvider is not null && _chat.ActiveModel is not null;
         return CanStartTurnHere
+               && (SlidesMode is null || _chat.ActiveProvider?.Kind == ProviderKind.MolaGptProxy && AllowsSlidesModel(_chat.ActiveModel))
                && (!string.IsNullOrWhiteSpace(Text) || Attachments.Count > 0 || ArtifactReferences.Count > 0)
                && (!(IsImageGenerationAvailable && IsImageGenerationMode) || !string.IsNullOrWhiteSpace(Text))
                && (providerReady || EnsureAgentRuntimeAsync is not null)
@@ -2679,38 +2780,63 @@ public sealed partial class ComposerViewModel : ObservableObject
     {
         if (!turn.TryBeginFinalization()) return;
         if (ReferenceEquals(_activeTask, turn)) NotifyInjectState();
+        try { turn.StopRetryCts?.Cancel(); } catch { }
+        turn.StopRetryCts?.Dispose();
+        turn.StopRetryCts = null;
+
         var saved = false;
         try
         {
             failureMessage ??= turn.AssistantMessage.RequestError?.Message;
-            RecordSlidesTools(turn, cancelled || turn.Cts.IsCancellationRequested ? "stopped"
+            if (turn.IsOfficialV2)
+                await PrepareOfficialFinalizationAsync(turn, cancelled, failureMessage);
+
+            var effectiveCancelled = cancelled || turn.Cts.IsCancellationRequested
+                || string.Equals(turn.StreamRunFinalStatus, "stopped", StringComparison.Ordinal);
+            RecordSlidesTools(turn, effectiveCancelled ? "stopped"
                 : turn.CompletedSuccessfully && failureMessage is null ? "completed" : "failed");
-            saved = await _chat.TrySaveAsync(async () =>
+
+            if (turn.SettledByOtherClient)
             {
-                if (turn.IsRegeneration)
+                turn.AssistantMessage.IsStopPending = false;
+                turn.AssistantMessage.StopPending();
+                turn.AssistantMessage.CompleteStreaming();
+                turn.AssistantMessage.IsStreaming = false;
+                turn.AssistantMessage.StopThinking();
+                saved = true;
+            }
+            else
+            {
+                saved = await _chat.TrySaveAsync(async () =>
                 {
-                    turn.AssistantMessage.CompleteStreaming();
-                    turn.AssistantMessage.StopThinking();
-                }
-                PrepareCompletedResponse(turn, failureMessage);
-                if (turn.IsRegeneration) turn.AssistantMessage.CommitRetryAttempt();
-                await _chat.FinalizeAssistantMessageAsync(turn.ConversationId, turn.AssistantMessage, turn.IsRegeneration);
-                if (turn.ProviderKind != ProviderKind.MolaGptProxy)
-                    _chat.CompleteRoleGeneration(turn.ConversationId, turn.AssistantMessage,
-                        turn.RoleStates, turn.RoleRevision, turn.SessionId,
-                        turn.IsRegeneration, turn.IsContinuation,
-                        turn.CompletedSuccessfully && failureMessage is null);
-            });
+                    if (turn.IsRegeneration)
+                    {
+                        turn.AssistantMessage.CompleteStreaming();
+                        turn.AssistantMessage.StopThinking();
+                    }
+                    PrepareCompletedResponse(turn, failureMessage);
+                    if (turn.IsRegeneration) turn.AssistantMessage.CommitRetryAttempt();
+                    await _chat.FinalizeAssistantMessageAsync(turn.ConversationId, turn.AssistantMessage, turn.IsRegeneration);
+                    if (turn.IsOfficialV2 && !string.IsNullOrWhiteSpace(turn.SessionId))
+                        StreamRunRepo?.Delete(turn.SessionId);
+                    if (turn.ProviderKind != ProviderKind.MolaGptProxy)
+                        _chat.CompleteRoleGeneration(turn.ConversationId, turn.AssistantMessage,
+                            turn.RoleStates, turn.RoleRevision, turn.SessionId,
+                            turn.IsRegeneration, turn.IsContinuation,
+                            turn.CompletedSuccessfully && failureMessage is null);
+                });
+            }
         }
         finally
         {
             var attached = ReferenceEquals(_activeTask, turn);
-            cancelled |= turn.Cts.IsCancellationRequested;
+            cancelled |= turn.Cts.IsCancellationRequested
+                || string.Equals(turn.StreamRunFinalStatus, "stopped", StringComparison.Ordinal);
             ClearTurnDeliveries(turn.ConversationId);
             ClearAttachedTurn(turn);
             turn.Cts.Dispose();
             turn.Finish();
-            try { PublishTurnResult(turn, saved && publishNotification && !cancelled, failureMessage); }
+            try { PublishTurnResult(turn, saved && publishNotification && !cancelled && !turn.SettledByOtherClient, failureMessage); }
             finally
             {
                 FlushPendingInjections(turn, attached, cancelled || !saved);
@@ -2722,8 +2848,19 @@ public sealed partial class ComposerViewModel : ObservableObject
         }
 
         if (!saved) return;
+        if (turn.SettledByOtherClient)
+        {
+            if (turn.SessionId is { } settledRunId)
+                _ = RefreshSettledConversationAsync(turn.ConversationId, settledRunId);
+            return;
+        }
         if (turn.ProviderKind == ProviderKind.MolaGptProxy)
-            _ = CompleteConversationTurnAsync(turn.ConversationId);
+        {
+            if (turn.IsOfficialV2 && !string.IsNullOrWhiteSpace(turn.SessionId))
+                _ = CompleteOfficialConversationTurnAsync(turn.ConversationId, turn.SessionId, turn.IsPrivacyMode, turn.IsDispatched);
+            else
+                _ = CompleteConversationTurnAsync(turn.ConversationId);
+        }
         else if (turn.GenerateTitleOnCompletion && turn.CompletedSuccessfully && turn.TryBeginTitleGeneration())
             _ = GenerateLocalConversationTitleAsync(turn);
         if (turn.CompletedSuccessfully && failureMessage is null && !turn.IsRegeneration
@@ -2872,6 +3009,7 @@ public sealed partial class ComposerViewModel : ObservableObject
         }
 
         OnPropertyChanged(nameof(IsImageOptionsVisible));
+        OnPropertyChanged(nameof(IsSlidesMenuVisible));
         OnPropertyChanged(nameof(ComposerPlaceholder));
         SendCommand.NotifyCanExecuteChanged();
     }

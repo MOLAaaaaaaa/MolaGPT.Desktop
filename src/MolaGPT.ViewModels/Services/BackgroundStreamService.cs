@@ -40,7 +40,6 @@ public sealed class BackgroundStreamTask
     public bool IsInFlight => !Completion.IsCompleted;
     internal bool IsFinalizing => Volatile.Read(ref _finalizerClaimed) != 0 && IsInFlight;
     internal bool IsReadingStream { get; set; }
-    internal Func<Task>? ReadCompletedReplyAsync { get; set; }
     internal bool AcceptsMessages => IsReadingStream && !IsFinalizing && IsInFlight && !Cts.IsCancellationRequested;
     internal bool TryBeginFinalization() => Interlocked.CompareExchange(ref _finalizerClaimed, 1, 0) == 0;
     internal void Finish() => _completion.SetResult();
@@ -62,6 +61,22 @@ public sealed class BackgroundStreamTask
     public string? RoleRevision { get; set; }
 
     public string? SessionId { get; init; }
+    internal bool IsOfficialV2 { get; init; }
+    internal bool IsPrivacyMode { get; init; }
+    internal string RunKind { get; init; } = "turn";
+    internal long StartedAtMs { get; init; }
+    internal volatile bool IsDispatched;
+    internal volatile bool IsExplicitStop;
+    internal long ConfirmedCursor;
+    internal long? StopCursor { get; set; }
+    internal long? ServerStopCursor { get; set; }
+    internal string? StreamRunFinalStatus { get; set; }
+    internal bool SettledByOtherClient { get; set; }
+    internal string? ContinuePrefix { get; init; }
+    internal string? ContinueBaseThinking { get; init; }
+    internal IReadOnlyList<ThinkingSegmentDelta>? ContinueBaseThinkingSegments { get; init; }
+    internal IReadOnlyList<ToolCallDelta>? ContinueBaseToolCalls { get; init; }
+    internal CancellationTokenSource? StopRetryCts { get; set; }
     public bool TryBeginTitleGeneration() =>
         Interlocked.Exchange(ref _titleGenerationStarted, 1) == 0;
 }

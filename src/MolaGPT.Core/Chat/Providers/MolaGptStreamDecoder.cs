@@ -2,57 +2,243 @@ using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using MolaGPT.Core.Models;
 using MolaGPT.Core.Sse;
 
 namespace MolaGPT.Core.Chat.Providers;
 
-/// <summary>The decoder for one official turn. It survives a switch from the live stream to resume.</summary>
+/// <summary>
+/// The decoder for one official turn. Supports both legacy v1 SSE and stream_protocol v2
+/// control frames (<c>event: molagpt</c> cursor / run_end / rotate), committing buffered
+/// events atomically on cursor frames so reconnects never duplicate or drop content.
+/// </summary>
 public sealed class MolaGptStreamDecoder
 {
+    private static readonly Regex PendingImageSkeletonRegex = new(
+        @"<div\b(?=[^>]*\bai-image-pending-skeleton\b)[^>]*>[\s\S]*?</div>",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    private static readonly Regex PendingImageBlockquoteRegex = new(
+        @"<blockquote\b(?=[^>]*\btool-image-blockquote\b)[^>]*>[\s\S]*?</blockquote>",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
     private readonly InlineThinkSplitter _thinking = new();
     private readonly StreamedToolCalls _tools = new();
     private readonly ResponseStreamEventMapper _responses = new();
+    private readonly List<SsePayload> _pendingV2Batch = new();
     private string? _finishReason;
+    private bool _flushed;
 
     public int ResumeOffset { get; private set; }
+    public long ConfirmedCursor { get; private set; }
+    public bool SawV2Frames { get; private set; }
+    public bool SawDone { get; private set; }
+    public bool RotateRequested { get; private set; }
+    public string? RunEndStatus { get; private set; }
+    public string? RunEndReason { get; private set; }
+    public long? RunEndStopCursor { get; private set; }
 
-    internal async IAsyncEnumerable<ChatChunk> ReadAsync(Stream stream, [EnumeratorCancellation] CancellationToken ct)
+    public void SetInitialCursor(long cursor)
     {
+        if (cursor > ConfirmedCursor) ConfirmedCursor = cursor;
+        SawV2Frames = true;
+    }
+
+    public void ResetTransportState()
+    {
+        _pendingV2Batch.Clear();
+        RotateRequested = false;
+    }
+
+    public static string SanitizeStoppedContent(string text)
+    {
+        if (string.IsNullOrEmpty(text)) return text;
+        var cleaned = PendingImageSkeletonRegex.Replace(text, string.Empty);
+        cleaned = PendingImageBlockquoteRegex.Replace(cleaned, string.Empty);
+        return cleaned;
+    }
+
+    internal async IAsyncEnumerable<ChatChunk> ReadAsync(
+        Stream stream,
+        [EnumeratorCancellation] CancellationToken ct,
+        bool expectV2Frames = false,
+        bool flushOnEof = false)
+    {
+        ResetTransportState();
+        var useCursorBatching = expectV2Frames || SawV2Frames;
+
         await foreach (var frame in SseStreamReader.ReadAsync(stream, ct).ConfigureAwait(false))
         {
             ct.ThrowIfCancellationRequested();
+
+            if (string.Equals(frame.EventName, "molagpt", StringComparison.Ordinal))
+            {
+                useCursorBatching = true;
+                SawV2Frames = true;
+                if (TryParseControl(frame.Data, out var cursor, out var runEnd, out var rotate))
+                {
+                    if (cursor.HasValue)
+                    {
+                        foreach (var emitted in DrainPendingBatch())
+                            yield return emitted;
+                        if (cursor.Value > ConfirmedCursor) ConfirmedCursor = cursor.Value;
+                    }
+                    else if (runEnd is { } end)
+                    {
+                        foreach (var emitted in DrainPendingBatch())
+                            yield return emitted;
+                        RunEndStatus = end.Status;
+                        RunEndReason = end.Reason;
+                        RunEndStopCursor = end.StopCursor;
+                        foreach (var tail in FlushTerminalChunks(isStopped: string.Equals(end.Status, "stopped", StringComparison.Ordinal)))
+                            yield return tail;
+                        yield break;
+                    }
+                    else if (rotate)
+                    {
+                        RotateRequested = true;
+                        yield break;
+                    }
+                }
+                continue;
+            }
+
+            if (useCursorBatching)
+            {
+                _pendingV2Batch.Add(frame);
+                continue;
+            }
+
             if (frame.IsDone)
             {
-                List<ToolCallDelta>? finalTools = null;
-                _tools.Finish(ref finalTools);
-                if (finalTools is not null)
-                    foreach (var tool in finalTools) yield return new ChatChunk(Tool: tool);
-                var tail = _thinking.Flush();
-                yield return new ChatChunk(
-                    DeltaText: tail.Visible,
-                    DeltaThinking: tail.Thinking,
-                    FinishReason: _finishReason ?? "stop");
+                SawDone = true;
+                foreach (var tail in FlushTerminalChunks(isStopped: false))
+                    yield return tail;
                 yield break;
             }
 
-            var chunk = Decode(frame, out var tools, out var parts);
-            if (tools is not null)
-                foreach (var tool in tools) yield return new ChatChunk(Tool: tool);
-            if (chunk is not null)
+            foreach (var emitted in EmitDecodedFrame(frame))
+                yield return emitted;
+        }
+
+        // Non-v2 replay or explicit EOF flush (e.g. log() payload without molagpt cursor frames)
+        if (!useCursorBatching && flushOnEof)
+        {
+            foreach (var tail in FlushTerminalChunks(isStopped: false))
+                yield return tail;
+        }
+        else if (useCursorBatching && !SawV2Frames && _pendingV2Batch.Count > 0)
+        {
+            // Fallback if server rolled back v2 frames completely on this stream.
+            foreach (var emitted in DrainPendingBatch())
+                yield return emitted;
+            if (SawDone || flushOnEof)
+                foreach (var tail in FlushTerminalChunks(isStopped: false))
+                    yield return tail;
+        }
+        else
+        {
+            // Drop any unconfirmed v2 bytes; attach(ConfirmedCursor) will replay them cleanly.
+            _pendingV2Batch.Clear();
+        }
+    }
+
+    internal IEnumerable<ChatChunk> FlushTerminalChunks(bool isStopped)
+    {
+        if (_flushed) yield break;
+        _flushed = true;
+        List<ToolCallDelta>? finalTools = null;
+        _tools.Finish(ref finalTools);
+        if (finalTools is not null)
+        {
+            foreach (var tool in finalTools)
+                yield return new ChatChunk(Tool: isStopped && tool.Status is "preparing" or "running"
+                    ? tool with { Status = "cancelled" }
+                    : tool);
+        }
+        var tail = _thinking.Flush();
+        yield return new ChatChunk(
+            DeltaText: tail.Visible,
+            DeltaThinking: tail.Thinking,
+            FinishReason: isStopped ? "stopped" : (_finishReason ?? "stop"));
+    }
+
+    private IEnumerable<ChatChunk> DrainPendingBatch()
+    {
+        if (_pendingV2Batch.Count == 0) yield break;
+        var batch = _pendingV2Batch.ToArray();
+        _pendingV2Batch.Clear();
+        foreach (var frame in batch)
+        {
+            if (frame.IsDone)
             {
-                if (parts is { Count: > 0 })
-                {
-                    if (chunk.DeltaThinking is { Length: > 0 } reasoning
-                        && !parts.Any(part => part.Thinking == reasoning))
-                        yield return new ChatChunk(DeltaThinking: reasoning);
-                    for (var i = 0; i < parts.Count - 1; i++)
-                        yield return new ChatChunk(DeltaText: parts[i].Visible, DeltaThinking: parts[i].Thinking);
-                    chunk = chunk with { DeltaText = parts[^1].Visible, DeltaThinking = parts[^1].Thinking };
-                }
-                ResumeOffset += frame.DataLines;
-                yield return chunk;
+                SawDone = true;
+                continue;
             }
+            foreach (var emitted in EmitDecodedFrame(frame))
+                yield return emitted;
+        }
+    }
+
+    private IEnumerable<ChatChunk> EmitDecodedFrame(SsePayload frame)
+    {
+        var chunk = Decode(frame, out var tools, out var parts);
+        if (tools is not null)
+            foreach (var tool in tools) yield return new ChatChunk(Tool: tool);
+        if (chunk is not null)
+        {
+            if (parts is { Count: > 0 })
+            {
+                if (chunk.DeltaThinking is { Length: > 0 } reasoning
+                    && !parts.Any(part => part.Thinking == reasoning))
+                    yield return new ChatChunk(DeltaThinking: reasoning);
+                for (var i = 0; i < parts.Count - 1; i++)
+                    yield return new ChatChunk(DeltaText: parts[i].Visible, DeltaThinking: parts[i].Thinking);
+                chunk = chunk with { DeltaText = parts[^1].Visible, DeltaThinking = parts[^1].Thinking };
+            }
+            ResumeOffset += frame.DataLines;
+            yield return chunk;
+        }
+    }
+
+    private readonly record struct ParsedRunEnd(string Status, string Reason, long? StopCursor);
+
+    private static bool TryParseControl(string data, out long? cursor, out ParsedRunEnd? runEnd, out bool rotate)
+    {
+        cursor = null;
+        runEnd = null;
+        rotate = false;
+        if (string.IsNullOrWhiteSpace(data)) return false;
+        try
+        {
+            using var doc = JsonDocument.Parse(data);
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object) return false;
+            if (root.TryGetProperty("cursor", out var c) && c.ValueKind == JsonValueKind.Number && c.TryGetInt64(out var pos))
+            {
+                cursor = pos;
+                return true;
+            }
+            if (root.TryGetProperty("run_end", out var end) && end.ValueKind == JsonValueKind.Object)
+            {
+                var status = ReadString(end, "status") ?? "completed";
+                var reason = ReadString(end, "reason") ?? string.Empty;
+                long? stopCursor = end.TryGetProperty("stop_cursor", out var sc) && sc.ValueKind == JsonValueKind.Number
+                    && sc.TryGetInt64(out var scVal) && scVal >= 0
+                    ? scVal : null;
+                runEnd = new ParsedRunEnd(status, reason, stopCursor);
+                return true;
+            }
+            if (root.TryGetProperty("rotate", out var r) && r.ValueKind == JsonValueKind.True)
+            {
+                rotate = true;
+                return true;
+            }
+            return false;
+        }
+        catch (JsonException)
+        {
+            return false;
         }
     }
 

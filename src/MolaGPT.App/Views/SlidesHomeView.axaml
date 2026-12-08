@@ -1,0 +1,273 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="MolaGPT.App.Views.SlidesHomeView"
+             Background="Transparent">
+
+  <ScrollViewer Name="PART_Scroll"
+                Padding="40,68,40,24"
+                Margin="0,0,0,160"
+                HorizontalScrollBarVisibility="Disabled"
+                VerticalScrollBarVisibility="Auto">
+    <StackPanel Name="PART_Content"
+                MaxWidth="800"
+                HorizontalAlignment="Stretch"
+                VerticalAlignment="Top">
+
+      <!-- Brand header matching Web MolaGPT Slides -->
+      <StackPanel Orientation="Horizontal"
+                  HorizontalAlignment="Center"
+                  Margin="0,10,0,28"
+                  Spacing="12">
+        <Border Width="42" Height="42"
+                CornerRadius="{DynamicResource Radius.Md}"
+                ClipToBounds="True"
+                VerticalAlignment="Center">
+          <Image Source="avares://MolaGPT.Desktop/Assets/app-logo.png"
+                 Stretch="UniformToFill"
+                 RenderOptions.BitmapInterpolationMode="HighQuality" />
+        </Border>
+        <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Spacing="7">
+          <TextBlock Text="MolaGPT"
+                     FontSize="26" FontWeight="SemiBold"
+                     Foreground="{DynamicResource Brush.Text.Primary}"
+                     VerticalAlignment="Center" />
+          <TextBlock Text="Slides"
+                     FontSize="26" FontWeight="Normal"
+                     Foreground="{DynamicResource Brush.Text.Primary}"
+                     VerticalAlignment="Center" />
+        </StackPanel>
+      </StackPanel>
+
+      <!-- Styles unavailable compact note -->
+      <StackPanel Name="PART_StylesDisabled"
+                  IsVisible="False"
+                  HorizontalAlignment="Center"
+                  Spacing="10"
+                  Margin="0,12,0,0">
+        <TextBlock Text="在下方输入演示文稿的主题和要求，发送后将自动生成并支持在线编辑。"
+                   Classes="emptystate" />
+        <Button Name="PART_DisabledLibrary" Classes="stageaction" HorizontalAlignment="Center">
+          <StackPanel Classes="inlinerow" Orientation="Horizontal" Spacing="6">
+            <TextBlock Text="我的演示文稿" FontSize="13" />
+            <TextBlock Classes="icon" Text="&#xE8A7;" FontSize="11" />
+          </StackPanel>
+        </Button>
+      </StackPanel>
+
+      <!-- Gallery container -->
+      <StackPanel Name="PART_GallerySection" IsVisible="True">
+        <!-- Header: flat Web-style tabs left, library/import right (clean even at 520px) -->
+        <Grid ColumnDefinitions="Auto,*,Auto" Margin="0,0,0,14">
+          <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+            <Button Name="PART_TabBuiltin" Classes="flattab active">
+              <TextBlock Name="PART_TabBuiltinText" Text="内置设计" VerticalAlignment="Center" />
+            </Button>
+            <Button Name="PART_TabPersonal" Classes="flattab">
+              <TextBlock Name="PART_TabPersonalText" Text="我的设计" VerticalAlignment="Center" />
+            </Button>
+          </StackPanel>
+
+          <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+            <Button Name="PART_ImportStyle" Classes="toolchip"
+                    IsVisible="False"
+                    ToolTip.Tip="从 PPTX 导入个人设计风格">
+              <StackPanel Classes="inlinerow" Orientation="Horizontal">
+                <TextBlock Classes="icon" Text="&#xE898;" FontSize="12" Margin="0,0,6,0" />
+                <TextBlock Text="导入风格" FontSize="12" />
+              </StackPanel>
+            </Button>
+            <Button Name="PART_OpenLibrary" Classes="stageaction"
+                    ToolTip.Tip="打开演示文稿库与风格管理">
+              <StackPanel Classes="inlinerow" Orientation="Horizontal" Spacing="6">
+                <TextBlock Text="我的演示文稿" FontSize="13" />
+                <TextBlock Classes="icon" Text="&#xE8A7;" FontSize="11" />
+              </StackPanel>
+            </Button>
+          </StackPanel>
+        </Grid>
+
+        <!-- Contextual selection bar: only appears when a style is actively selected -->
+        <WrapPanel Name="PART_SelectionBar"
+                   Orientation="Horizontal"
+                   Margin="2,0,0,14"
+                   IsVisible="False">
+          <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center" Margin="0,0,16,4">
+            <TextBlock Name="PART_SelectionHint"
+                       Classes="muted" FontSize="12.5"
+                       VerticalAlignment="Center"
+                       TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
+            <Button Name="PART_ClearStyle" Classes="textlink"
+                    Content="恢复自动"
+                    FontSize="12.5"
+                    VerticalAlignment="Center" />
+          </StackPanel>
+          <StackPanel Name="PART_BrandRow"
+                      Orientation="Horizontal"
+                      Spacing="8"
+                      VerticalAlignment="Center"
+                      Margin="0,0,0,4"
+                      IsVisible="False">
+            <CheckBox Name="PART_Brand" Content="沿用品牌元素" FontSize="12.5" VerticalAlignment="Center" />
+            <TextBlock Text="保留原模板中的标识与固定装饰" Classes="muted" FontSize="12" VerticalAlignment="Center" />
+          </StackPanel>
+        </WrapPanel>
+
+        <!-- Loading / error / empty states -->
+        <TextBlock Name="PART_Loading"
+                   Text="正在加载设计…"
+                   Classes="emptystate"
+                   Margin="0,36,0,24"
+                   IsVisible="False" />
+
+        <StackPanel Name="PART_Error"
+                    IsVisible="False"
+                    HorizontalAlignment="Center"
+                    Spacing="10"
+                    Margin="0,32,0,24">
+          <TextBlock Name="PART_ErrorText" Text="设计暂时无法加载" Classes="emptystate" />
+          <Button Name="PART_Retry" Classes="outline" Content="重试" HorizontalAlignment="Center" />
+        </StackPanel>
+
+        <StackPanel Name="PART_PersonalEmpty"
+                    IsVisible="False"
+                    HorizontalAlignment="Center"
+                    Spacing="8"
+                    Margin="0,32,0,24">
+          <TextBlock Classes="icon" Text="&#xE790;" FontSize="24"
+                     HorizontalAlignment="Center"
+                     Foreground="{DynamicResource Brush.Text.Muted}" />
+          <TextBlock Text="还没有个人设计风格" FontSize="14" FontWeight="SemiBold"
+                     HorizontalAlignment="Center" />
+          <TextBlock Text="把喜欢的 PPTX 保存为自己的设计，供后续制作复用"
+                     Classes="emptystate" Margin="0,0,0,4" />
+          <Button Name="PART_EmptyImportStyle" Classes="outline"
+                  HorizontalAlignment="Center" IsVisible="False">
+            <StackPanel Classes="inlinerow" Orientation="Horizontal">
+              <TextBlock Classes="icon" Text="&#xE898;" FontSize="12" Margin="0,0,6,0" />
+              <TextBlock Text="导入 PPTX 为设计风格" FontSize="13" />
+            </StackPanel>
+          </Button>
+        </StackPanel>
+
+        <!-- 3-column (2-column narrow) responsive 16:9 gallery -->
+        <UniformGrid Name="PART_StyleGrid"
+                     Columns="3"
+                     ColumnSpacing="16"
+                     RowSpacing="20"
+                     VerticalAlignment="Top" />
+      </StackPanel>
+    </StackPanel>
+  </ScrollViewer>
+
+  <UserControl.Styles>
+    <Style Selector="Button.flattab">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Secondary}" />
+      <Setter Property="CornerRadius" Value="{DynamicResource Radius.Sm}" />
+      <Setter Property="Padding" Value="11,0" />
+      <Setter Property="Height" Value="32" />
+      <Setter Property="MinHeight" Value="32" />
+      <Setter Property="FontSize" Value="13" />
+      <Setter Property="FontWeight" Value="Normal" />
+    </Style>
+    <Style Selector="Button.flattab:pointerover /template/ Border#PART_Root">
+      <Setter Property="Background" Value="{DynamicResource Brush.Bg.HoverOverlay}" />
+    </Style>
+    <Style Selector="Button.flattab:pointerover TextBlock">
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Primary}" />
+    </Style>
+    <Style Selector="Button.flattab.active /template/ Border#PART_Root">
+      <Setter Property="Background" Value="{DynamicResource Brush.Bg.Tertiary}" />
+    </Style>
+    <Style Selector="Button.flattab TextBlock">
+      <Setter Property="FontSize" Value="13" />
+      <Setter Property="TextWrapping" Value="NoWrap" />
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Secondary}" />
+    </Style>
+    <Style Selector="Button.flattab.active TextBlock">
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Primary}" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+    </Style>
+
+    <Style Selector="Button.stageaction">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Secondary}" />
+      <Setter Property="CornerRadius" Value="{DynamicResource Radius.Sm}" />
+      <Setter Property="Padding" Value="8,0" />
+      <Setter Property="Height" Value="32" />
+      <Setter Property="MinHeight" Value="32" />
+    </Style>
+    <Style Selector="Button.stageaction:pointerover /template/ Border#PART_Root">
+      <Setter Property="Background" Value="{DynamicResource Brush.Bg.HoverOverlay}" />
+    </Style>
+    <Style Selector="Button.stageaction:pointerover">
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Primary}" />
+    </Style>
+
+    <Style Selector="Button.stylecard">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="Padding" Value="0" />
+      <Setter Property="HorizontalAlignment" Value="Stretch" />
+      <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+      <Setter Property="VerticalAlignment" Value="Top" />
+      <Setter Property="CornerRadius" Value="{DynamicResource Radius.Md}" />
+    </Style>
+    <Style Selector="Border.styleframe">
+      <Setter Property="CornerRadius" Value="{DynamicResource Radius.Md}" />
+      <Setter Property="ClipToBounds" Value="True" />
+      <Setter Property="Background" Value="{DynamicResource Brush.Bg.Secondary}" />
+    </Style>
+    <Style Selector="Border.stylering">
+      <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border.Subtle}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="{DynamicResource Radius.Md}" />
+      <Setter Property="IsHitTestVisible" Value="False" />
+      <Setter Property="Transitions">
+        <Transitions>
+          <BrushTransition Property="BorderBrush" Duration="0:0:0.13" Easing="CubicEaseOut" />
+        </Transitions>
+      </Setter>
+    </Style>
+    <Style Selector="Button.stylecard:pointerover Border.stylering">
+      <Setter Property="BorderBrush" Value="{DynamicResource Brush.Primary.Border}" />
+    </Style>
+    <Style Selector="Button.stylecard.selected Border.stylering">
+      <Setter Property="BorderBrush" Value="{DynamicResource Brush.Primary}" />
+      <Setter Property="BorderThickness" Value="2" />
+    </Style>
+    <Style Selector="TextBlock.stylename">
+      <Setter Property="FontSize" Value="13" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Primary}" />
+      <Setter Property="TextWrapping" Value="NoWrap" />
+      <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+    </Style>
+    <Style Selector="Button.stylecard.selected TextBlock.stylename">
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Hover}" />
+    </Style>
+    <Style Selector="TextBlock.stylenote">
+      <Setter Property="FontSize" Value="11.5" />
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Muted}" />
+      <Setter Property="TextWrapping" Value="NoWrap" />
+      <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+    </Style>
+    <Style Selector="Border.stylecheck">
+      <Setter Property="Width" Value="21" />
+      <Setter Property="Height" Value="21" />
+      <Setter Property="CornerRadius" Value="{DynamicResource Radius.Pill}" />
+      <Setter Property="Background" Value="{DynamicResource Brush.Primary}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource Brush.Bg.Elevated}" />
+      <Setter Property="BorderThickness" Value="1.5" />
+      <Setter Property="HorizontalAlignment" Value="Right" />
+      <Setter Property="VerticalAlignment" Value="Top" />
+      <Setter Property="Margin" Value="0,7,7,0" />
+      <Setter Property="IsVisible" Value="False" />
+    </Style>
+    <Style Selector="Button.stylecard.selected Border.stylecheck">
+      <Setter Property="IsVisible" Value="True" />
+    </Style>
+  </UserControl.Styles>
+</UserControl>

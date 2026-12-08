@@ -224,6 +224,9 @@ public sealed record ProviderModel(
     ModelPricing? Pricing = null,
     bool SupportsBuiltinSearch = false)
 {
+    /// <summary>Key in the MolaGPT model catalog, used by account features such as Slides.</summary>
+    public string MolaGptModelKey { get; init; } = Id;
+
     public ThinkingConfig? ResolveThinkingConfig(bool googleRoute = false)
     {
         if (ThinkingConfig is not null) return ThinkingConfig;

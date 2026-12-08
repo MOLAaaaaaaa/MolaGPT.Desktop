@@ -87,13 +87,21 @@ internal sealed class SlidesTextEditor
             "/textedit.js" => (Resource("Slides.TextEdit.js"), "text/javascript; charset=utf-8"),
             _ when path.StartsWith("/fonts/", StringComparison.Ordinal) =>
                 (_fonts.Available().FirstOrDefault(f => f.Face.File == path[7..]) is { Path: { } font } ? File.OpenRead(font) : null, "font/ttf"),
-            _ when path.StartsWith("/assets/", StringComparison.Ordinal) =>
-                (_asset(path[8..]) is { } image && File.Exists(image) ? File.OpenRead(image) : null, "application/octet-stream"),
+            _ when path.StartsWith("/assets/", StringComparison.Ordinal) => ServeAsset(path[8..]),
             _ => (null, ""),
         };
         return content.Body == null
             ? environment.CreateWebResourceResponse(null, 404, "Not Found", "")
             : environment.CreateWebResourceResponse(content.Body, 200, "OK", "Content-Type: " + content.Type);
+    }
+
+    private (Stream? Body, string Type) ServeAsset(string name)
+    {
+        var svg = name.EndsWith(".svg", StringComparison.Ordinal);
+        var hash = svg ? name[..^4] : name;
+        var file = _asset(hash);
+        return (file is not null && File.Exists(file) ? File.OpenRead(file) : null,
+            svg ? "image/svg+xml" : "application/octet-stream");
     }
 
     private static Stream Resource(string name) => typeof(SlidesTextEditor).Assembly.GetManifestResourceStream(name)!;
@@ -122,7 +130,8 @@ internal sealed class SlidesTextEditor
     /// <summary>Shows the page at <paramref name="bounds"/> with the element's text open for editing.</summary>
     /// <param name="slide">The page as it is now; images are referenced by content hash.</param>
     /// <param name="scale">Device-independent pixels per point.</param>
-    public async Task StartAsync(JsonObject deck, JsonObject slide, string elementId, Rect bounds, double scale, CancellationToken ct)
+    public async Task StartAsync(JsonObject deck, JsonObject slide, string elementId, Rect bounds, double scale, CancellationToken ct,
+        string? backgroundSvg)
     {
         var available = _fonts.Available().ToArray();
         var fontSet = string.Join(',', available.Select(font => font.Face.File));
@@ -147,7 +156,10 @@ internal sealed class SlidesTextEditor
         var used = LocalSlideDraft.UsedAssets(slide);
         var assets = new JsonObject();
         foreach (var asset in deck["assets"]!.AsArray().OfType<JsonObject>().Where(a => used.Contains(LocalSlideDraft.Id(a))))
-            assets[LocalSlideDraft.Id(asset)] = Origin + "/assets/" + (string?)asset["sha256"];
+        {
+            var suffix = (string?)asset["mime"] == "image/svg+xml" ? ".svg" : "";
+            assets[LocalSlideDraft.Id(asset)] = Origin + "/assets/" + (string?)asset["sha256"] + suffix;
+        }
         var fonts = new JsonArray(available.Select(f => (JsonNode)new JsonObject
         {
             ["family"] = f.Face.Family, ["bold"] = f.Face.Bold, ["url"] = Origin + "/fonts/" + f.Face.File,
@@ -167,6 +179,7 @@ internal sealed class SlidesTextEditor
         core.PostWebMessageAsJson(new JsonObject
         {
             ["type"] = "start", ["deck"] = page, ["elementId"] = elementId, ["scale"] = scale, ["assets"] = assets, ["fonts"] = fonts,
+            ["backgroundSvg"] = backgroundSvg
         }.ToJsonString());
         // Ready comes once the page has painted with its fonts and images.
         await ready.Task.WaitAsync(TimeSpan.FromSeconds(10), ct);

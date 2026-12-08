@@ -459,11 +459,15 @@ internal sealed partial class SlidesEditorWindow
             var page = Page.ToJsonString();
             var svg = await Task.Run(() => _service.Core.Svg(layout, page), _life.Token);
             await _renderer.EnsureFontsAsync(svg, _life.Token);
+            var background = SlidesCore.NeedsExtendedLayout(layout, page)
+                ? await Task.Run(() => _service.Core.Svg(layout, page, edit.Id), _life.Token) : null;
+            if (_textEdit != edit) return;
+            await LoadSlideImagesAsync(_doc.Deck, Page, _doc.Revision, _life.Token);
             if (_textEdit != edit) return;
             var origin = _paper.TranslatePoint(new Point(0, 0), _stageHost) ?? default;
             var scale = Scale;
             await _textEditor.StartAsync(_doc.Deck, Page, edit.Id,
-                new Rect(origin, new Size(_paper.Width * scale, _paper.Height * scale)), scale, _life.Token);
+                new Rect(origin, new Size(_paper.Width * scale, _paper.Height * scale)), scale, _life.Token, background);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

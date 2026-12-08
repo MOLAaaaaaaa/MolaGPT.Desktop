@@ -85,6 +85,19 @@
       </Button>
     </Grid>
 
+    <Button DockPanel.Dock="Top" Name="PART_SlidesLibrary" Classes="sidebarnav"
+            IsVisible="{Binding ShowAccountConversations}"
+            ToolTip.Tip="查看、导入与管理演示文稿">
+      <Grid ColumnDefinitions="Auto,*,Auto">
+        <TextBlock Grid.Column="0" Classes="icon" Text="&#xE786;" FontSize="13"
+                   Opacity="0.75" VerticalAlignment="Center" Margin="0,0,10,0" />
+        <TextBlock Grid.Column="1" Text="我的演示文稿" FontSize="13" FontWeight="Medium"
+                   VerticalAlignment="Center" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
+        <TextBlock Grid.Column="2" Classes="icon navchevron" Text="&#xE76C;" FontSize="10"
+                   VerticalAlignment="Center" />
+      </Grid>
+    </Button>
+
     <!-- Search -->
     <Border DockPanel.Dock="Top"
             Name="PART_SearchBox"
@@ -527,6 +540,28 @@
     </Style>
     <Style Selector="Button.pillcompanion:pressed">
       <Setter Property="RenderTransform" Value="scale(0.97)" />
+    </Style>
+
+    <Style Selector="Button.sidebarnav">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Primary}" />
+      <Setter Property="CornerRadius" Value="{DynamicResource Radius.Sm}" />
+      <Setter Property="Padding" Value="12,7" />
+      <Setter Property="Margin" Value="14,0,12,4" />
+      <Setter Property="HorizontalAlignment" Value="Stretch" />
+      <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+    </Style>
+    <Style Selector="Button.sidebarnav:pointerover /template/ Border#PART_Root">
+      <Setter Property="Background" Value="{DynamicResource Brush.Bg.HoverOverlay}" />
+    </Style>
+    <Style Selector="Button.sidebarnav TextBlock.navchevron">
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Muted}" />
+      <Setter Property="Opacity" Value="0.7" />
+    </Style>
+    <Style Selector="Button.sidebarnav:pointerover TextBlock.navchevron">
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Secondary}" />
+      <Setter Property="Opacity" Value="1" />
     </Style>
 
     <!-- SidebarGroupHeaderButton: Bg.Tertiary chip, Radius.Sm, Padding 9,7,

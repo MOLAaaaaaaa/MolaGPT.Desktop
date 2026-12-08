@@ -56,6 +56,7 @@ internal static class AppServices
         services.AddSingleton(_ => new MolaGptDatabase(MolaGptDatabase.DefaultPath()));
         services.AddSingleton<ConversationRepository>();
         services.AddSingleton<MessageRepository>();
+        services.AddSingleton<StreamRunRepository>();
         services.AddSingleton<SettingsRepository>();
         services.AddSingleton<ProviderRepository>();
         services.AddSingleton<PersonaRepository>();
@@ -145,9 +146,20 @@ internal static class AppServices
 
         services.AddSingleton<ProviderRegistry>();
         services.AddSingleton<ProviderConnection>();
-        services.AddSingleton(sp => new MolaGptProxyProvider(
-            sp.GetRequiredKeyedService<HttpClient>(HttpClientNames.MolaGpt),
-            sp.GetRequiredService<MolaGptAuthService>()));
+        services.AddSingleton(sp =>
+        {
+            var settingsRepo = sp.GetRequiredService<SettingsRepository>();
+            var clientId = settingsRepo.Get("stream_runs.client_id");
+            if (string.IsNullOrWhiteSpace(clientId))
+            {
+                clientId = "desktop_" + Guid.NewGuid().ToString("N")[..24];
+                settingsRepo.Set("stream_runs.client_id", clientId);
+            }
+            return new MolaGptProxyProvider(
+                sp.GetRequiredKeyedService<HttpClient>(HttpClientNames.MolaGpt),
+                sp.GetRequiredService<MolaGptAuthService>(),
+                clientId: clientId);
+        });
 
         services.AddSingleton(sp => new ServerToolActions(
             sp.GetRequiredKeyedService<HttpClient>(HttpClientNames.MolaGpt),
@@ -462,7 +474,10 @@ internal static class AppServices
                 sp.GetRequiredService<ConversationRepository>(),
                 sp.GetRequiredService<PersonaListViewModel>(),
                 sp.GetRequiredService<SettingsRepository>(),
-                piSessionRoot: PiWorkSidecarLocator.SessionRoot);
+                piSessionRoot: PiWorkSidecarLocator.SessionRoot)
+            {
+                StreamRunRepo = sp.GetRequiredService<StreamRunRepository>()
+            };
             chat.AttachTaskRegistry(
                 sp.GetRequiredService<AgentTaskRegistry>(),
                 action =>
@@ -515,7 +530,10 @@ internal static class AppServices
             sp.GetRequiredService<MemoryConsolidator>(),
             sp.GetRequiredService<ApprovalModeState>(),
             sp.GetRequiredService<IActivityTracker>(),
-            slidesLog: message => DiagnosticLog.Write("slides", message)));
+            slidesLog: message => DiagnosticLog.Write("slides", message))
+        {
+            StreamRunRepo = sp.GetRequiredService<StreamRunRepository>()
+        });
         services.AddSingleton(sp => new MainViewModel(
             sp.GetRequiredService<ConversationListViewModel>(),
             sp.GetRequiredService<ChatViewModel>(),

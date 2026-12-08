@@ -27,6 +27,11 @@ public sealed partial class ChatViewModel
             var meta = BuildMessageMeta(snapshot);
             if (initial is not null)
                 _messageRepo!.Insert(initial with { Content = content, Meta = meta });
+            else if (!string.IsNullOrWhiteSpace(snapshot.StreamRunId) && !string.IsNullOrWhiteSpace(snapshot.ConversationId))
+            {
+                if (_messageRepo!.TryUpdateByMessageOrRunId(snapshot.ConversationId, messageId, snapshot.StreamRunId, content, meta) is null)
+                    throw new InvalidOperationException("消息已不存在，无法保存回答。");
+            }
             else if (!_messageRepo!.Update(messageId, content, meta))
                 throw new InvalidOperationException("消息已不存在，无法保存回答。");
             _unsavedMessages.TryRemove(messageId, out _);
@@ -100,7 +105,14 @@ public sealed partial class ChatViewModel
             vm.CompactionTokensBefore,
             vm.CompactionTokensAfter,
             vm.CompactionReason,
-            vm.RequestError);
+            vm.RequestError,
+            StreamRunId: vm.StreamRunId,
+            StreamRunStatus: vm.StreamRunStatus,
+            StreamRunStartedAt: vm.StreamRunStartedAt,
+            StreamRunIsRegen: vm.StreamRunIsRegen,
+            StreamRunIsContinue: vm.StreamRunIsContinue,
+            StreamRunModelId: vm.StreamRunModelId,
+            StreamRunModelLabel: vm.StreamRunModelLabel);
     }
 
     private static string BuildMessageMeta(MessagePersistenceSnapshot snapshot)
@@ -113,8 +125,24 @@ public sealed partial class ChatViewModel
         if (!string.IsNullOrWhiteSpace(current.Thinking)) meta["thinking"] = current.Thinking;
         if (!string.IsNullOrEmpty(current.PersonaId)) meta["persona_id"] = current.PersonaId;
         if (!string.IsNullOrEmpty(current.PersonaName)) meta["persona_name"] = current.PersonaName;
-        if (current.WasStopped) meta["stopped"] = true;
+        if (current.WasStopped && !snapshot.IsStreaming) meta["stopped"] = true;
         if (snapshot.IsStreaming) meta["streaming"] = true;
+        if (!string.IsNullOrWhiteSpace(snapshot.StreamRunId))
+        {
+            var sr = new JsonObject
+            {
+                ["id"] = snapshot.StreamRunId,
+                ["status"] = string.IsNullOrWhiteSpace(snapshot.StreamRunStatus)
+                    ? (snapshot.IsStreaming ? "streaming" : (current.WasStopped ? "stopped" : "completed"))
+                    : snapshot.StreamRunStatus
+            };
+            if (snapshot.StreamRunStartedAt > 0) sr["started_at"] = snapshot.StreamRunStartedAt;
+            if (snapshot.StreamRunIsRegen) sr["regen"] = true;
+            if (snapshot.StreamRunIsContinue) sr["continue"] = true;
+            if (!string.IsNullOrWhiteSpace(snapshot.StreamRunModelId)) sr["model"] = snapshot.StreamRunModelId;
+            if (!string.IsNullOrWhiteSpace(snapshot.StreamRunModelLabel)) sr["model_label"] = snapshot.StreamRunModelLabel;
+            meta["stream_run"] = sr;
+        }
         if (snapshot.Error is not null) meta["error"] = JsonSerializer.SerializeToNode(snapshot.Error, MessageMetaJson);
         if (current.FinishReason is { Length: > 0 } finish && finish != "stop")
             meta["finish_reason"] = finish;
@@ -181,15 +209,17 @@ public sealed partial class ChatViewModel
         var retryCurrent = snapshot.RetryCurrentIndex;
         if (snapshot.IsStreaming && retryAttempts is { Count: > 0 })
         {
-            var interrupted = snapshot.CurrentAttempt with
-            {
-                WasStopped = true,
-                ToolCalls = snapshot.CurrentAttempt.ToolCalls?.Select(tool =>
-                    tool.Status is "preparing" or "running"
-                        ? tool with { Status = "cancelled" }
-                        : tool).ToArray()
-            };
-            retryAttempts = [.. retryAttempts, interrupted];
+            var inFlight = string.IsNullOrWhiteSpace(snapshot.StreamRunId)
+                ? snapshot.CurrentAttempt with
+                {
+                    WasStopped = true,
+                    ToolCalls = snapshot.CurrentAttempt.ToolCalls?.Select(tool =>
+                        tool.Status is "preparing" or "running"
+                            ? tool with { Status = "cancelled" }
+                            : tool).ToArray()
+                }
+                : snapshot.CurrentAttempt with { WasStopped = false };
+            retryAttempts = [.. retryAttempts, inFlight];
             retryCurrent = retryAttempts.Count - 1;
         }
         if (retryAttempts is { Count: > 1 })
@@ -244,5 +274,12 @@ public sealed partial class ChatViewModel
         string? CompactionReason,
         ChatRequestError? Error,
         MessageRow? InitialRow = null,
-        string? ConversationId = null);
+        string? ConversationId = null,
+        string? StreamRunId = null,
+        string? StreamRunStatus = null,
+        long StreamRunStartedAt = 0,
+        bool StreamRunIsRegen = false,
+        bool StreamRunIsContinue = false,
+        string? StreamRunModelId = null,
+        string? StreamRunModelLabel = null);
 }

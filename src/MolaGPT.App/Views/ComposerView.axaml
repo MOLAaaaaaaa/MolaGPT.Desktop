@@ -428,6 +428,62 @@
             </Button>
           </StackPanel>
         </Border>
+
+        <!-- PPT 制作激活态：与「推理」「网络访问」共用的分体胶囊语言。平时不占工具条位置，
+             激活后展示当前风格并提供一键退出。 -->
+        <Border Name="PART_SlidesPill" Classes="reasoningpill on"
+                IsVisible="{Binding IsSlidesModeActive}"
+                ToolTip.Tip="{Binding SlidesActiveChipToolTip}">
+          <StackPanel Orientation="Horizontal">
+            <StackPanel Classes="slideslabel" Orientation="Horizontal" VerticalAlignment="Center">
+              <TextBlock Classes="icon" Text="&#xE786;" FontSize="12" Margin="0,0,6,0"
+                         VerticalAlignment="Center" />
+              <TextBlock Text="{Binding SlidesActiveChipLabel}" MaxWidth="164"
+                         TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+            </StackPanel>
+            <Border Classes="reasoningdivider" />
+            <Button Name="PART_SlidesExit" Classes="toolchip effortsegment iconly"
+                    ToolTip.Tip="退出制作 PPT" AutomationProperties.Name="退出制作 PPT">
+              <TextBlock Classes="icon" Text="&#xE711;" FontSize="9" VerticalAlignment="Center" />
+            </Button>
+          </StackPanel>
+        </Border>
+
+        <!-- 低调工具菜单：把演示文稿创作与文稿库入口收进二级菜单，避免普通对话多出醒目按钮。 -->
+        <Button Name="PART_MoreTools" Classes="toolchip moretools"
+                IsVisible="{Binding IsSlidesMenuVisible}"
+                ToolTip.Tip="更多工具" AutomationProperties.Name="更多工具">
+          <TextBlock Classes="icon" Text="&#xE712;" FontSize="13" VerticalAlignment="Center" />
+          <Button.Flyout>
+            <Flyout Placement="TopEdgeAlignedLeft" FlyoutPresenterClasses="molaflyout">
+              <Border Classes="flyoutsurface approvalpanel" Width="284">
+                <StackPanel>
+                  <TextBlock Text="演示文稿" Classes="muted" FontSize="12" FontWeight="SemiBold" Margin="10,2,10,6" />
+                  <Button Name="PART_MenuSlidesCreate" Classes="modeoption">
+                    <Grid ColumnDefinitions="18,10,*">
+                      <TextBlock Classes="icon" Text="&#xE786;" FontSize="13" Margin="0,2,0,0" />
+                      <StackPanel Grid.Column="2" Spacing="1">
+                        <TextBlock Text="{Binding SlidesMenuActionTitle}" FontWeight="SemiBold" />
+                        <TextBlock Text="{Binding SlidesMenuActionDetail}" Classes="muted"
+                                   FontSize="{DynamicResource Font.Size.XSmall}" TextWrapping="Wrap" />
+                      </StackPanel>
+                    </Grid>
+                  </Button>
+                  <Button Name="PART_MenuSlidesLibrary" Classes="modeoption">
+                    <Grid ColumnDefinitions="18,10,*">
+                      <TextBlock Classes="icon" Text="&#xE8F1;" FontSize="13" Margin="0,2,0,0" />
+                      <StackPanel Grid.Column="2" Spacing="1">
+                        <TextBlock Text="我的演示文稿" FontWeight="SemiBold" />
+                        <TextBlock Text="查看、导入与管理文稿及设计风格" Classes="muted"
+                                   FontSize="{DynamicResource Font.Size.XSmall}" TextWrapping="Wrap" />
+                      </StackPanel>
+                    </Grid>
+                  </Button>
+                </StackPanel>
+              </Border>
+            </Flyout>
+          </Button.Flyout>
+        </Button>
       </WrapPanel>
 
       <Border Grid.Row="2" Classes="imageoptions" IsVisible="{Binding IsImageOptionsVisible}">
@@ -1049,6 +1105,10 @@
     <Style Selector="WrapPanel.toolstrip > :is(Button).toolchip">
       <Setter Property="Margin" Value="0,0,4,4" />
     </Style>
+    <Style Selector="Button.moretools">
+      <Setter Property="Width" Value="30" />
+      <Setter Property="Padding" Value="0" />
+    </Style>
 
     <!-- 推理 pill. The outline and tint belong to the pill, not to the two buttons
          inside it, so the halves share one edge and the radius token still rules
@@ -1076,6 +1136,14 @@
     </Style>
     <Style Selector="Border.reasoningpill.on :is(Button).toolchip">
       <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Hover}" />
+    </Style>
+    <Style Selector="StackPanel.slideslabel">
+      <Setter Property="Margin" Value="10,0,9,0" />
+    </Style>
+    <Style Selector="StackPanel.slideslabel > TextBlock">
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Hover}" />
+      <Setter Property="FontSize" Value="12" />
+      <Setter Property="FontWeight" Value="Medium" />
     </Style>
     <Style Selector="Button.effortsegment">
       <Setter Property="Padding" Value="8,0,10,0" />

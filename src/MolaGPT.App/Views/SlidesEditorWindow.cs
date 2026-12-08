@@ -354,6 +354,8 @@ internal sealed partial class SlidesEditorWindow : MolaContentWindow
     }
 
     private string? _problem;
+    private int _previewRevision;
+    private readonly Dictionary<(int Revision, string Slide), byte[]> _savedPreviews = new();
     private void ShowProblem(string message)
     {
         _problem = message;
@@ -362,6 +364,12 @@ internal sealed partial class SlidesEditorWindow : MolaContentWindow
 
     private void ShowState()
     {
+        if (_doc.Loaded && _previewRevision != _doc.Revision)
+        {
+            _previewRevision = _doc.Revision;
+            _savedPreviews.Clear();
+            QueueThumbnailRefresh();
+        }
         var state = _doc.State;
         var problem = _problem ?? (state is SlidesSyncState.Offline or SlidesSyncState.Failed ? _doc.Problem ?? "同步失败" : null);
         _saveGlyph.Classes.Set("error", problem != null);
@@ -383,9 +391,11 @@ internal sealed partial class SlidesEditorWindow : MolaContentWindow
         _title.IsReadOnly = !Editable;
         _undoButton.IsEnabled = Editable && _undo.Count > 0;
         _redoButton.IsEnabled = Editable && _redo.Count > 0;
-        _insertButton.IsEnabled = _aiButton.IsEnabled = _addPage.IsEnabled = Editable;
+        _insertButton.IsEnabled = _addPage.IsEnabled = Editable;
+        _aiButton.IsEnabled = Editable && !_doc.ConversationDeleted && !string.IsNullOrWhiteSpace(_doc.Conversation);
         _addPage.IsVisible = _doc.CanEdit;
-        _aiButton.IsVisible = _historyButton.IsVisible = _doc.CanEdit;
+        _historyButton.IsVisible = _doc.CanEdit;
+        _aiButton.IsVisible = _doc.CanEdit && !string.IsNullOrWhiteSpace(_doc.Conversation);
         SyncPageTools();
         UpdateLoading();
     }
@@ -447,9 +457,9 @@ internal sealed partial class SlidesEditorWindow : MolaContentWindow
 
     private void OnReplaced(SlidesReplacement change)
     {
-        _undo.Clear(); _redo.Clear(); _mergeKey = null;
+        if (!change.SaveReconciled) { _undo.Clear(); _redo.Clear(); _mergeKey = null; }
         _index = Math.Clamp(_index, 0, Pages.Count - 1);
-        if (_aiRun != null || change.Merged)
+        if (!change.SaveReconciled && (_aiRun != null || change.Merged))
         {
             foreach (var slide in change.ChangedSlides) _updated.Add(slide);
             var first = Pages.Select(LocalSlideDraft.Id).ToList().FindIndex(change.ChangedSlides.Contains);
@@ -649,11 +659,17 @@ internal sealed partial class SlidesEditorWindow : MolaContentWindow
                     var page = Pages[index]!.AsObject();
                     var id = LocalSlideDraft.Id(page);
                     if (!_thumbnails.TryGetValue(id, out var item)) continue;
-                    var key = page.ToJsonString() + _doc.Deck["theme"] + _doc.Deck["size"];
+                    var key = page.ToJsonString() + _doc.Deck["theme"] + _doc.Deck["size"]
+                        + _doc.Deck["fonts"] + _doc.Deck["assets"]
+                        + CommittedPreviewRevision(_doc.Deck, page, null);
                     if (item.Key == key) continue;
                     Bitmap preview;
                     var incomplete = false;
-                    try { preview = await RenderSlideAsync(page, 320, false, _life.Token, onMissingImage: () => incomplete = true); }
+                    try
+                    {
+                        preview = await RenderSlideAsync(page, 320, false, _life.Token,
+                            onMissingImage: () => incomplete = true, useServerThumbnail: true);
+                    }
                     catch (Exception ex) when (_bitmap == null)
                     {
                         if (ex is not OperationCanceledException) LogFailure($"thumbnail_render page={index + 1}", ex);
@@ -727,11 +743,42 @@ internal sealed partial class SlidesEditorWindow : MolaContentWindow
 
     /// <param name="deck">Another version's deck, for version history; the working copy by default.</param>
     private async Task<Bitmap> RenderSlideAsync(JsonObject slide, int pixels, bool transparent, CancellationToken ct,
-        JsonObject? deck = null, int? revision = null, Action? onMissingImage = null)
+        JsonObject? deck = null, int? revision = null, Action? onMissingImage = null, bool useServerThumbnail = false)
     {
         deck ??= _doc.Deck;
+        var slideId = LocalSlideDraft.Id(slide);
+        if (useServerThumbnail && CommittedPreviewRevision(deck, slide, revision) is { } previewRevision)
+        {
+            try
+            {
+                CheckAccount();
+                var key = (previewRevision, slideId);
+                if (!_savedPreviews.TryGetValue(key, out var preview))
+                {
+                    preview = await _service.ReadPreviewAsync(_id, slideId, previewRevision, ct);
+                    CheckAccount();
+                    if (_savedPreviews.Count < 60) _savedPreviews[key] = preview;
+                }
+                using var stream = new MemoryStream(preview, writable: false);
+                return new Bitmap(stream);
+            }
+            catch (HttpRequestException ex) when (ex.StatusCode is null or System.Net.HttpStatusCode.TooManyRequests
+                || (int)ex.StatusCode >= 500)
+            {
+                CheckAccount();
+                onMissingImage?.Invoke();
+            }
+        }
         var layout = SlidesCore.Layout(deck);
         var json = slide.ToJsonString();
+        var images = await LoadSlideImagesAsync(deck, slide, revision ?? _doc.Revision, ct, onMissingImage);
+        var svg = await Task.Run(() => _service.Core.Svg(layout, json), ct);
+        return await _renderer.RenderAsync(svg, images, pixels, transparent, ct);
+    }
+
+    private async Task<Dictionary<string, (string Path, string Mime)>> LoadSlideImagesAsync(
+        JsonObject deck, JsonObject slide, int revision, CancellationToken ct, Action? onMissingImage = null)
+    {
         var images = new Dictionary<string, (string, string)>();
         var used = LocalSlideDraft.UsedAssets(slide);
         foreach (var asset in deck["assets"]!.AsArray().OfType<JsonObject>().Where(a => used.Contains(LocalSlideDraft.Id(a))).ToArray())
@@ -742,7 +789,7 @@ internal sealed partial class SlidesEditorWindow : MolaContentWindow
             {
                 if (!_assetLoads.TryGetValue(sha, out var task))
                 {
-                    CheckAccount(); task = FetchImageAsync(sha, revision ?? _doc.Revision); _assetLoads[sha] = task;
+                    CheckAccount(); task = FetchImageAsync(sha, revision); _assetLoads[sha] = task;
                 }
                 try { await task; }
                 catch (HttpRequestException) { onMissingImage?.Invoke(); ShowProblem(MissingImageMessage); }
@@ -751,10 +798,29 @@ internal sealed partial class SlidesEditorWindow : MolaContentWindow
                     if (_assetLoads.TryGetValue(sha, out var current) && ReferenceEquals(current, task)) _assetLoads.Remove(sha);
                 }
             }
+            ct.ThrowIfCancellationRequested();
             images[LocalSlideDraft.Id(asset)] = (path, (string?)asset["mime"] ?? "image/png");
         }
-        var svg = await Task.Run(() => _service.Core.Svg(layout, json), ct);
-        return await _renderer.RenderAsync(svg, images, pixels, transparent, ct);
+        return images;
+    }
+
+    private int? CommittedPreviewRevision(JsonObject deck, JsonObject slide, int? historicalRevision)
+    {
+        if (!RequiresServerPreview(deck, slide)) return null;
+        if (historicalRevision is not null) return historicalRevision;
+        var saved = _doc.Draft.Base;
+        var page = (saved["slides"] as JsonArray)?.FirstOrDefault(p => LocalSlideDraft.Id(p) == LocalSlideDraft.Id(slide));
+        return JsonNode.DeepEquals(page, slide) && JsonNode.DeepEquals(saved["size"], deck["size"])
+            && JsonNode.DeepEquals(saved["theme"], deck["theme"]) && JsonNode.DeepEquals(saved["fonts"], deck["fonts"])
+            && JsonNode.DeepEquals(saved["assets"], deck["assets"]) ? _doc.Revision : null;
+    }
+
+    private static bool RequiresServerPreview(JsonObject deck, JsonObject slide)
+    {
+        if (deck["fonts"] is JsonArray { Count: > 0 }) return true;
+        var assets = LocalSlideDraft.UsedAssets(slide);
+        return deck["assets"] is JsonArray entries && entries.OfType<JsonObject>().Any(asset =>
+            assets.Contains(LocalSlideDraft.Id(asset)) && (string?)asset["mime"] == "image/svg+xml");
     }
 
     private async Task FetchImageAsync(string hash, int revision)

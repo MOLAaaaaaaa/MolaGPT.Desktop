@@ -312,6 +312,61 @@ public sealed class MessageRepository
         return true;
     }
 
+    /// <summary>
+    /// Find an active message in <paramref name="conversationId"/> bound to <paramref name="runId"/>
+    /// via <c>meta.stream_run.id</c>, preserving parent links and sibling branches.
+    /// </summary>
+    public MessageRow? FindByStreamRunId(string conversationId, string runId)
+    {
+        if (string.IsNullOrWhiteSpace(conversationId) || string.IsNullOrWhiteSpace(runId)) return null;
+        var active = List(conversationId);
+        for (var i = active.Count - 1; i >= 0; i--)
+        {
+            if (MatchesStreamRunId(active[i].Meta, runId)) return active[i];
+        }
+        using var conn = _db.Open();
+        var all = conn.Query<MessageRow>(
+            @"SELECT id AS Id, conversation_id AS ConversationId, role AS Role, content AS Content,
+                     meta AS Meta, created_at AS CreatedAt, parent_id AS ParentId
+              FROM messages
+              WHERE conversation_id = @conversationId AND role = 'assistant' AND meta LIKE @needle
+              ORDER BY created_at DESC, rowid DESC",
+            new { conversationId, needle = "%" + runId + "%" });
+        foreach (var row in all)
+            if (MatchesStreamRunId(row.Meta, runId)) return row;
+        return null;
+    }
+
+    /// <summary>
+    /// Precisely update the message identified by <paramref name="messageId"/> or <paramref name="runId"/>
+    /// without rewriting unrelated branches or subsequent turns.
+    /// </summary>
+    public string? TryUpdateByMessageOrRunId(string conversationId, string? messageId, string runId, string content, string? meta)
+    {
+        if (!string.IsNullOrWhiteSpace(messageId) && Update(messageId, content, meta))
+            return messageId;
+        var matched = FindByStreamRunId(conversationId, runId);
+        if (matched is not null && Update(matched.Id, content, meta))
+            return matched.Id;
+        return null;
+    }
+
+    private static bool MatchesStreamRunId(string? metaJson, string runId)
+    {
+        if (string.IsNullOrWhiteSpace(metaJson)) return false;
+        try
+        {
+            using var doc = JsonDocument.Parse(metaJson);
+            return doc.RootElement.ValueKind == JsonValueKind.Object
+                && doc.RootElement.TryGetProperty("stream_run", out var sr)
+                && sr.ValueKind == JsonValueKind.Object
+                && sr.TryGetProperty("id", out var id)
+                && id.ValueKind == JsonValueKind.String
+                && string.Equals(id.GetString(), runId, StringComparison.Ordinal);
+        }
+        catch (JsonException) { return false; }
+    }
+
     public void UpdateBackgroundTaskState(string conversationId, string taskId, string state)
     {
         using var conn = _db.Open();

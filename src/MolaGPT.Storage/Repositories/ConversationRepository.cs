@@ -217,7 +217,7 @@ public sealed class ConversationRepository
     /// <summary>Apply a cloud snapshot only while the conversation still has the revision read before fetching it.</summary>
     public bool TryApplyCloudSnapshot(string id, string? revision, ConversationRow? row,
         IEnumerable<MessageRow>? messages, IReadOnlyDictionary<string, string?> settings, CancellationToken ct,
-        CloudChanges? changes = null)
+        CloudChanges? changes = null, MessageRow? recoveredMessage = null)
     {
         ct.ThrowIfCancellationRequested();
         using var conn = _db.Open();
@@ -236,7 +236,19 @@ public sealed class ConversationRepository
             Upsert(conn, tx, row);
         }
         if (messages is not null)
+        {
+            // A cloud body contains one timeline. Keep local sibling timelines intact.
+            if (conn.ExecuteScalar<int>(
+                    "SELECT COUNT(*) FROM conversation_timelines WHERE conversation_id = @id", new { id }, tx) > 1)
+                return false;
             MessageRepository.ReplaceConversationMessages(conn, tx, id, messages);
+        }
+        if (recoveredMessage is not null && (recoveredMessage.ConversationId != id || conn.Execute(
+                @"UPDATE messages SET content = @Content, meta = @Meta
+                  WHERE id = @Id AND conversation_id = @ConversationId AND role = 'assistant'
+                  AND EXISTS (SELECT 1 FROM conversations WHERE id = @ConversationId AND deleted_at IS NULL)",
+                recoveredMessage, tx) != 1))
+            return false;
         if (changes is { } pending)
             conn.Execute("UPDATE conversations SET cloud_pending = @pending WHERE id = @id AND cloud_pending IS NOT @pending",
                 new { id, pending = (int)pending }, tx);

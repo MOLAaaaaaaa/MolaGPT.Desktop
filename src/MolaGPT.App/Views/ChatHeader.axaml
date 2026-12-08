@@ -134,7 +134,8 @@
 
                         <Grid IsVisible="{Binding IsModel}" ColumnDefinitions="*,Auto"
                               Margin="0,1">
-                          <StackPanel Grid.Column="0" Classes="inlinerow" Orientation="Horizontal" Spacing="6">
+                          <StackPanel Grid.Column="0" Classes="inlinerow" Orientation="Horizontal" Spacing="6"
+                                      Opacity="{Binding RowOpacity}">
                             <TextBlock Text="{Binding ModelName}" FontSize="13"
                                        VerticalAlignment="Center"
                                        TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
@@ -146,8 +147,13 @@
                             <TextBlock Classes="icon pip" Text="&#xE7B3;" IsVisible="{Binding SupportsVision}"
                                        ToolTip.Tip="支持图片输入" />
                           </StackPanel>
+                          <TextBlock Grid.Column="1" Text="暂不支持制作 PPT"
+                                     IsVisible="{Binding IsSlidesUnsupported}"
+                                     FontSize="{DynamicResource Font.Size.XSmall}"
+                                     Foreground="{DynamicResource Brush.Text.Muted}"
+                                     VerticalAlignment="Center" Margin="8,0,0,0" />
                           <TextBlock Grid.Column="1" Classes="icon" Text="&#xE73E;" FontSize="12"
-                                     IsVisible="{Binding IsActive}"
+                                     IsVisible="{Binding ShowActiveCheck}"
                                      VerticalAlignment="Center"
                                      Foreground="{DynamicResource Brush.Primary}" />
                         </Grid>

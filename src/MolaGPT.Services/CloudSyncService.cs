@@ -24,6 +24,7 @@ public sealed class CloudSyncService
     private const string Endpoint = "https://chatgpt.wljay.cn/v2/api/auth/sync.php";
     private const string TitleEndpoint = "https://chatgpt.wljay.cn/v2/api/auth/generateTitle.php";
     private const string LastSyncKey = "cloud_sync.last_sync_timestamp";
+    private const string ListEtagKey = "cloud_sync.list_etag";
     private const string SyncEnabledKey = "sync_conversations";
     private const string BoundAccountKey = "cloud_sync.bound_account";
     private const string DetailRefreshPrefix = "cloud_sync.detail_refresh.";
@@ -31,6 +32,7 @@ public sealed class CloudSyncService
     private const string DetailParserVersion = "2026-11-05.tool-call-identity-v3";
     private const string ConversationSyncPrefix = "cloud_sync.conversation_timestamp.";
     private const string ConversationMetadataPrefix = "cloud_sync.metadata.";
+    private const string ConversationContentRevPrefix = "cloud_sync.content_rev.";
     private const string TitleGeneratedPrefix = "cloud_sync.ai_title_generated.";
     /// <summary>
     /// Work-mode (MolaGPT local-tools agent) cloud sync is intentionally NOT
@@ -52,7 +54,8 @@ public sealed class CloudSyncService
     // network leaves the request — and the "正在修复对话显示..." status —
     // hung forever. Bounded so a bad network fails fast and resets state.
     private static readonly TimeSpan DetailFetchTimeout = TimeSpan.FromSeconds(20);
-    private static readonly TimeSpan PeriodicSyncInterval = TimeSpan.FromMinutes(3);
+    private static readonly TimeSpan PeriodicSyncInterval = TimeSpan.FromMinutes(1);
+    public static readonly TimeSpan ForegroundCatchUpInterval = TimeSpan.FromSeconds(15);
 
     // .NET 8 marks JsonSerializerOptions read-only on first use through
     // JsonContent.Create. If TypeInfoResolver hasn't been set explicitly
@@ -72,14 +75,31 @@ public sealed class CloudSyncService
     private readonly MessageRepository _messages;
     private readonly SettingsRepository _settings;
     private readonly IActivityTracker _activity;
-    private int _isSyncing;
+    private readonly SemaphoreSlim _syncGate = new(1, 1);
     private CancellationTokenSource? _periodicSyncCts;
     private volatile bool _background;
     private long _lastSyncAttemptTicks = DateTime.UtcNow.Ticks;
 
     public event EventHandler<CloudSyncStatusChangedEventArgs>? StatusChanged;
     public event EventHandler? LocalConversationsChanged;
-    public bool IsSyncing => Volatile.Read(ref _isSyncing) == 1;
+    public event EventHandler? ListSynchronized;
+    /// <summary>Returns true while a soft-deleted conversation is still inside the local undo window.</summary>
+    public Func<string, bool>? IsDeletionPendingUndo { get; set; }
+    public bool IsSyncing => _syncGate.CurrentCount == 0;
+    public bool IsCloudSyncEnabled =>
+        _auth.ReadSession().IsLoggedIn
+        && !(bool.TryParse(_settings.Get(SyncEnabledKey), out var enabled) && !enabled);
+
+    public bool NeedsDetailRefresh(string conversationId)
+    {
+        if (string.IsNullOrWhiteSpace(conversationId)) return false;
+        if (string.IsNullOrWhiteSpace(_settings.Get(DetailRefreshKey(conversationId)))) return false;
+        var version = _conversations.GetCloudVersion(conversationId, ConversationSyncPrefix);
+        return version is not null
+            && version.Row.DeletedAt is null
+            && IsCloudSyncable(version.Row)
+            && !version.Changes.HasFlag(CloudChanges.Messages);
+    }
 
     public bool RequiresCloudDeletion(ConversationRow row) => IsCloudSyncable(row);
 
@@ -91,7 +111,7 @@ public sealed class CloudSyncService
         if (rows.Count == 0 || string.IsNullOrWhiteSpace(jwt) || !session.IsLoggedIn
             || !string.Equals(_settings.Get(BoundAccountKey), session.Username, StringComparison.Ordinal)
             || (bool.TryParse(_settings.Get(SyncEnabledKey), out var enabled) && !enabled)
-            || Interlocked.CompareExchange(ref _isSyncing, 1, 0) != 0)
+            || !_syncGate.Wait(0))
             return new HashSet<string>();
         using var activityLease = _activity.Acquire("cloud-purge");
         try
@@ -104,7 +124,7 @@ public sealed class CloudSyncService
             timeout.CancelAfter(PushTimeout);
             return await SyncDeletionsAsync(jwt, candidates, session.Generation, timeout.Token).ConfigureAwait(false);
         }
-        finally { Interlocked.Exchange(ref _isSyncing, 0); }
+        finally { _syncGate.Release(); }
     }
 
     public void ForgetPurgedConversation(string id)
@@ -167,10 +187,11 @@ public sealed class CloudSyncService
         bool publishStatus = true,
         bool userInitiated = true)
     {
-        if (Interlocked.Exchange(ref _isSyncing, 1) == 1)
+        if (!_syncGate.Wait(0))
             throw new InvalidOperationException("云同步正在进行中。");
 
         using var activityLease = _activity.Acquire("cloud-sync");
+        Interlocked.Exchange(ref _lastSyncAttemptTicks, DateTime.UtcNow.Ticks);
         var sessionGeneration = _auth.SessionGeneration;
         var sessionAccount = _auth.CurrentUsername;
 
@@ -214,6 +235,9 @@ public sealed class CloudSyncService
 
             Report("正在同步删除状态...");
             ThrowIfAccountChanged(sessionGeneration, sessionAccount);
+            var hasPendingUndoDeletes = versions.Values.Any(version => version.Row.DeletedAt is not null
+                && version.Changes != CloudChanges.None
+                && IsDeletionPendingUndo?.Invoke(version.Row.Id) == true);
             var deletedIds = await SyncDeletionsAsync(jwt,
                 versions.Values.Where(version => version.Changes != CloudChanges.None).ToArray(),
                 sessionGeneration, token).ConfigureAwait(false);
@@ -228,9 +252,40 @@ public sealed class CloudSyncService
                 ? $"正在上传 {dirty.Count} 个本地更新..."
                 : "正在拉取云端对话列表...");
 
-            var (syncResult, syncTimestamp) = await PostFullSyncAsync(jwt, lastSync, dirty, token, progress)
+            var cachedListEtag = uploads.Count == 0 && deletedIds.Count == 0 && !hasPendingUndoDeletes
+                ? _settings.Get(ListEtagKey) : null;
+            var (syncResult, syncTimestamp) = await PostFullSyncAsync(jwt, lastSync, dirty, token, progress, cachedListEtag)
                 .ConfigureAwait(false);
             ThrowIfAccountChanged(sessionGeneration, sessionAccount);
+            var batchSyncResults = syncResult["sync_results"] as JsonObject;
+
+            if (!string.IsNullOrEmpty(cachedListEtag) && syncResult["unchanged"]?.GetValue<bool>() == true)
+            {
+                var returnedEtag = syncResult["list_etag"]?.GetValue<string>();
+                if (!_auth.TryCommitForSession(sessionGeneration, () =>
+                    {
+                        token.ThrowIfCancellationRequested();
+                        _settings.Set(LastSyncKey, syncTimestamp);
+                        if (!string.IsNullOrWhiteSpace(returnedEtag))
+                            _settings.Set(ListEtagKey, returnedEtag);
+                        return true;
+                    }))
+                    ThrowIfAccountGenerationChanged(sessionGeneration);
+                Interlocked.Exchange(ref _lastSyncAttemptTicks, DateTime.UtcNow.Ticks);
+                if (accountBinding.PurgedConversationCount > 0)
+                    LocalConversationsChanged?.Invoke(this, EventArgs.Empty);
+                ListSynchronized?.Invoke(this, EventArgs.Empty);
+                if (publishStatus)
+                    PublishStatus(sessionGeneration, CloudSyncState.Success, "同步成功", userInitiated);
+                return new CloudSyncResult(
+                    Uploaded: 0,
+                    Downloaded: 0,
+                    Deleted: accountBinding.PurgedConversationCount,
+                    LastSyncTimestamp: syncTimestamp,
+                    ChangedRows: [],
+                    RemovedIds: accountBinding.PurgedIds.ToList(),
+                    RequiresFullReload: false);
+            }
 
             if (dirty.Count > 0 && !HasServerMetadata(syncResult))
             {
@@ -244,8 +299,9 @@ public sealed class CloudSyncService
                 throw new InvalidDataException("云端会话列表格式错误。");
             Report("正在合并对话列表...");
             var (uploadedRows, superseded, unconfirmed) = await Task.Run(
-                () => ConfirmUploadsAsync(jwt, uploads, serverList, syncTimestamp, sessionGeneration, token), token)
+                () => ConfirmUploadsAsync(jwt, uploads, serverList, batchSyncResults, syncTimestamp, sessionGeneration, token), token)
                 .ConfigureAwait(false);
+            var serverListEtag = syncResult["list_etag"]?.GetValue<string>();
             var merge = await Task.Run(() =>
             {
                 ThrowIfAccountChanged(sessionGeneration, sessionAccount);
@@ -255,18 +311,28 @@ public sealed class CloudSyncService
                     {
                         token.ThrowIfCancellationRequested();
                         _settings.Set(LastSyncKey, syncTimestamp);
+                        if (unconfirmed == 0 && !hasPendingUndoDeletes && result.FullyMerged
+                            && !string.IsNullOrWhiteSpace(serverListEtag))
+                            _settings.Set(ListEtagKey, serverListEtag);
+                        else
+                            _settings.Remove(ListEtagKey);
                         return true;
                     }))
                     ThrowIfAccountGenerationChanged(sessionGeneration);
                 return result;
             }, token).ConfigureAwait(false);
             ThrowIfAccountChanged(sessionGeneration, sessionAccount);
+            Interlocked.Exchange(ref _lastSyncAttemptTicks, DateTime.UtcNow.Ticks);
+            var hasLocalDiff = accountBinding.PurgedConversationCount > 0
+                || deletedIds.Count > 0
+                || uploadedRows.Count > 0
+                || merge.ChangedRows.Count > 0
+                || merge.RemovedIds.Count > 0;
+            if (hasLocalDiff)
+                LocalConversationsChanged?.Invoke(this, EventArgs.Empty);
+            ListSynchronized?.Invoke(this, EventArgs.Empty);
             if (unconfirmed > 0)
-            {
-                if (merge.ChangedRows.Count > 0 || merge.RemovedIds.Count > 0 || uploadedRows.Count > 0 || deletedIds.Count > 0)
-                    LocalConversationsChanged?.Invoke(this, EventArgs.Empty);
                 throw new InvalidOperationException($"云端未确认 {unconfirmed} 个本地更新，改动已保留。");
-            }
 
             if (publishStatus)
                 PublishStatus(sessionGeneration, CloudSyncState.Success, "同步成功", userInitiated);
@@ -308,7 +374,7 @@ public sealed class CloudSyncService
         }
         finally
         {
-            Interlocked.Exchange(ref _isSyncing, 0);
+            _syncGate.Release();
         }
     }
 
@@ -342,10 +408,19 @@ public sealed class CloudSyncService
         _background = background;
         if (background) return;
 
-        var elapsed = DateTime.UtcNow.Ticks - Interlocked.Read(ref _lastSyncAttemptTicks);
-        if (elapsed < PeriodicSyncInterval.Ticks) return;
         var ct = _periodicSyncCts?.Token ?? CancellationToken.None;
-        _ = TryPeriodicSyncAsync(ct, publishStatus: true, userInitiated: false);
+        _ = TrySyncIfStaleAsync(ForegroundCatchUpInterval, ct);
+    }
+
+    public Task<CloudSyncResult?> TrySyncIfStaleAsync(
+        TimeSpan minInterval,
+        CancellationToken ct = default,
+        bool publishStatus = true,
+        bool userInitiated = false)
+    {
+        var elapsed = DateTime.UtcNow.Ticks - Interlocked.Read(ref _lastSyncAttemptTicks);
+        if (elapsed < minInterval.Ticks) return Task.FromResult<CloudSyncResult?>(null);
+        return TryPeriodicSyncAsync(ct, publishStatus, userInitiated);
     }
 
     /// <param name="userInitiated">
@@ -381,11 +456,6 @@ public sealed class CloudSyncService
         bool publishStatus,
         bool userInitiated)
     {
-        // Recorded before the early-outs: "we last considered syncing at T" is what
-        // the foreground catch-up in SetBackgroundMode needs, and a logged-out or
-        // sync-disabled app has nothing to catch up on either.
-        Interlocked.Exchange(ref _lastSyncAttemptTicks, DateTime.UtcNow.Ticks);
-
         if (string.IsNullOrWhiteSpace(_auth.CurrentJwt)) return null;
         if (bool.TryParse(_settings.Get(SyncEnabledKey), out var enabled) && !enabled)
         {
@@ -524,13 +594,17 @@ public sealed class CloudSyncService
                 [refreshKey] = null,
                 [DetailParserVersionKey(conversationId)] = DetailParserVersion
             };
+            var fetchedRev = detail["content_rev"]?.GetValue<string>()
+                ?? (detail["metadata"] as JsonObject)?["content_rev"]?.GetValue<string>();
+            if (!string.IsNullOrWhiteSpace(fetchedRev))
+                changes[ContentRevKey(conversationId)] = fetchedRev;
             ConversationRow? row = null;
             if (detail["metadata"] is JsonObject metadata)
             {
                 if (metadata["id"]?.GetValue<string>() is { } remoteId && remoteId != conversationId)
                     throw new InvalidDataException("云端详情的会话标识不匹配。");
                 var updated = ParseCloudTimestamp(metadata["updated_at"] ?? metadata["time"]);
-                if (hasMessages && updated > 0 && updated < existing.UpdatedAt) return false;
+                if (hasMessages && updated > 0 && updated < existing.UpdatedAt && string.IsNullOrWhiteSpace(fetchedRev)) return false;
                 if (version.Changes == CloudChanges.None)
                     row = ToLocalConversation(conversationId, metadata, existing);
                 changes[CloudMetadataKey(conversationId)] = metadata.ToJsonString(JsonOptions);
@@ -575,18 +649,132 @@ public sealed class CloudSyncService
         CloudChanges? changes = null) =>
         _auth.TryCommitForSession(generation, () => _conversations.TryApplyCloudSnapshot(id, revision, row, messages, settings, ct, changes));
 
+    /// <summary>
+    /// Import a remote run without replacing locally stored history.
+    /// </summary>
+    public async Task<bool> RefreshConversationRunAsync(string conversationId, string runId, bool terminalOnly, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(conversationId)) return false;
+        var jwt = _auth.CurrentJwt;
+        var generation = _auth.SessionGeneration;
+        var username = _auth.CurrentUsername;
+        if (string.IsNullOrWhiteSpace(jwt) || !IsCurrentAccount(generation, username) || !IsCloudSyncEnabled)
+            return false;
+
+        using var detailCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        detailCts.CancelAfter(DetailFetchTimeout);
+        try
+        {
+            var existing = _conversations.GetCloudVersion(conversationId, ConversationSyncPrefix);
+            if (existing?.Row.DeletedAt is not null) return false;
+            var detail = await FetchConversationAsync(jwt, conversationId, detailCts.Token).ConfigureAwait(false);
+            if (detail is null || detail["messages"] is not JsonArray { Count: > 0 } messages) return false;
+            var remoteRun = FindCloudRun(messages, runId);
+            if (remoteRun is null || (terminalOnly && !IsTerminalRun(GetCloudRunStatus(remoteRun)))) return false;
+            var fetchedRev = detail["content_rev"]?.GetValue<string>()
+                ?? (detail["metadata"] as JsonObject)?["content_rev"]?.GetValue<string>();
+
+            if (_messages.FindByStreamRunId(conversationId, runId) is { } localMessage)
+            {
+                // An active run already has a usable local placeholder.
+                if (!IsTerminalRun(GetCloudRunStatus(remoteRun))) return true;
+                return ApplyRemoteRun(generation, existing, localMessage, remoteRun, messages, fetchedRev, detailCts.Token);
+            }
+            if (_messages.ListAll(conversationId).Count != 0
+                && existing is not null && existing.Changes.HasFlag(CloudChanges.Messages))
+                return false;
+
+            var metadata = detail["metadata"] as JsonObject ?? new JsonObject { ["id"] = conversationId };
+            var row = ToLocalConversation(conversationId, metadata, existing?.Row);
+            var changes = new Dictionary<string, string?>
+            {
+                [DetailRefreshKey(conversationId)] = null,
+                [DetailParserVersionKey(conversationId)] = DetailParserVersion,
+                [CloudMetadataKey(conversationId)] = metadata.ToJsonString(JsonOptions),
+                [ConversationSyncKey(conversationId)] = metadata["updated_at"]?.GetValue<string>()
+                    ?? metadata["time"]?.GetValue<string>() ?? DateTimeOffset.UtcNow.ToString("O")
+            };
+            if (!string.IsNullOrWhiteSpace(fetchedRev))
+                changes[ContentRevKey(conversationId)] = fetchedRev;
+            var incoming = ToLocalMessages(conversationId, messages).ToArray();
+            var applied = ApplyCloudSnapshot(generation, conversationId, existing?.Revision, row, incoming, changes,
+                detailCts.Token, CloudChanges.None);
+            if (applied) LocalConversationsChanged?.Invoke(this, EventArgs.Empty);
+            return applied;
+        }
+        catch (Exception) when (!ct.IsCancellationRequested)
+        {
+            return false;
+        }
+    }
+
+    private bool ApplyRemoteRun(long generation, CloudConversationVersion? version, MessageRow localMessage,
+        JsonObject remoteRun, JsonArray remoteMessages, string? remoteRevision, CancellationToken ct)
+    {
+        if (version is null) return false;
+        var imported = ToLocalMessages(localMessage.ConversationId, new JsonArray(remoteRun.DeepClone())).Single();
+        var updated = localMessage with { Content = imported.Content, Meta = imported.Meta };
+        var changes = version.Changes;
+        var settings = new Dictionary<string, string?>();
+        if (!string.IsNullOrEmpty(remoteRevision) && JsonNode.DeepEquals(remoteMessages,
+                ToCloudMessages(_messages.List(localMessage.ConversationId).Select(message => message.Id == updated.Id
+                    ? updated : message).ToArray())))
+        {
+            // Confirm the body only if every active message matches the cloud.
+            changes &= ~(CloudChanges.Messages | CloudChanges.AwaitingConfirmation);
+            settings[ContentRevKey(localMessage.ConversationId)] = remoteRevision;
+            settings[DetailRefreshKey(localMessage.ConversationId)] = null;
+        }
+        var applied = _auth.TryCommitForSession(generation, () => _conversations.TryApplyCloudSnapshot(
+            localMessage.ConversationId, version.Revision, null, null, settings, ct, changes, updated));
+        if (applied) LocalConversationsChanged?.Invoke(this, EventArgs.Empty);
+        return applied;
+    }
+
+    /// <summary>Async non-blocking placeholder sync right after local persistence; retries transiently.</summary>
+    public async Task PushPlaceholderAsync(string conversationId, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(conversationId) || !IsCloudSyncEnabled) return;
+        for (var attempt = 0; attempt < 3; attempt++)
+        {
+            if (ct.IsCancellationRequested || !IsCloudSyncEnabled) return;
+            try
+            {
+                var outcome = await PushConversationWithResultAsync(conversationId, targetRunId: null, ct).ConfigureAwait(false);
+                if (outcome.Succeeded || outcome.Status is "deleted" or "skipped") return;
+            }
+            catch (Exception) when (!ct.IsCancellationRequested)
+            {
+                // Transient failure: retry with short backoff; model stream is never blocked.
+            }
+            try { await Task.Delay(TimeSpan.FromSeconds(1 << attempt), ct).ConfigureAwait(false); }
+            catch (OperationCanceledException) { return; }
+        }
+    }
+
     public async Task<string?> CompleteConversationTurnAsync(string conversationId, CancellationToken ct = default)
     {
-        if (string.IsNullOrWhiteSpace(conversationId)) return null;
+        var (title, _) = await CompleteConversationTurnWithOutcomeAsync(conversationId, targetRunId: null, ct).ConfigureAwait(false);
+        return title;
+    }
+
+    public async Task<(string? GeneratedTitle, CloudPushOutcome Push)> CompleteConversationTurnWithOutcomeAsync(
+        string conversationId,
+        string? targetRunId = null,
+        CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(conversationId))
+            return (null, new CloudPushOutcome(false, "skipped", null));
 
         var session = _auth.ReadSession();
         if (!session.IsLoggedIn || !await Task.Run(() => _auth.TryCommitForSession(session.Generation,
                 () => EnforceAccountBinding().PurgedConversationCount == 0), ct).ConfigureAwait(false))
-            return null;
+            return (null, new CloudPushOutcome(false, "skipped", null));
 
         var row = await Task.Run(() => _conversations.Get(conversationId), ct)
             .ConfigureAwait(false);
-        if (row is null || !IsCloudSyncable(row)) return null;
+        if (row is null || !IsCloudSyncable(row))
+            return (null, new CloudPushOutcome(false, "skipped", null));
 
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeoutCts.CancelAfter(PushTimeout);
@@ -595,7 +783,8 @@ public sealed class CloudSyncService
         string? generatedTitle = null;
         using var titleCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         titleCts.CancelAfter(TitleTimeout);
-        if (session.Generation != _auth.SessionGeneration) return null;
+        if (session.Generation != _auth.SessionGeneration)
+            return (null, new CloudPushOutcome(false, "skipped", null));
         try
         {
             generatedTitle = await TryGenerateAiTitleAsync(conversationId, titleCts.Token).ConfigureAwait(false);
@@ -605,65 +794,152 @@ public sealed class CloudSyncService
             generatedTitle = null;
         }
 
+        if (!IsCloudSyncEnabled)
+            return (generatedTitle, new CloudPushOutcome(true, "sync_disabled", null));
+
         try
         {
-            await PushSingleConversationAsync(conversationId, token).ConfigureAwait(false);
+            var outcome = await PushConversationWithResultAsync(conversationId, targetRunId, token).ConfigureAwait(false);
+            return (generatedTitle, outcome);
         }
         catch (Exception) when (!token.IsCancellationRequested)
         {
-            // Fire-and-forget incremental sync: manual sync remains available.
+            return (generatedTitle, new CloudPushOutcome(false, "failed", null));
         }
-
-        return generatedTitle;
     }
 
     public async Task<bool> PushSingleConversationAsync(string conversationId, CancellationToken ct = default)
     {
-        if (string.IsNullOrWhiteSpace(conversationId)) return false;
+        var outcome = await PushConversationWithResultAsync(conversationId, targetRunId: null, ct).ConfigureAwait(false);
+        return outcome.Succeeded;
+    }
+
+    public async Task<CloudPushOutcome> PushConversationWithResultAsync(
+        string conversationId,
+        string? targetRunId = null,
+        CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(conversationId)) return new(false, "skipped", null);
         var generation = _auth.SessionGeneration;
         var username = _auth.CurrentUsername;
-        while (Interlocked.CompareExchange(ref _isSyncing, 1, 0) != 0)
-            await Task.Delay(1000, ct).ConfigureAwait(false);
+        await _syncGate.WaitAsync(ct).ConfigureAwait(false);
 
         try
         {
             var jwt = _auth.CurrentJwt;
-            if (string.IsNullOrWhiteSpace(jwt) || !IsCurrentAccount(generation, username)) return false;
-            if (bool.TryParse(_settings.Get(SyncEnabledKey), out var enabled) && !enabled) return false;
+            if (string.IsNullOrWhiteSpace(jwt) || !IsCurrentAccount(generation, username))
+                return new(false, "skipped", null);
+            if (bool.TryParse(_settings.Get(SyncEnabledKey), out var enabled) && !enabled)
+                return new(false, "skipped", null);
 
             var accountBinding = await Task.Run(() => EnforceAccountBindingForSession(generation), ct).ConfigureAwait(false);
-            if (!IsCurrentAccount(generation, username) || accountBinding.PurgedConversationCount > 0) return false;
+            if (!IsCurrentAccount(generation, username) || accountBinding.PurgedConversationCount > 0)
+                return new(false, "skipped", null);
 
-            var upload = await Task.Run(() =>
+            ConversationUpload? rebasedUpload = null;
+            var preserveLocalChanges = false;
+            for (var attempt = 0; attempt < 2; attempt++)
             {
-                var version = _conversations.GetCloudVersion(conversationId, ConversationSyncPrefix);
-                return version is not null && IsCloudSyncable(version.Row)
-                    ? BuildConversationUpload(version, includeMessages: true) : null;
-            }, ct).ConfigureAwait(false);
+                var upload = rebasedUpload ?? await Task.Run(() =>
+                {
+                    var version = _conversations.GetCloudVersion(conversationId, ConversationSyncPrefix);
+                    return version is not null && IsCloudSyncable(version.Row)
+                        ? BuildConversationUpload(version, includeMessages: true) : null;
+                }, ct).ConfigureAwait(false);
 
-            if (upload?.Messages.Count is not > 0 || !IsCurrentAccount(generation, username)) return false;
+                if (upload?.Messages.Count is not > 0 || !IsCurrentAccount(generation, username))
+                {
+                    if (targetRunId is not null && IsCurrentAccount(generation, username))
+                    {
+                        var detail = await FetchConversationAsync(jwt, conversationId, ct).ConfigureAwait(false);
+                        if (!IsCurrentAccount(generation, username)
+                            || detail?["messages"] is not JsonArray remoteMessages
+                            || FindCloudRun(remoteMessages, targetRunId) is not { } remoteRun
+                            || !IsTerminalRun(GetCloudRunStatus(remoteRun)))
+                            return new(false, "unconfirmed", null);
+                    }
+                    var existingRev = _settings.Get(ContentRevKey(conversationId));
+                    return new(true, "in_sync", existingRev);
+                }
+                if (_conversations.GetCloudRevision(conversationId) != upload.Version.Revision)
+                    break;
 
-            PublishStatus(generation, CloudSyncState.Syncing, "正在同步当前对话...");
-            var (result, cursor) = await PostFullSyncAsync(jwt, _settings.Get(LastSyncKey) ?? EpochIso,
-                new JsonArray(upload.ToPayload()), ct).ConfigureAwait(false);
-            if (!IsCurrentAccount(generation, username)) return false;
+                PublishStatus(generation, CloudSyncState.Syncing, "正在同步当前对话...");
+                var (result, cursor) = await PostFullSyncAsync(jwt, _settings.Get(LastSyncKey) ?? EpochIso,
+                    new JsonArray(upload.ToPayload()), ct).ConfigureAwait(false);
+                if (!IsCurrentAccount(generation, username)) return new(false, "skipped", null);
 
-            if (result["full_metadata_list"] is JsonArray { Count: > 0 } serverList)
-            {
-                var (confirmed, _, unconfirmed) = await ConfirmUploadsAsync(jwt, [upload], serverList, cursor, generation, ct)
-                    .ConfigureAwait(false);
-                if (unconfirmed > 0)
-                    throw new InvalidOperationException("云端未确认当前对话的更新，改动已保留。");
-                PublishStatus(generation, CloudSyncState.Idle, string.Empty);
-                return confirmed.Count > 0;
+                var syncResults = result["sync_results"] as JsonObject;
+                var itemResult = syncResults?[conversationId] as JsonObject;
+                var itemStatus = itemResult?["status"]?.GetValue<string>();
+                var itemRev = itemResult?["content_rev"]?.GetValue<string>();
+
+                if (itemStatus == "deleted")
+                {
+                    var deletedSettings = DeletedConversationChanges(conversationId);
+                    deletedSettings[ListEtagKey] = null;
+                    ApplyCloudSnapshot(generation, conversationId, upload.Version.Revision,
+                        upload.Version.Row with { DeletedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() },
+                        null, deletedSettings, ct, CloudChanges.None);
+                    LocalConversationsChanged?.Invoke(this, EventArgs.Empty);
+                    PublishStatus(generation, CloudSyncState.Idle, string.Empty);
+                    return new(false, "deleted", null);
+                }
+
+                if (itemStatus == "conflict")
+                {
+                    var latest = await FetchConversationAsync(jwt, conversationId, ct).ConfigureAwait(false);
+                    if (latest is null)
+                    {
+                        PublishStatus(generation, CloudSyncState.Error, "无法获取云端对话，改动已保留");
+                        return new(false, "unconfirmed", null);
+                    }
+                    var latestMessages = latest["messages"] as JsonArray ?? new JsonArray();
+                    var latestMeta = latest["metadata"] as JsonObject ?? new JsonObject { ["id"] = conversationId };
+                    var latestRev = latest["content_rev"]?.GetValue<string>()
+                        ?? latestMeta["content_rev"]?.GetValue<string>()
+                        ?? itemRev;
+                    if (targetRunId is null) break;
+                    var remoteRun = FindCloudRun(latestMessages, targetRunId);
+                    if (remoteRun is not null && IsTerminalRun(GetCloudRunStatus(remoteRun)))
+                    {
+                        if (_messages.FindByStreamRunId(conversationId, targetRunId) is { } localMessage)
+                            ApplyRemoteRun(generation, upload.Version, localMessage, remoteRun, latestMessages, latestRev, ct);
+                        PublishStatus(generation, CloudSyncState.Idle, string.Empty);
+                        return new(true, "merged_from_server", latestRev);
+                    }
+                    var (mergedCloudMessages, needsReupload) = MergeCloudConflictMessages(latestMessages, upload.Messages, targetRunId);
+                    if (!needsReupload || string.IsNullOrEmpty(latestRev)) break;
+                    preserveLocalChanges |= !JsonNode.DeepEquals(mergedCloudMessages, upload.Messages);
+                    rebasedUpload = upload with { Metadata = latestMeta, Messages = mergedCloudMessages, BaseContentRev = latestRev };
+                    continue;
+                }
+
+                if (itemStatus is "ok" or "unchanged_same_body")
+                {
+                    var metaToSave = upload.Metadata.DeepClone() as JsonObject ?? new JsonObject();
+                    if (!string.IsNullOrWhiteSpace(itemRev)) metaToSave["content_rev"] = itemRev;
+                    var settingsChanges = CloudMetadataChanges(conversationId, metaToSave, cursor, itemRev);
+                    if (itemStatus == "ok") settingsChanges[ListEtagKey] = null;
+                    if (!preserveLocalChanges)
+                        ApplyCloudSnapshot(generation, conversationId, upload.Version.Revision, upload.UpdatedRow, null,
+                            settingsChanges, ct, CloudChanges.None);
+                    else if (itemStatus == "ok")
+                        _settings.Remove(ListEtagKey);
+                    PublishStatus(generation, CloudSyncState.Idle, string.Empty);
+                    if (targetRunId is not null && (FindCloudRun(upload.Messages, targetRunId) is not { } sentRun
+                        || !IsTerminalRun(GetCloudRunStatus(sentRun))))
+                        return new(false, "unconfirmed", itemRev);
+                    return new(true, itemStatus, itemRev);
+                }
+
+                DiagnosticLog.Write("sync", $"unexpected sync response without sync_results conv={conversationId} status={itemStatus ?? "null"}");
+                PublishStatus(generation, CloudSyncState.Error, "当前对话同步失败");
+                return new(false, itemStatus ?? "failed", itemRev);
             }
 
-            // The incremental path doesn't echo any rows. Keep the submitted
-            // version pending until the next normal list request can confirm it.
-            var submitted = ApplyCloudSnapshot(generation, conversationId, upload.Version.Revision, upload.UpdatedRow, null,
-                new Dictionary<string, string?>(), ct, upload.Version.Changes | CloudChanges.AwaitingConfirmation);
-            PublishStatus(generation, CloudSyncState.Idle, string.Empty);
-            return submitted;
+            PublishStatus(generation, CloudSyncState.Error, "当前对话同步冲突，请重试");
+            return new(false, "conflict", null);
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)
         {
@@ -673,9 +949,84 @@ public sealed class CloudSyncService
         }
         finally
         {
-            Interlocked.Exchange(ref _isSyncing, 0);
+            _syncGate.Release();
         }
     }
+
+    /// <summary>
+    /// On version conflict, preserve server's newer turns and edits while applying any local
+    /// terminal stream_run outcome (replacing an in-flight placeholder or appending a newly finished turn).
+    /// </summary>
+    private static (JsonArray Merged, bool NeedsReupload) MergeCloudConflictMessages(
+        JsonArray serverMessages,
+        JsonArray localMessages,
+        string? targetRunId)
+    {
+        var merged = new JsonArray();
+        foreach (var node in serverMessages)
+            if (node is not null) merged.Add(node.DeepClone());
+
+        var needsReupload = false;
+        for (var i = 0; i < localMessages.Count; i++)
+        {
+            if (localMessages[i] is not JsonObject localNode) continue;
+            var runId = GetCloudRunId(localNode);
+            if (string.IsNullOrWhiteSpace(runId) || !IsTerminalRun(GetCloudRunStatus(localNode))) continue;
+            if (!string.IsNullOrWhiteSpace(targetRunId) && !string.Equals(runId, targetRunId, StringComparison.Ordinal))
+                continue;
+
+            var serverIndex = -1;
+            for (var j = merged.Count - 1; j >= 0; j--)
+            {
+                if (merged[j] is JsonObject sm && string.Equals(GetCloudRunId(sm), runId, StringComparison.Ordinal))
+                {
+                    serverIndex = j;
+                    break;
+                }
+            }
+            if (serverIndex >= 0 && merged[serverIndex] is JsonObject serverMsg)
+            {
+                if (GetCloudRunStatus(serverMsg) == "streaming")
+                {
+                    merged[serverIndex] = localNode.DeepClone();
+                    needsReupload = true;
+                }
+                continue;
+            }
+
+            // Local finished a turn whose placeholder never reached cloud; append if prior history tail matches.
+            if (i >= 1 && i - 1 == merged.Count
+                && localMessages[i - 1] is JsonObject userMsg
+                && userMsg["role"]?.GetValue<string>() == "user"
+                && (merged.Count == 0
+                    || (localMessages[i - 2] is JsonObject localPrev && merged[^1] is JsonObject remotePrev
+                        && MessagesAnchorMatches(localPrev, remotePrev))))
+            {
+                merged.Add(userMsg.DeepClone());
+                merged.Add(localNode.DeepClone());
+                needsReupload = true;
+            }
+        }
+        return (merged, needsReupload);
+    }
+
+    private static bool MessagesAnchorMatches(JsonObject localMsg, JsonObject remoteMsg)
+    {
+        var localRunId = GetCloudRunId(localMsg);
+        var remoteRunId = GetCloudRunId(remoteMsg);
+        if (!string.IsNullOrWhiteSpace(localRunId) || !string.IsNullOrWhiteSpace(remoteRunId))
+            return string.Equals(localRunId, remoteRunId, StringComparison.Ordinal);
+        return string.Equals(localMsg["role"]?.GetValue<string>(), remoteMsg["role"]?.GetValue<string>(), StringComparison.Ordinal)
+            && JsonNode.DeepEquals(localMsg["content"], remoteMsg["content"]);
+    }
+
+    private static JsonObject? FindCloudRun(JsonArray messages, string runId) =>
+        messages.OfType<JsonObject>().LastOrDefault(message => message["role"]?.GetValue<string>() == "assistant"
+            && string.Equals(GetCloudRunId(message), runId, StringComparison.Ordinal));
+
+    private static bool IsTerminalRun(string? status) => status is "completed" or "stopped" or "error" or "lost";
+    private static string? GetCloudRunId(JsonObject message) => ((message["meta"] as JsonObject)?["stream_run"] as JsonObject)?["id"]?.GetValue<string>();
+    private static string? GetCloudRunStatus(JsonObject message) => ((message["meta"] as JsonObject)?["stream_run"] as JsonObject)?["status"]?.GetValue<string>();
 
     public async Task PushDeletedConversationsAsync(IReadOnlyList<string> conversationIds, CancellationToken ct = default)
     {
@@ -684,8 +1035,7 @@ public sealed class CloudSyncService
         var username = _auth.CurrentUsername;
         if (!IsCurrentAccount(generation, username)) return;
 
-        while (Interlocked.CompareExchange(ref _isSyncing, 1, 0) != 0)
-            await Task.Delay(1000, ct).ConfigureAwait(false);
+        await _syncGate.WaitAsync(ct).ConfigureAwait(false);
 
         try
         {
@@ -705,6 +1055,7 @@ public sealed class CloudSyncService
 
             PublishStatus(generation, CloudSyncState.Syncing, "正在同步删除...");
             var deleted = await SyncDeletionsAsync(jwt, candidates, generation, ct).ConfigureAwait(false);
+            if (deleted.Count > 0) _settings.Remove(ListEtagKey);
             PublishStatus(generation, deleted.Count > 0 ? CloudSyncState.Success : CloudSyncState.Idle,
                 deleted.Count > 0 ? "删除已同步" : string.Empty);
         }
@@ -716,7 +1067,7 @@ public sealed class CloudSyncService
         }
         finally
         {
-            Interlocked.Exchange(ref _isSyncing, 0);
+            _syncGate.Release();
         }
     }
 
@@ -822,6 +1173,7 @@ public sealed class CloudSyncService
         if (!string.IsNullOrWhiteSpace(_auth.CurrentJwt)) return 0;
         var purged = PurgeLocalOfficialConversations();
         _settings.Remove(LastSyncKey);
+        _settings.Remove(ListEtagKey);
         return purged.Count;
     }
 
@@ -864,6 +1216,7 @@ public sealed class CloudSyncService
         // Already-signed-in upgrades were adopted at app startup instead.
         var purged = PurgeLocalOfficialConversations();
         _settings.Remove(LastSyncKey);
+        _settings.Remove(ListEtagKey);
         _settings.Set(BoundAccountKey, current);
         return new AccountBindingResult(purged.Count, purged);
     }
@@ -900,19 +1253,22 @@ public sealed class CloudSyncService
     {
         var row = version.Row;
         if (row.DeletedAt is not null || version.Changes == CloudChanges.None) return null;
-        if (version.Changes.HasFlag(CloudChanges.AwaitingConfirmation))
-            return new ConversationUpload(version, row, ToCloudMetadata(row), new JsonArray());
 
         // Existing rows with a title/pin edit still use metadata-only sync.
-        // New rows and changes to the active message path need a body.
+        // New rows and changes to the active message path need a body — including
+        // initial streaming placeholders carrying meta.stream_run so Web can discover them.
         var sendMessages = includeMessages || version.Changes.HasFlag(CloudChanges.Messages)
             || string.IsNullOrWhiteSpace(version.SyncTimestamp);
         var messages = sendMessages || NeedsGeneratedTitle(row) ? _messages.List(row.Id) : [];
-        if (sendMessages && (messages.Count == 0 || IsStreamingCheckpoint(messages[^1]))) return null;
+        if (sendMessages && messages.Count == 0) return null;
         if (_conversations.GetCloudRevision(row.Id) != version.Revision) return null;
         var uploadRow = messages.Count > 0 ? EnsureGeneratedTitle(row, messages) : row;
+        var storedRev = _settings.Get(ContentRevKey(row.Id));
+        string? baseContentRev = !string.IsNullOrWhiteSpace(storedRev)
+            ? storedRev
+            : (string.IsNullOrWhiteSpace(version.SyncTimestamp) ? string.Empty : null);
         return new ConversationUpload(version, uploadRow, ToCloudMetadata(uploadRow),
-            sendMessages ? ToCloudMessages(messages) : new JsonArray());
+            sendMessages ? ToCloudMessages(messages) : new JsonArray(), baseContentRev);
     }
 
     private CloudMetadataMergeResult MergeServerMetadata(
@@ -922,6 +1278,7 @@ public sealed class CloudSyncService
         ThrowIfAccountChanged(sessionGeneration, sessionAccount);
         var upserted = 0;
         var remoteDeleted = 0;
+        var fullyMerged = true;
         var changedRows = new List<ConversationRow>();
         var removedIds = new List<string>();
 
@@ -947,7 +1304,10 @@ public sealed class CloudSyncService
                     ? ToLocalMessages(id, messages).ToArray() : null;
                 if (!ApplyCloudSnapshot(sessionGeneration, id, version?.Revision, row,
                         rows, CloudMetadataChanges(id, metadata, syncTimestamp), ct, CloudChanges.None))
+                {
+                    fullyMerged = false;
                     continue;
+                }
                 changedRows.Add(row);
                 upserted++;
             }
@@ -967,18 +1327,28 @@ public sealed class CloudSyncService
             if (version is not null && version.Changes != CloudChanges.None && !superseded.Contains(id)) continue;
             var existing = version?.Row;
             var serverUpdatedAt = ParseCloudTimestamp(metadata["updated_at"] ?? metadata["time"]);
-            if (HasNewerLocalMetadata(existing, serverUpdatedAt)) continue;
+            var serverContentRev = metadata["content_rev"]?.GetValue<string>();
+            var localContentRev = _settings.Get(ContentRevKey(id));
+            var contentRevChanged = !string.IsNullOrWhiteSpace(serverContentRev)
+                && !string.IsNullOrWhiteSpace(localContentRev)
+                && !string.Equals(serverContentRev, localContentRev, StringComparison.Ordinal);
+            if (HasNewerLocalMetadata(existing, serverUpdatedAt) && !contentRevChanged) continue;
 
             var shouldRefreshDetail = existing is { DeletedAt: null }
-                && serverUpdatedAt > existing.UpdatedAt
+                && (serverUpdatedAt > existing.UpdatedAt || contentRevChanged)
                 && _messages.HasActiveMessages(id);
 
             var row = ToLocalConversation(id, metadata, existing);
             var changes = CloudMetadataChanges(id, metadata, syncTimestamp);
             if (shouldRefreshDetail)
                 changes[DetailRefreshKey(id)] = serverUpdatedAt.ToString(CultureInfo.InvariantCulture);
+            else if (!string.IsNullOrWhiteSpace(serverContentRev) && existing is null)
+                changes[ContentRevKey(id)] = serverContentRev;
             if (!ApplyCloudSnapshot(sessionGeneration, id, version?.Revision, row, null, changes, ct, CloudChanges.None))
+            {
+                fullyMerged = false;
                 continue;
+            }
             changedRows.Add(row);
             merged++;
         }
@@ -995,12 +1365,15 @@ public sealed class CloudSyncService
                 && _conversations.TryApplyCloudSnapshot(row.Id, version.Revision,
                     row with { DeletedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() }, null,
                     DeletedConversationChanges(row.Id), ct, CloudChanges.None)))
+            {
+                fullyMerged = false;
                 continue;
+            }
             removedIds.Add(row.Id);
             remoteDeleted++;
         }
 
-        return new CloudMetadataMergeResult(upserted + merged, remoteDeleted, changedRows, removedIds);
+        return new CloudMetadataMergeResult(upserted + merged, remoteDeleted, changedRows, removedIds, fullyMerged);
     }
 
     private static bool HasNewerLocalMetadata(ConversationRow? row, long serverUpdatedAt) =>
@@ -1010,14 +1383,17 @@ public sealed class CloudSyncService
         syncResult["full_metadata_list"] is JsonArray { Count: > 0 };
 
     private async Task<(JsonObject Result, string Cursor)> PostFullSyncAsync(string jwt, string cursor, JsonArray dirty,
-        CancellationToken ct, IProgress<string>? progress = null)
+        CancellationToken ct, IProgress<string>? progress = null, string? listEtag = null)
     {
-        var result = await PostSyncAsync(jwt, new JsonObject
+        var payload = new JsonObject
         {
             ["action"] = "full_sync",
             ["last_sync_timestamp"] = cursor,
             ["dirty_conversations"] = dirty
-        }, ct, progress).ConfigureAwait(false);
+        };
+        if (dirty.Count == 0)
+            payload["list_etag"] = listEtag ?? string.Empty;
+        var result = await PostSyncAsync(jwt, payload, ct, progress).ConfigureAwait(false);
         var nextCursor = result["new_sync_timestamp"]?.GetValue<string>();
         if (result["success"]?.GetValue<bool>() != true || nextCursor is null || ToUnixMilliseconds(nextCursor) <= 0)
             throw new InvalidDataException("云同步返回缺少有效的确认时间。");
@@ -1066,6 +1442,7 @@ public sealed class CloudSyncService
         IReadOnlyList<CloudConversationVersion> versions, long generation, CancellationToken ct)
     {
         var deletions = versions.Where(version => version.Row.DeletedAt is not null && IsCloudSyncable(version.Row)
+            && IsDeletionPendingUndo?.Invoke(version.Row.Id) != true
             && _conversations.GetCloudRevision(version.Row.Id) == version.Revision).ToArray();
         var pending = deletions.Where(version => version.Changes != CloudChanges.None).ToArray();
         ThrowIfAccountGenerationChanged(generation);
@@ -1291,6 +1668,9 @@ public sealed class CloudSyncService
         catch (JsonException) { return false; }
     }
 
+    public static JsonObject ToCloudMessageJson(MessageRow row) =>
+        ToCloudMessages([row])[0]?.DeepClone() as JsonObject ?? new JsonObject { ["role"] = row.Role, ["content"] = row.Content, ["timestamp"] = row.CreatedAt };
+
     private static JsonArray ToCloudMessages(IReadOnlyList<MessageRow> rows)
     {
         var array = new JsonArray();
@@ -1315,12 +1695,22 @@ public sealed class CloudSyncService
                     using var doc = JsonDocument.Parse(row.Meta);
                     if (JsonNode.Parse(row.Meta) is JsonObject metaNode)
                     {
+                        var streamRun = metaNode["stream_run"] as JsonObject;
+                        var streamModelId = streamRun?["model"]?.GetValue<string>();
+                        var modelLabel = metaNode["model"]?.GetValue<string>()
+                            ?? streamRun?["model_label"]?.GetValue<string>();
+                        if (!string.IsNullOrWhiteSpace(streamModelId))
+                            message["model"] = streamModelId;
+                        if (!string.IsNullOrWhiteSpace(modelLabel))
+                            message["model_label"] = modelLabel;
+
                         if (metaNode["content_parts"] is JsonNode contentParts)
                             message["content"] = contentParts.DeepClone();
                         if (metaNode["tool_calls"] is JsonArray toolCallsNode)
                             toolCalls = toolCallsNode.DeepClone() as JsonArray;
                         if (metaNode["thinking_segments"] is JsonArray thinkingSegmentsNode)
                             thinkingSegments = thinkingSegmentsNode.DeepClone() as JsonArray;
+                        metaNode.Remove("model");
                         metaNode.Remove("thinking");
                         metaNode.Remove("provider");
                         metaNode.Remove("content_parts");
@@ -1331,8 +1721,6 @@ public sealed class CloudSyncService
                         if (metaNode.Count > 0)
                             message["meta"] = metaNode.DeepClone();
                     }
-                    if (doc.RootElement.TryGetProperty("model", out var model) && model.ValueKind == JsonValueKind.String)
-                        message["model_label"] = model.GetString();
                     if (doc.RootElement.TryGetProperty("thinking", out var thinking) && thinking.ValueKind == JsonValueKind.String)
                         thinkingText = MergeThinking(thinking.GetString(), thinkingText);
                 }
@@ -2197,8 +2585,8 @@ public sealed class CloudSyncService
             && string.Equals(row.ProviderId, MolaGptProviderIds.LocalTools, StringComparison.OrdinalIgnoreCase));
 
     private async Task<(IReadOnlyList<ConversationRow> Confirmed, IReadOnlySet<string> Superseded, int Missing)> ConfirmUploadsAsync(
-        string jwt, IReadOnlyList<ConversationUpload> uploads, JsonArray serverList, string syncTimestamp,
-        long generation, CancellationToken ct)
+        string jwt, IReadOnlyList<ConversationUpload> uploads, JsonArray serverList, JsonObject? syncResults,
+        string syncTimestamp, long generation, CancellationToken ct)
     {
         var confirmed = new List<ConversationRow>();
         var superseded = new HashSet<string>(StringComparer.Ordinal);
@@ -2219,77 +2607,126 @@ public sealed class CloudSyncService
             var id = version.Row.Id;
             if (_conversations.GetCloudRevision(id) != version.Revision) continue;
             var metadata = returned.GetValueOrDefault(id);
-            var serverUpdatedAt = ParseCloudTimestamp(metadata?["updated_at"]);
-            // The server compares whole seconds. A definitive newer winner may
-            // merge by CAS. Equal-second conflicts keep the local draft pending.
-            if (serverUpdatedAt / 1000 > upload.Row.UpdatedAt / 1000)
+
+            if (syncResults?[id] is JsonObject itemResult && itemResult["status"]?.GetValue<string>() is { } itemStatus)
             {
-                superseded.Add(id);
+                var itemRev = itemResult["content_rev"]?.GetValue<string>();
+                if (itemStatus is "ok" or "unchanged_same_body")
+                {
+                    var metaToSave = metadata ?? (upload.Metadata.DeepClone() as JsonObject ?? new JsonObject());
+                    if (!string.IsNullOrWhiteSpace(itemRev)) metaToSave["content_rev"] = itemRev;
+                    if (ApplyCloudSnapshot(generation, id, version.Revision, upload.UpdatedRow, null,
+                            CloudMetadataChanges(id, metaToSave, syncTimestamp, itemRev), ct, CloudChanges.None))
+                        confirmed.Add(upload.Row);
+                    continue;
+                }
+                if (itemStatus == "deleted")
+                {
+                    ApplyCloudSnapshot(generation, id, version.Revision,
+                        version.Row with { DeletedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() },
+                        null, DeletedConversationChanges(id), ct, CloudChanges.None);
+                    continue;
+                }
+                if (itemStatus == "conflict")
+                {
+                    var detail = await FetchConversationAsync(jwt, id, ct).ConfigureAwait(false);
+                    var remoteMeta = detail?["metadata"] as JsonObject;
+                    var remoteBody = detail?["messages"] as JsonArray;
+                    var remoteRev = detail?["content_rev"]?.GetValue<string>()
+                        ?? remoteMeta?["content_rev"]?.GetValue<string>();
+                    if (remoteMeta is not null && remoteBody is not null && !string.IsNullOrEmpty(remoteRev)
+                        && IsSettledSameRuns(upload.Messages, remoteBody))
+                    {
+                        var incoming = ToLocalMessages(id, remoteBody).ToArray();
+                        var resolvedRow = ToLocalConversation(id, remoteMeta, upload.Row);
+                        if (ApplyCloudSnapshot(generation, id, version.Revision, resolvedRow, incoming,
+                                CloudMetadataChanges(id, remoteMeta, syncTimestamp, remoteRev), ct, CloudChanges.None))
+                        {
+                            confirmed.Add(resolvedRow);
+                            continue;
+                        }
+                    }
+                    missing++;
+                    continue;
+                }
+                missing++;
                 continue;
             }
-            if (metadata is not null && serverUpdatedAt == upload.Row.UpdatedAt
-                && JsonNode.DeepEquals(metadata["title"], upload.Metadata["title"])
-                && JsonNode.DeepEquals(metadata["model"], upload.Metadata["model"])
-                && (metadata["pinned"]?.GetValue<bool>() ?? false) == upload.Row.Pinned
-                && await ConfirmMatchingContentAsync(jwt, upload, ct).ConfigureAwait(false))
-            {
-                if (ApplyCloudSnapshot(generation, id, version.Revision, upload.UpdatedRow, null,
-                        CloudMetadataChanges(id, metadata, syncTimestamp), ct, CloudChanges.None))
-                    confirmed.Add(upload.Row);
-            }
-            else if (_conversations.GetCloudRevision(id) == version.Revision)
-            {
-                var pending = version.Changes & ~CloudChanges.AwaitingConfirmation;
-                // A metadata-only push cannot recreate a missing remote file.
-                if (metadata is null) pending |= CloudChanges.Messages;
-                if (pending != version.Changes)
-                    ApplyCloudSnapshot(generation, id, version.Revision, null, null, new Dictionary<string, string?>(), ct,
-                        pending);
-                missing++;
-            }
+
+            DiagnosticLog.Write("sync", $"missing sync_results entry conv={id}");
+            missing++;
         }
 
         return (confirmed, superseded, missing);
     }
 
-    private async Task<bool> ConfirmMatchingContentAsync(string jwt, ConversationUpload upload, CancellationToken ct)
+    /// <summary>
+    /// True when remote already holds the settled terminal copy of the exact same turns/stream_runs
+    /// so batch sync can adopt the server's canonical snapshot and content_rev without duplicating or losing work.
+    /// </summary>
+    private static bool IsSettledSameRuns(JsonArray local, JsonArray remote)
     {
-        if (upload.Messages.Count == 0 && !upload.AlreadySubmitted) return true;
-        var id = upload.Version.Row.Id;
-        // sync.php uses strtotime (seconds). An unchanged metadata echo can
-        // also describe an older message body when the timestamp is identical.
-        var cached = LoadCloudMetadata(id);
-        if (cached is not null
-            ? ParseCloudTimestamp(cached["updated_at"]) != upload.Row.UpdatedAt
-            : string.IsNullOrWhiteSpace(upload.Version.SyncTimestamp))
-            return true;
-        var expected = upload.AlreadySubmitted ? ToCloudMessages(_messages.List(id)) : upload.Messages;
-        var detail = await FetchConversationAsync(jwt, id, ct).ConfigureAwait(false);
-        return JsonNode.DeepEquals(detail?["messages"], expected);
+        if (local.Count != remote.Count || local.Count == 0) return false;
+        var hasRun = false;
+        for (var i = 0; i < local.Count; i++)
+        {
+            if (local[i] is not JsonObject a || remote[i] is not JsonObject b) return false;
+            var role = a["role"]?.GetValue<string>();
+            if (!string.Equals(role, b["role"]?.GetValue<string>(), StringComparison.Ordinal)) return false;
+            if (role == "assistant")
+            {
+                var localRunId = GetCloudRunId(a);
+                var remoteRunId = GetCloudRunId(b);
+                if (!string.IsNullOrWhiteSpace(localRunId) || !string.IsNullOrWhiteSpace(remoteRunId))
+                {
+                    if (!string.Equals(localRunId, remoteRunId, StringComparison.Ordinal)
+                        || !IsTerminalRun(GetCloudRunStatus(b)))
+                        return false;
+                    hasRun = true;
+                    continue;
+                }
+            }
+            if (!JsonNode.DeepEquals(a["content"], b["content"])) return false;
+        }
+        return hasRun;
     }
 
     private sealed record ConversationUpload(
-        CloudConversationVersion Version, ConversationRow Row, JsonObject Metadata, JsonArray Messages)
+        CloudConversationVersion Version, ConversationRow Row, JsonObject Metadata, JsonArray Messages, string? BaseContentRev = null)
     {
         public bool AlreadySubmitted => Version.Changes.HasFlag(CloudChanges.AwaitingConfirmation);
         public ConversationRow? UpdatedRow => Row == Version.Row ? null : Row;
-        public JsonObject ToPayload() => new() { ["metadata"] = Metadata, ["messages"] = Messages };
+        public JsonObject ToPayload()
+        {
+            var payload = new JsonObject { ["metadata"] = Metadata.DeepClone(), ["messages"] = Messages.DeepClone() };
+            if (BaseContentRev is not null) payload["base_content_rev"] = BaseContentRev;
+            return payload;
+        }
     }
 
     private static Dictionary<string, string?> DeletedConversationChanges(string id) => new()
     {
         [ConversationSyncKey(id)] = null,
         [CloudMetadataKey(id)] = null,
+        [ContentRevKey(id)] = null,
         [DetailRefreshKey(id)] = null,
         [DetailParserVersionKey(id)] = null,
         [TitleGeneratedKey(id)] = null
     };
 
-    private static Dictionary<string, string?> CloudMetadataChanges(string id, JsonObject metadata, string syncTimestamp) => new()
+    private static Dictionary<string, string?> CloudMetadataChanges(string id, JsonObject metadata, string syncTimestamp, string? contentRev = null)
     {
-        [ConversationSyncKey(id)] = syncTimestamp,
-        [CloudMetadataKey(id)] = metadata.ToJsonString(JsonOptions)
-    };
+        var dict = new Dictionary<string, string?>
+        {
+            [ConversationSyncKey(id)] = syncTimestamp,
+            [CloudMetadataKey(id)] = metadata.ToJsonString(JsonOptions)
+        };
+        if (!string.IsNullOrWhiteSpace(contentRev))
+            dict[ContentRevKey(id)] = contentRev;
+        return dict;
+    }
+
+    private static string ContentRevKey(string conversationId) => ConversationContentRevPrefix + conversationId;
 
     private JsonObject? LoadCloudMetadata(string conversationId)
     {
@@ -2326,8 +2763,8 @@ public sealed class CloudSyncService
             lastCreatedAt = createdAt;
             var meta = new JsonObject();
             var messageMeta = msg["meta"] as JsonObject;
-            if (msg["model_label"] is JsonNode modelLabel) meta["model"] = modelLabel.DeepClone();
             if (msg["model"] is JsonNode model) meta["model"] = model.DeepClone();
+            if (msg["model_label"] is JsonNode modelLabel) meta["model"] = modelLabel.DeepClone();
             if (messageMeta is not null)
             {
                 foreach (var kv in messageMeta)
@@ -2465,6 +2902,8 @@ public sealed class CloudSyncService
     }
 }
 
+public sealed record CloudPushOutcome(bool Succeeded, string Status, string? ContentRev);
+
 public sealed record CloudSyncResult(
     int Uploaded,
     int Downloaded,
@@ -2478,7 +2917,8 @@ public sealed record CloudMetadataMergeResult(
     int Upserted,
     int RemoteDeleted,
     IReadOnlyList<ConversationRow> ChangedRows,
-    IReadOnlyList<string> RemovedIds);
+    IReadOnlyList<string> RemovedIds,
+    bool FullyMerged);
 
 internal readonly record struct AccountBindingResult(
     int PurgedConversationCount,

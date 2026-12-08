@@ -25,6 +25,15 @@ namespace MolaGPT.Core.Chat.Providers;
 /// </summary>
 public sealed class MolaGptProxyProvider : IChatProvider
 {
+    private static Dictionary<string, object> BuildClientFeatures(SlidesChatMode? mode)
+    {
+        var features = new Dictionary<string, object> { ["subagents"] = 1, ["slides"] = 1 };
+        if (mode is null) return features;
+        features["slides_mode"] = true;
+        if (mode.StyleId is { Length: > 0 } style) features["slides_style"] = new { id = style, brand = mode.Brand };
+        return features;
+    }
+
     private const int MaxPublicImageUploadBytes = 10 * 1024 * 1024;
     private const string AccountApiBasePath = "/v2/";
 
@@ -42,13 +51,17 @@ public sealed class MolaGptProxyProvider : IChatProvider
 
     private readonly HttpClient _http;
     private readonly MolaGptAuthService _auth;
+    private readonly string _clientId;
     private List<ProviderModel> _models = new();
     private Dictionary<string, string> _modelToApiUrl = new();
 
-    public MolaGptProxyProvider(HttpClient http, MolaGptAuthService auth)
+    public string ClientId => _clientId;
+
+    public MolaGptProxyProvider(HttpClient http, MolaGptAuthService auth, string? clientId = null)
     {
         _http = http ?? throw new ArgumentNullException(nameof(http));
         _auth = auth ?? throw new ArgumentNullException(nameof(auth));
+        _clientId = !string.IsNullOrWhiteSpace(clientId) ? clientId : "desktop_" + Guid.NewGuid().ToString("N")[..24];
     }
 
     public long AccountSessionGeneration => _auth.SessionGeneration;
@@ -88,7 +101,7 @@ public sealed class MolaGptProxyProvider : IChatProvider
                 SupportsThinking: supportsThinking,
                 SupportsReasoningEffort: supportsReasoning,
                 SupportsToolCalling: true,
-                ThinkingConfig: ReadQwenReasoningConfig(cfg)));
+                ThinkingConfig: ReadQwenReasoningConfig(cfg)) { MolaGptModelKey = configKey });
             apiMap[modelName] = apiUrl;
         }
 
@@ -498,9 +511,12 @@ public sealed class MolaGptProxyProvider : IChatProvider
             enabledTools = raw;
         }
 
+        var sessionId = request.SessionId ?? ("sess_" + DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + "_" + Guid.NewGuid().ToString("N")[..24]);
         var bodyDict = new Dictionary<string, object?>
         {
-            ["session_id"] = request.SessionId ?? Guid.NewGuid().ToString("N"),
+            ["session_id"] = sessionId,
+            ["stream_protocol"] = 2,
+            ["client_id"] = _clientId,
             ["messages"] = request.Messages.Select(m => new { role = m.Role, content = OpenAiMessageContentBuilder.Build(m) }).ToArray(),
             ["model"] = request.ModelId,
             ["stream"] = true,
@@ -508,7 +524,7 @@ public sealed class MolaGptProxyProvider : IChatProvider
             ["use_thinking"] = request.UseThinking ?? false,
             ["reasoning_effort"] = request.ReasoningEffort ?? "medium",
             ["enabled_tools"] = enabledTools,
-            ["client_features"] = new { subagents = 1, slides = 1 },
+            ["client_features"] = BuildClientFeatures(request.SlidesMode),
             ["mola_error_protocol"] = 1,
             ["privacy_mode"] = false
         };
@@ -551,9 +567,9 @@ public sealed class MolaGptProxyProvider : IChatProvider
             if (rejection.Type != "request_already_accepted")
                 throw new ChatRequestException(rejection);
 
-            var wait = resp.Headers.RetryAfter?.Delta ?? TimeSpan.FromSeconds(2);
+            var wait = resp.Headers.RetryAfter?.Delta ?? TimeSpan.FromSeconds(1);
             await Task.Delay(wait, ct).ConfigureAwait(false);
-            await foreach (var chunk in ResumeStreamAsync((string)bodyDict["session_id"]!, decoder, apiUrlRel, ct, missingRunError: rejection)
+            await foreach (var chunk in AttachStreamAsync((string)bodyDict["session_id"]!, decoder, ct)
                 .ConfigureAwait(false))
                 yield return chunk;
             yield break;
@@ -562,7 +578,7 @@ public sealed class MolaGptProxyProvider : IChatProvider
 
         await using var stream = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
 
-        await foreach (var chunk in decoder.ReadAsync(stream, ct).ConfigureAwait(false))
+        await foreach (var chunk in decoder.ReadAsync(stream, ct, expectV2Frames: true).ConfigureAwait(false))
             yield return chunk;
     }
 
@@ -973,154 +989,324 @@ public sealed class MolaGptProxyProvider : IChatProvider
         string? ReasoningEffort,
         IReadOnlyDictionary<string, bool> EnabledTools);
 
-    // ─── Resume protocol ────────────────────────────────────────────────
+    // ─── Stream Runs v2 protocol (api/auth/stream_runs.php) ────────────
 
-    public async Task<StreamSessionStatus?> CheckStreamStatusAsync(string sessionId, CancellationToken ct)
+    private Uri ResolveStreamRunsEndpoint()
+    {
+        var baseUri = new Uri(NetworkSecurity.RequireHttpsBaseUrl(BaseUrl, "MolaGPT 云服务"));
+        return ResolveEndpoint(baseUri, "api/auth/stream_runs.php", "MolaGPT 流管理");
+    }
+
+    public async Task<IReadOnlyList<ServerStreamRun>?> ListStreamRunsAsync(
+        IReadOnlyList<string>? conversationIds = null,
+        long? sinceUnix = null,
+        CancellationToken ct = default)
     {
         var jwt = _auth.CurrentJwt;
         if (string.IsNullOrEmpty(jwt)) return null;
 
-        var baseUri = new Uri(NetworkSecurity.RequireHttpsBaseUrl(BaseUrl, "MolaGPT 云服务"));
-        var url = ResolveEndpoint(baseUri, "api/auth/check_stream_status.php", "MolaGPT 流状态检查");
-
-        var body = new { session_ids = new[] { sessionId } };
-        using var req = new HttpRequestMessage(HttpMethod.Post, url)
+        var payload = new JsonObject
         {
-            Content = JsonContent.Create(body)
+            ["action"] = "list",
+            ["client_id"] = _clientId
+        };
+        if (conversationIds is { Count: > 0 })
+        {
+            var arr = new JsonArray();
+            foreach (var cid in conversationIds) arr.Add(cid);
+            payload["conversation_ids"] = arr;
+        }
+        if (sinceUnix is > 0) payload["since"] = sinceUnix.Value;
+
+        using var req = new HttpRequestMessage(HttpMethod.Post, ResolveStreamRunsEndpoint())
+        {
+            Content = JsonContent.Create(payload)
         };
         req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", jwt);
 
         using var resp = await _http.SendAsync(req, ct).ConfigureAwait(false);
         if (!resp.IsSuccessStatusCode) return null;
-
-        using var doc = await JsonDocument.ParseAsync(
-            await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false), cancellationToken: ct).ConfigureAwait(false);
-
-        var root = doc.RootElement;
-        if (!root.TryGetProperty("sessions", out var sessions) || sessions.ValueKind != JsonValueKind.Object)
-        {
-            if (!root.TryGetProperty("results", out sessions) || sessions.ValueKind != JsonValueKind.Object)
-                return null;
-        }
-
-        if (!sessions.TryGetProperty(sessionId, out var session) || session.ValueKind != JsonValueKind.Object)
-            return null;
-
-        if (session.ValueKind == JsonValueKind.Null)
-            return null;
-
-        var status = session.TryGetProperty("status", out var s) && s.ValueKind == JsonValueKind.String
-            ? s.GetString() ?? "unknown"
-            : "unknown";
-        var chunksCount = session.TryGetProperty("chunks_count", out var cc) && cc.ValueKind == JsonValueKind.Number
-            ? cc.GetInt32()
-            : 0;
-        var totalBytes = session.TryGetProperty("total_bytes", out var tb) && tb.ValueKind == JsonValueKind.Number
-            ? tb.GetInt64()
-            : 0L;
-
-        return new StreamSessionStatus(status, chunksCount, totalBytes);
-    }
-
-    public async IAsyncEnumerable<ChatChunk> ResumeStreamAsync(
-        string sessionId,
-        MolaGptStreamDecoder decoder,
-        string apiUrl,
-        [EnumeratorCancellation] CancellationToken ct,
-        ChatRequestError? missingRunError = null)
-    {
-        var jwt = _auth.CurrentJwt;
-        if (string.IsNullOrEmpty(jwt))
-            throw new MolaGptAuthExpiredException();
-
-        var baseUri = new Uri(NetworkSecurity.RequireHttpsBaseUrl(BaseUrl, "MolaGPT 云服务"));
-        var fullUrl = ResolveEndpoint(baseUri, apiUrl, "MolaGPT 流恢复");
-
-        var bodyDict = new Dictionary<string, object?>
-        {
-            ["action"] = "resume",
-            ["session_id"] = sessionId,
-            ["offset"] = decoder.ResumeOffset,
-            ["mola_error_protocol"] = 1
-        };
-
-        using var httpReq = new HttpRequestMessage(HttpMethod.Post, fullUrl)
-        {
-            Content = JsonContent.Create(bodyDict)
-        };
-        httpReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", jwt);
-
-        using var resp = await _http.SendAsync(httpReq, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
-        if (resp.StatusCode == HttpStatusCode.Unauthorized)
-            throw new ChatRequestException((await ChatApiErrorHelper.ReadAccountHttpErrorAsync(resp, ct).ConfigureAwait(false))!);
-        if (resp.StatusCode == HttpStatusCode.NotFound)
-            throw new ChatRequestException(missingRunError ?? new ChatRequestError("stream_unavailable", "暂时无法读取原有回答。"));
-        await ChatApiErrorHelper.EnsureSuccessAsync(resp, "MolaGPT 流恢复", ct, captureRawHttpError: true).ConfigureAwait(false);
-
         await using var stream = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
-        await foreach (var chunk in decoder.ReadAsync(stream, ct).ConfigureAwait(false))
-            yield return chunk;
+        using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: ct).ConfigureAwait(false);
+        var root = doc.RootElement;
+        if (root.ValueKind != JsonValueKind.Object
+            || !root.TryGetProperty("success", out var ok) || ok.ValueKind != JsonValueKind.True
+            || !root.TryGetProperty("runs", out var runsEl) || runsEl.ValueKind != JsonValueKind.Array)
+            return null;
+
+        var list = new List<ServerStreamRun>();
+        foreach (var item in runsEl.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.Object) continue;
+            var runId = MolaGptStreamDecoder.ReadString(item, "run_id");
+            if (string.IsNullOrWhiteSpace(runId)) continue;
+            list.Add(new ServerStreamRun(
+                RunId: runId,
+                ConversationId: MolaGptStreamDecoder.ReadString(item, "conversation_id"),
+                Status: MolaGptStreamDecoder.ReadString(item, "status") ?? "unknown",
+                EndReason: MolaGptStreamDecoder.ReadString(item, "end_reason") ?? string.Empty,
+                StopRequested: item.TryGetProperty("stop_requested", out var sr) && sr.ValueKind == JsonValueKind.True,
+                StopCursor: item.TryGetProperty("stop_cursor", out var sc) && sc.ValueKind == JsonValueKind.Number && sc.TryGetInt64(out var scv) ? scv : null,
+                HasSeed: item.TryGetProperty("has_seed", out var hs) && hs.ValueKind == JsonValueKind.True,
+                StartedAt: item.TryGetProperty("started_at", out var sa) && sa.ValueKind == JsonValueKind.Number && sa.TryGetInt64(out var sav) ? sav : 0,
+                UpdatedAt: item.TryGetProperty("updated_at", out var ua) && ua.ValueKind == JsonValueKind.Number && ua.TryGetInt64(out var uav) ? uav : 0,
+                EndedAt: item.TryGetProperty("ended_at", out var ea) && ea.ValueKind == JsonValueKind.Number && ea.TryGetInt64(out var eav) ? eav : null,
+                Bytes: item.TryGetProperty("bytes", out var by) && by.ValueKind == JsonValueKind.Number && by.TryGetInt64(out var byv) ? byv : 0,
+                Model: MolaGptStreamDecoder.ReadString(item, "model"),
+                Acked: item.TryGetProperty("acked", out var ak) && ak.ValueKind == JsonValueKind.True,
+                Protocol: item.TryGetProperty("protocol", out var pr) && pr.ValueKind == JsonValueKind.Number && pr.TryGetInt32(out var prv) ? prv : 1,
+                Privacy: item.TryGetProperty("privacy", out var pv) && pv.ValueKind == JsonValueKind.True,
+                ClaimMine: item.TryGetProperty("claim_mine", out var cm) && cm.ValueKind == JsonValueKind.True,
+                ClaimFree: item.TryGetProperty("claim_free", out var cf) && cf.ValueKind == JsonValueKind.True));
+        }
+        return list;
     }
 
-
-    public async Task<CompletedStreamData?> FetchCompletedStreamAsync(string sessionId, CancellationToken ct, bool cleanup = true)
+    public async Task<StreamLogResponse?> FetchStreamLogAsync(
+        string runId,
+        long from = 0,
+        bool includeSeed = false,
+        CancellationToken ct = default)
     {
         var jwt = _auth.CurrentJwt;
         if (string.IsNullOrEmpty(jwt)) return null;
 
-        var baseUri = new Uri(NetworkSecurity.RequireHttpsBaseUrl(BaseUrl, "MolaGPT 云服务"));
-        var url = ResolveEndpoint(baseUri, "api/auth/fetch_completed_stream.php", "MolaGPT 完成流拉取");
-
-        var body = new { session_id = sessionId, cleanup };
-        using var req = new HttpRequestMessage(HttpMethod.Post, url)
+        var payload = new JsonObject
         {
-            Content = JsonContent.Create(body)
+            ["action"] = "log",
+            ["run_id"] = runId,
+            ["from"] = Math.Max(0, from)
+        };
+        if (includeSeed) payload["include_seed"] = true;
+
+        using var req = new HttpRequestMessage(HttpMethod.Post, ResolveStreamRunsEndpoint())
+        {
+            Content = JsonContent.Create(payload)
         };
         req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", jwt);
 
         using var resp = await _http.SendAsync(req, ct).ConfigureAwait(false);
-        if (!resp.IsSuccessStatusCode)
-        {
-            if (resp.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Conflict
-                && await ChatApiErrorHelper.ReadAccountHttpErrorAsync(resp, ct).ConfigureAwait(false) is { } failure)
-                return new CompletedStreamData(string.Empty, null, Error: failure);
-            if ((int)resp.StatusCode >= 500)
-                await ChatApiErrorHelper.EnsureSuccessAsync(resp, "MolaGPT 完成流拉取", ct, captureRawHttpError: true).ConfigureAwait(false);
-            return null;
-        }
+        if (resp.StatusCode == HttpStatusCode.NotFound)
+            return new StreamLogResponse("missing", string.Empty, 0, 0, string.Empty, null, false, null, NotFound: true);
+        if (!resp.IsSuccessStatusCode) return null;
 
-        await using var responseStream = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
-        using var doc = await JsonDocument.ParseAsync(responseStream, cancellationToken: ct).ConfigureAwait(false);
+        await using var stream = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+        using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: ct).ConfigureAwait(false);
         var root = doc.RootElement;
-        if (ChatApiErrorHelper.ReadBusinessError(root) is { } error)
-            return new CompletedStreamData(string.Empty, null, Error: error);
-        if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("success", out var success)
-            || success.ValueKind != JsonValueKind.True)
+        if (root.ValueKind != JsonValueKind.Object
+            || !root.TryGetProperty("success", out var ok) || ok.ValueKind != JsonValueKind.True)
             return null;
 
-        var text = MolaGptStreamDecoder.ReadString(root, "content") ?? string.Empty;
-        var sources = MolaGptStreamDecoder.ReadSources(root, "sources");
-        var runStatus = MolaGptStreamDecoder.ReadString(root, "run_status");
+        JsonObject? seed = null;
+        if (root.TryGetProperty("seed", out var seedEl) && seedEl.ValueKind == JsonValueKind.Object)
+            seed = JsonNode.Parse(seedEl.GetRawText()) as JsonObject;
+
+        return new StreamLogResponse(
+            Status: MolaGptStreamDecoder.ReadString(root, "status") ?? "unknown",
+            EndReason: MolaGptStreamDecoder.ReadString(root, "end_reason") ?? string.Empty,
+            Cursor: root.TryGetProperty("cursor", out var cu) && cu.ValueKind == JsonValueKind.Number && cu.TryGetInt64(out var cuv) ? cuv : 0,
+            Size: root.TryGetProperty("size", out var sz) && sz.ValueKind == JsonValueKind.Number && sz.TryGetInt64(out var szv) ? szv : 0,
+            Data: MolaGptStreamDecoder.ReadString(root, "data") ?? string.Empty,
+            StopCursor: root.TryGetProperty("stop_cursor", out var sc) && sc.ValueKind == JsonValueKind.Number && sc.TryGetInt64(out var scv) ? scv : null,
+            Truncated: root.TryGetProperty("truncated", out var tr) && tr.ValueKind == JsonValueKind.True,
+            Seed: seed);
+    }
+
+    public async Task<JsonObject?> FetchStreamSeedAsync(string runId, CancellationToken ct = default)
+    {
+        var jwt = _auth.CurrentJwt;
+        if (string.IsNullOrEmpty(jwt)) return null;
+
+        using var req = new HttpRequestMessage(HttpMethod.Post, ResolveStreamRunsEndpoint())
+        {
+            Content = JsonContent.Create(new { action = "seed", run_id = runId })
+        };
+        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", jwt);
+        using var resp = await _http.SendAsync(req, ct).ConfigureAwait(false);
+        if (!resp.IsSuccessStatusCode) return null;
+        var root = await resp.Content.ReadFromJsonAsync<JsonObject>(cancellationToken: ct).ConfigureAwait(false);
+        return root?["seed"] as JsonObject;
+    }
+
+    public async IAsyncEnumerable<ChatChunk> AttachStreamAsync(
+        string runId,
+        MolaGptStreamDecoder decoder,
+        [EnumeratorCancellation] CancellationToken ct)
+    {
+        var jwt = _auth.CurrentJwt;
+        if (string.IsNullOrEmpty(jwt)) throw new MolaGptAuthExpiredException();
+
+        var payload = new JsonObject
+        {
+            ["action"] = "attach",
+            ["run_id"] = runId,
+            ["cursor"] = Math.Max(0, decoder.ConfirmedCursor)
+        };
+        using var req = new HttpRequestMessage(HttpMethod.Post, ResolveStreamRunsEndpoint())
+        {
+            Content = JsonContent.Create(payload)
+        };
+        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", jwt);
+
+        using var resp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+        if (resp.StatusCode == HttpStatusCode.Unauthorized)
+            throw new MolaGptAuthExpiredException();
+        if (resp.StatusCode == HttpStatusCode.NotFound)
+            throw new ChatRequestException(new ChatRequestError("stream_unavailable", "原生成任务已不存在。"));
+        await ChatApiErrorHelper.EnsureSuccessAsync(resp, "MolaGPT 流续接", ct, captureRawHttpError: true).ConfigureAwait(false);
+
+        await using var stream = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+        await foreach (var chunk in decoder.ReadAsync(stream, ct, expectV2Frames: true).ConfigureAwait(false))
+            yield return chunk;
+    }
+
+    public async Task<StreamStopResponse?> StopStreamRunAsync(
+        string runId,
+        long? stopCursor,
+        CancellationToken ct = default)
+    {
+        var jwt = _auth.CurrentJwt;
+        if (string.IsNullOrEmpty(jwt)) return null;
+
+        var payload = new JsonObject
+        {
+            ["action"] = "stop",
+            ["run_id"] = runId
+        };
+        if (stopCursor is >= 0) payload["stop_cursor"] = stopCursor.Value;
+
+        using var req = new HttpRequestMessage(HttpMethod.Post, ResolveStreamRunsEndpoint())
+        {
+            Content = JsonContent.Create(payload)
+        };
+        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", jwt);
+
+        using var resp = await _http.SendAsync(req, ct).ConfigureAwait(false);
+        if (!resp.IsSuccessStatusCode) return null;
+        await using var stream = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+        using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: ct).ConfigureAwait(false);
+        var root = doc.RootElement;
+        if (root.ValueKind != JsonValueKind.Object
+            || !root.TryGetProperty("success", out var ok) || ok.ValueKind != JsonValueKind.True)
+            return null;
+
+        return new StreamStopResponse(
+            Status: MolaGptStreamDecoder.ReadString(root, "status") ?? "stopping",
+            Accepted: root.TryGetProperty("accepted", out var acc) && acc.ValueKind == JsonValueKind.True,
+            PreRegistered: root.TryGetProperty("pre_registered", out var pre) && pre.ValueKind == JsonValueKind.True,
+            StopCursor: root.TryGetProperty("stop_cursor", out var sc) && sc.ValueKind == JsonValueKind.Number && sc.TryGetInt64(out var scv) ? scv : null,
+            EndReason: MolaGptStreamDecoder.ReadString(root, "end_reason") ?? string.Empty);
+    }
+
+    public async Task<StreamClaimResponse?> ClaimStreamRunAsync(
+        string runId,
+        bool release = false,
+        CancellationToken ct = default)
+    {
+        var jwt = _auth.CurrentJwt;
+        if (string.IsNullOrEmpty(jwt)) return null;
+
+        var payload = new JsonObject
+        {
+            ["action"] = "claim",
+            ["run_id"] = runId,
+            ["client_id"] = _clientId
+        };
+        if (release) payload["release"] = true;
+
+        using var req = new HttpRequestMessage(HttpMethod.Post, ResolveStreamRunsEndpoint())
+        {
+            Content = JsonContent.Create(payload)
+        };
+        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", jwt);
+
+        using var resp = await _http.SendAsync(req, ct).ConfigureAwait(false);
+        if (resp.StatusCode == HttpStatusCode.NotFound)
+            return new StreamClaimResponse(Granted: true, Acked: false, Status: "missing", RetryInSeconds: 0, NotFound: true);
+        if (!resp.IsSuccessStatusCode) return null;
+
+        await using var stream = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+        using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: ct).ConfigureAwait(false);
+        var root = doc.RootElement;
+        if (root.ValueKind != JsonValueKind.Object
+            || !root.TryGetProperty("success", out var ok) || ok.ValueKind != JsonValueKind.True)
+            return null;
+
+        return new StreamClaimResponse(
+            Granted: root.TryGetProperty("granted", out var gr) && gr.ValueKind == JsonValueKind.True,
+            Acked: root.TryGetProperty("acked", out var ak) && ak.ValueKind == JsonValueKind.True,
+            Status: MolaGptStreamDecoder.ReadString(root, "status") ?? "unknown",
+            RetryInSeconds: root.TryGetProperty("retry_in", out var ri) && ri.ValueKind == JsonValueKind.Number && ri.TryGetInt32(out var riv) ? riv : 0);
+    }
+
+    public async Task<bool> AckStreamRunAsync(string runId, CancellationToken ct = default)
+    {
+        var jwt = _auth.CurrentJwt;
+        if (string.IsNullOrEmpty(jwt)) return false;
+
+        using var req = new HttpRequestMessage(HttpMethod.Post, ResolveStreamRunsEndpoint())
+        {
+            Content = JsonContent.Create(new { action = "ack", run_id = runId })
+        };
+        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", jwt);
+
+        try
+        {
+            using var resp = await _http.SendAsync(req, ct).ConfigureAwait(false);
+            if (!resp.IsSuccessStatusCode) return false;
+            var root = await resp.Content.ReadFromJsonAsync<JsonObject>(cancellationToken: ct).ConfigureAwait(false);
+            return root?["acked"]?.GetValue<bool>() == true;
+        }
+        catch (Exception) when (!ct.IsCancellationRequested)
+        {
+            return false;
+        }
+    }
+
+    private const int MaxLogPages = 16;
+
+    /// <summary>Reads the full (possibly multi-page &gt;12MiB) SSE log from byte 0 up to effective end.</summary>
+    public async Task<(string RawSse, StreamLogResponse LastPage)?> FetchFullStreamLogAsync(
+        string runId,
+        bool includeSeed = false,
+        CancellationToken ct = default)
+    {
+        var buffer = new StringBuilder();
+        long from = 0;
+        StreamLogResponse? last = null;
+        for (var page = 0; page < MaxLogPages; page++)
+        {
+            var resp = await FetchStreamLogAsync(runId, from, includeSeed && page == 0, ct).ConfigureAwait(false);
+            if (resp is null) return null;
+            last = resp;
+            if (resp.NotFound) return (string.Empty, resp);
+            if (!string.IsNullOrEmpty(resp.Data)) buffer.Append(resp.Data);
+            if (resp.Cursor <= from || resp.Cursor >= resp.Size) break;
+            from = resp.Cursor;
+        }
+        return last is null ? null : (buffer.ToString(), last);
+    }
+
+    public async Task<CompletedStreamData> ReplayRawSseAsync(
+        string rawSse,
+        bool stopped,
+        string? runStatus = null,
+        CancellationToken ct = default)
+    {
+        var parsed = await ParseCompletedRawSseAsync(rawSse, sources: null, ct, isStopped: stopped).ConfigureAwait(false);
+        var text = stopped ? MolaGptStreamDecoder.SanitizeStoppedContent(parsed.Text) : parsed.Text;
         var terminalError = runStatus switch
         {
             "lost" => InterruptedStream(),
-            "error" => new ChatRequestError("server_error", "请求暂时无法完成，请稍后重试。", Retryable: true),
-            "stopped" => new ChatRequestError("stream_stopped", "回答已停止。"),
-            _ => null
+            "error" => parsed.Error ?? new ChatRequestError("server_error", "请求暂时无法完成，请稍后重试。", Retryable: true),
+            _ => parsed.Error
         };
-        if (MolaGptStreamDecoder.ReadString(root, "raw_sse") is { Length: > 0 } raw)
+        return parsed with
         {
-            var parsed = await ParseCompletedRawSseAsync(raw, sources, ct).ConfigureAwait(false);
-            return parsed with
-            {
-                Text = string.IsNullOrEmpty(parsed.Text) ? text : parsed.Text,
-                Error = parsed.Error ?? terminalError
-                    ?? (parsed.FinishReason is null && runStatus != "completed" ? InterruptedStream() : null)
-            };
-        }
-
-        terminalError ??= ChatApiErrorHelper.ReadLegacySharedQuota(text);
-        return new CompletedStreamData(ChatApiErrorHelper.WithoutSharedQuotaTail(text, terminalError), sources, Error: terminalError);
+            Text = text,
+            Error = stopped ? null : terminalError,
+            FinishReason = stopped ? "stopped" : parsed.FinishReason
+        };
     }
 
     private static ChatRequestError InterruptedStream() =>
@@ -1129,7 +1315,8 @@ public sealed class MolaGptProxyProvider : IChatProvider
     private static async Task<CompletedStreamData> ParseCompletedRawSseAsync(
         string rawSse,
         IReadOnlyList<SourceReference>? sources,
-        CancellationToken ct)
+        CancellationToken ct,
+        bool isStopped = false)
     {
         var text = new StringBuilder();
         var thinking = new StringBuilder();
@@ -1151,16 +1338,20 @@ public sealed class MolaGptProxyProvider : IChatProvider
         await using var stream = new MemoryStream(Encoding.UTF8.GetBytes(rawSse));
         try
         {
-            await foreach (var chunk in new MolaGptStreamDecoder().ReadAsync(stream, ct).ConfigureAwait(false))
+            var decoder = new MolaGptStreamDecoder();
+            await foreach (var chunk in decoder.ReadAsync(stream, ct, expectV2Frames: false, flushOnEof: true).ConfigureAwait(false))
             {
                 if (chunk.Tool is { } tool)
                 {
-                    if (tools.TryGetValue(tool.Id, out var previous))
-                        tools[tool.Id] = tool with { ContentOffset = previous.ContentOffset, TimelineIndex = previous.TimelineIndex };
+                    var normalizedTool = isStopped && tool.Status is "preparing" or "running"
+                        ? tool with { Status = "cancelled" }
+                        : tool;
+                    if (tools.TryGetValue(normalizedTool.Id, out var previous))
+                        tools[normalizedTool.Id] = normalizedTool with { ContentOffset = previous.ContentOffset, TimelineIndex = previous.TimelineIndex };
                     else
                     {
                         FinishThinking();
-                        tools.Add(tool.Id, tool with { ContentOffset = text.Length, TimelineIndex = sequence++ });
+                        tools.Add(normalizedTool.Id, normalizedTool with { ContentOffset = text.Length, TimelineIndex = sequence++ });
                     }
                 }
                 thinking.Append(chunk.DeltaThinking);
@@ -1179,14 +1370,71 @@ public sealed class MolaGptProxyProvider : IChatProvider
         catch (ChatRequestException failure) { error = failure.Error; }
 
         FinishThinking();
+        if (isStopped)
+        {
+            foreach (var key in tools.Keys.ToArray())
+                if (tools[key].Status is "preparing" or "running")
+                    tools[key] = tools[key] with { Status = "cancelled" };
+        }
         var content = text.ToString();
-        error ??= ChatApiErrorHelper.ReadLegacySharedQuota(content);
-        return new CompletedStreamData(ChatApiErrorHelper.WithoutSharedQuotaTail(content, error), sources,
+        if (!isStopped)
+        {
+            error ??= ChatApiErrorHelper.ReadLegacySharedQuota(content);
+            content = ChatApiErrorHelper.WithoutSharedQuotaTail(content, error);
+        }
+        else
+        {
+            content = MolaGptStreamDecoder.SanitizeStoppedContent(content);
+        }
+        return new CompletedStreamData(content, sources,
             ServerSubagents.Finish(subagents), error, segments, usage, finishReason, tools.Values.ToArray());
     }
 }
 
-public sealed record StreamSessionStatus(string Status, int ChunksCount, long TotalBytes);
+public sealed record ServerStreamRun(
+    string RunId,
+    string? ConversationId,
+    string Status,
+    string EndReason,
+    bool StopRequested,
+    long? StopCursor,
+    bool HasSeed,
+    long StartedAt,
+    long UpdatedAt,
+    long? EndedAt,
+    long Bytes,
+    string? Model,
+    bool Acked,
+    int Protocol,
+    bool Privacy,
+    bool ClaimMine,
+    bool ClaimFree);
+
+public sealed record StreamLogResponse(
+    string Status,
+    string EndReason,
+    long Cursor,
+    long Size,
+    string Data,
+    long? StopCursor,
+    bool Truncated,
+    JsonObject? Seed,
+    bool NotFound = false);
+
+public sealed record StreamStopResponse(
+    string Status,
+    bool Accepted,
+    bool PreRegistered,
+    long? StopCursor,
+    string EndReason);
+
+public sealed record StreamClaimResponse(
+    bool Granted,
+    bool Acked,
+    string Status,
+    int RetryInSeconds,
+    bool NotFound = false);
+
 public sealed record RecoveredThinkingSegment(string Text, int ContentOffset, int TimelineIndex);
 public sealed record CompletedStreamData(string Text, IReadOnlyList<SourceReference>? Sources,
     JsonObject? Subagents = null, ChatRequestError? Error = null,

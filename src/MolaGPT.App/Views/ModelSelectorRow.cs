@@ -46,26 +46,33 @@ public sealed class ModelSelectorRow
     /// <summary>True for the row matching the conversation's current provider+model.</summary>
     public bool IsActive { get; private init; }
 
+    /// <summary>True when PPT creation mode is active and this MolaGPT Chat model cannot create slides.</summary>
+    public bool IsSlidesUnsupported { get; private init; }
+
     public string? ModelName => Model?.DisplayName;
     public bool IsHeader => HeaderText is not null;
     public bool IsEmpty => EmptyText is not null;
     public bool IsModel => Model is not null;
-    public bool SupportsThinking => Model?.SupportsThinking == true;
-    public bool SupportsTools => Model?.SupportsToolCalling == true;
-    public bool SupportsVision => Model?.SupportsVision == true;
+    public bool SupportsThinking => !IsSlidesUnsupported && Model?.SupportsThinking == true;
+    public bool SupportsTools => !IsSlidesUnsupported && Model?.SupportsToolCalling == true;
+    public bool SupportsVision => !IsSlidesUnsupported && Model?.SupportsVision == true;
+    public bool ShowActiveCheck => IsActive && !IsSlidesUnsupported;
+    public double RowOpacity => IsSlidesUnsupported ? 0.45 : 1.0;
 
     public static ModelSelectorRow ForHeader(string text) => new() { HeaderText = text };
     public static ModelSelectorRow ForEmpty(string text) => new() { EmptyText = text };
 
-    public static ModelSelectorRow ForModel(IChatProvider provider, ProviderModel model, bool isActive) =>
-        new() { Provider = provider, Model = model, IsActive = isActive };
+    public static ModelSelectorRow ForModel(
+        IChatProvider provider, ProviderModel model, bool isActive, bool isSlidesUnsupported = false) =>
+        new() { Provider = provider, Model = model, IsActive = isActive, IsSlidesUnsupported = isSlidesUnsupported };
 
     // ---- construction ------------------------------------------------------
 
     /// <param name="showingOtherSide">Show the models across the Chat boundary
     /// <em>instead of</em> the current side's, not in addition to them.</param>
     public static ModelSelectorList Build(
-        ProviderRegistry registry, ChatViewModel chat, string? query, bool showingOtherSide = false)
+        ProviderRegistry registry, ChatViewModel chat, string? query, bool showingOtherSide = false,
+        IReadOnlySet<string>? slidesAllowedModels = null)
     {
         query = query?.Trim() ?? string.Empty;
 
@@ -87,7 +94,8 @@ public sealed class ModelSelectorRow
         var topModes = ModesInChatFamily(currentMode);
         foreach (var mode in topModes)
             AddSection(thisSideRows, providers.Where(p => p.ToAppMode() == mode),
-                mode, query, activeProviderId, activeModelId);
+                mode, query, activeProviderId, activeModelId,
+                mode == AppMode.Chat ? slidesAllowedModels : null);
 
         // Far side = the modes across the Chat boundary. The split mirrors
         // CrossesChatBoundary exactly, so every row over there costs a new
@@ -163,7 +171,8 @@ public sealed class ModelSelectorRow
         AppMode mode,
         string query,
         string? activeProviderId,
-        string? activeModelId)
+        string? activeModelId,
+        IReadOnlySet<string>? slidesAllowedModels = null)
     {
         var addedHeader = false;
 
@@ -192,7 +201,9 @@ public sealed class ModelSelectorRow
             {
                 var isActive = string.Equals(provider.Id, activeProviderId, StringComparison.Ordinal)
                                && string.Equals(model.Id, activeModelId, StringComparison.Ordinal);
-                rows.Add(ForModel(provider, model, isActive));
+                var slidesUnsupported = slidesAllowedModels is not null
+                                        && !slidesAllowedModels.Contains(model.MolaGptModelKey);
+                rows.Add(ForModel(provider, model, isActive, slidesUnsupported));
             }
         }
     }

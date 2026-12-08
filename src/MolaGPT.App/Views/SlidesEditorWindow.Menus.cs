@@ -91,7 +91,8 @@ internal sealed partial class SlidesEditorWindow
         {
             var first = new List<MenuEntry>();
             if (text) first.Add(new("编辑文字", () => _ = Guard(() => BeginTextEditAsync(single!))));
-            if (!_doc.ConversationDeleted) first.Add(new("让 MolaGPT 修改", () => _ = Guard(OpenAiDialogAsync)));
+            if (!_doc.ConversationDeleted && !string.IsNullOrWhiteSpace(_doc.Conversation))
+                first.Add(new("让 MolaGPT 修改", () => _ = Guard(OpenAiDialogAsync)));
             first.Add(new("剪切", () => { CopySelection(); DeleteSelection(); }));
             first.Add(new("复制", CopySelection));
             first.Add(new("粘贴", () => _ = Guard(PasteAsync), canPaste));

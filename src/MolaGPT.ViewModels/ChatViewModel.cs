@@ -236,6 +236,10 @@ public sealed partial class ChatViewModel : ObservableObject
     private readonly ConversationRepository? _conversationRepo;
     private readonly PersonaListViewModel? _personas;
     private readonly SettingsRepository? _settingsRepo;
+    public StreamRunRepository? StreamRunRepo { get; set; }
+    internal ProviderRegistry Providers => _providers;
+    internal MessageRepository? MessageRepo => _messageRepo;
+    internal ConversationRepository? ConversationRepo => _conversationRepo;
     private CancellationTokenSource? _navigation;
     internal CancellationToken NavigationToken => _navigation?.Token ?? CancellationToken.None;
 
@@ -628,7 +632,7 @@ public sealed partial class ChatViewModel : ObservableObject
                 activeRows.Reverse();
 
                 var spend = new ConversationSpendCalculator.Accumulator();
-                var messages = PrepareMessageSnapshot(activeRows, conversationId, spend);
+                var messages = PrepareMessageSnapshot(activeRows, conversationId, spend, StreamRunRepo);
                 ApplyBranchMetadata(messages, allRows);
                 foreach (var row in allRows)
                     if (!activeIds.Contains(row.Id)) spend.Add(row.Meta);
@@ -738,7 +742,7 @@ public sealed partial class ChatViewModel : ObservableObject
     }
 
     private static List<PreparedMessage> PrepareMessageSnapshot(IReadOnlyList<MessageRow> rows, string conversationId,
-        ConversationSpendCalculator.Accumulator? spend = null)
+        ConversationSpendCalculator.Accumulator? spend = null, StreamRunRepository? streamRunRepo = null)
     {
         var prepared = new List<PreparedMessage>(rows.Count);
         var workspaceContext = PythonArtifactMarkdownRewriter.CreateWorkspaceContext(conversationId);
@@ -795,6 +799,14 @@ public sealed partial class ChatViewModel : ObservableObject
             string? compactionReason = null;
             ChatRequestError? requestError = null;
             JsonObject? serverSubagents = null;
+            string? streamRunId = null;
+            string? streamRunStatus = null;
+            long streamRunStartedAt = 0;
+            var streamRunIsRegen = false;
+            var streamRunIsContinue = false;
+            string? streamRunModelId = null;
+            string? streamRunModelLabel = null;
+            var isStopPending = false;
             if (!string.IsNullOrEmpty(row.Meta))
             {
                 try
@@ -828,14 +840,39 @@ public sealed partial class ChatViewModel : ObservableObject
                     (toolCalls, thinkingSegments) = InferMissingTimelineIndexes(toolCalls, thinkingSegments);
                     if (doc.RootElement.TryGetProperty("error", out var error) && error.ValueKind == JsonValueKind.Object)
                         requestError = error.Deserialize<ChatRequestError>();
+                    if (doc.RootElement.TryGetProperty("stream_run", out var sr) && sr.ValueKind == JsonValueKind.Object)
+                    {
+                        streamRunId = ReadString(sr, "id");
+                        streamRunStatus = ReadString(sr, "status");
+                        if (sr.TryGetProperty("started_at", out var saNode) && saNode.ValueKind == JsonValueKind.Number
+                            && saNode.TryGetInt64(out var saVal))
+                            streamRunStartedAt = saVal;
+                        streamRunIsRegen = sr.TryGetProperty("regen", out var rgNode) && rgNode.ValueKind == JsonValueKind.True;
+                        streamRunIsContinue = sr.TryGetProperty("continue", out var ctNode) && ctNode.ValueKind == JsonValueKind.True;
+                        streamRunModelId = ReadString(sr, "model");
+                        streamRunModelLabel = ReadString(sr, "model_label");
+                    }
                     wasStopped = doc.RootElement.TryGetProperty("stopped", out var st)
                                  && st.ValueKind == JsonValueKind.True;
+                    var isUnsettledOfficialRun = !string.IsNullOrWhiteSpace(streamRunId)
+                        && string.Equals(streamRunStatus, "streaming", StringComparison.Ordinal);
                     if (doc.RootElement.TryGetProperty("streaming", out var streaming)
-                        && streaming.ValueKind == JsonValueKind.True)
+                        && streaming.ValueKind == JsonValueKind.True
+                        && !isUnsettledOfficialRun)
                     {
                         wasStopped = true;
                         toolCalls = toolCalls?.Select(tool => tool.Status is "preparing" or "running"
                             ? tool with { Status = "cancelled" } : tool).ToArray();
+                    }
+                    if (isUnsettledOfficialRun)
+                    {
+                        wasStopped = false;
+                        if ((streamRunIsRegen || streamRunIsContinue) && retryAttempts is { Count: >= 2 }
+                            && retryCurrent == retryAttempts.Count - 1)
+                        {
+                            retryAttempts = retryAttempts.Take(retryAttempts.Count - 1).ToArray();
+                            retryCurrent = retryAttempts.Count - 1;
+                        }
                     }
                     retryAttempts = RestoreCurrentRetryAttemptState(
                         retryAttempts,
@@ -854,15 +891,65 @@ public sealed partial class ChatViewModel : ObservableObject
                 catch (JsonException) { }
             }
 
+            var visibleContent = split.Visible;
+            if (!string.IsNullOrWhiteSpace(streamRunId)
+                && string.Equals(streamRunStatus, "streaming", StringComparison.Ordinal)
+                && streamRunRepo?.Get(streamRunId) is { } cp)
+            {
+                if (!string.IsNullOrEmpty(cp.Content))
+                    visibleContent = cp.Content;
+                if (!string.IsNullOrWhiteSpace(cp.Thinking))
+                    thinkingText = cp.Thinking;
+                if (!string.IsNullOrWhiteSpace(cp.ThinkingSegmentsJson))
+                {
+                    try
+                    {
+                        using var segDoc = JsonDocument.Parse("{\"thinking_segments\":" + cp.ThinkingSegmentsJson + "}");
+                        var parsedSegs = ParseThinkingSegments(segDoc.RootElement);
+                        if (parsedSegs is { Count: > 0 }) thinkingSegments = parsedSegs;
+                    }
+                    catch (JsonException) { }
+                }
+                if (!string.IsNullOrWhiteSpace(cp.ToolCallsJson))
+                {
+                    try
+                    {
+                        using var toolDoc = JsonDocument.Parse("{\"tool_calls\":" + cp.ToolCallsJson + "}");
+                        var parsedTools = ParseToolCalls(toolDoc.RootElement);
+                        if (parsedTools is { Count: > 0 }) toolCalls = parsedTools;
+                    }
+                    catch (JsonException) { }
+                }
+                if (!string.IsNullOrWhiteSpace(cp.SourcesJson))
+                {
+                    try
+                    {
+                        using var srcDoc = JsonDocument.Parse("{\"sources\":" + cp.SourcesJson + "}");
+                        var parsedSources = ParseSources(srcDoc.RootElement);
+                        if (parsedSources is { Count: > 0 }) sources = parsedSources;
+                    }
+                    catch (JsonException) { }
+                }
+                if (!string.IsNullOrWhiteSpace(cp.SubagentsJson))
+                {
+                    try
+                    {
+                        if (JsonNode.Parse(cp.SubagentsJson) is JsonObject saObj)
+                            serverSubagents = Core.Chat.ServerSubagents.Finish(saObj);
+                    }
+                    catch (JsonException) { }
+                }
+                isStopPending = cp.StopRequested;
+            }
+
             if (row.Role == ChatMessage.RoleAssistant && sources is { Count: > 0 })
                 lastKnownSources = sources;
             else if (row.Role == ChatMessage.RoleAssistant
                      && sources is null
                      && lastKnownSources is { Count: > 0 }
-                     && row.Content.Contains("<ref", StringComparison.OrdinalIgnoreCase))
+                     && visibleContent.Contains("<ref", StringComparison.OrdinalIgnoreCase))
                 sources = lastKnownSources;
 
-            var visibleContent = split.Visible;
             if (row.Role == ChatMessage.RoleAssistant)
             {
                 var rewriteContexts = new List<PythonArtifactMarkdownRewriter.ArtifactContext>(
@@ -906,7 +993,11 @@ public sealed partial class ChatViewModel : ObservableObject
                 row.ParentId)
             {
                 ArtifactRefs = artifactRefs, FinishReason = finishReason, Subagents = serverSubagents,
-                RequestError = requestError, RoutesModelKey = routesModelKey
+                RequestError = requestError, RoutesModelKey = routesModelKey,
+                StreamRunId = streamRunId, StreamRunStatus = streamRunStatus, StreamRunStartedAt = streamRunStartedAt,
+                StreamRunIsRegen = streamRunIsRegen, StreamRunIsContinue = streamRunIsContinue,
+                StreamRunModelId = streamRunModelId, StreamRunModelLabel = streamRunModelLabel,
+                IsStopPending = isStopPending
             });
         }
 
@@ -957,7 +1048,15 @@ public sealed partial class ChatViewModel : ObservableObject
             CompactionTokensBefore = prepared.CompactionTokensBefore,
             CompactionReason = prepared.CompactionReason,
             CompactionTokensAfter = prepared.CompactionTokensAfter,
-            AutoCollapseThinkingOnComplete = AutoCollapseThinking
+            AutoCollapseThinkingOnComplete = AutoCollapseThinking,
+            StreamRunId = prepared.StreamRunId,
+            StreamRunStatus = prepared.StreamRunStatus,
+            StreamRunStartedAt = prepared.StreamRunStartedAt,
+            StreamRunIsRegen = prepared.StreamRunIsRegen,
+            StreamRunIsContinue = prepared.StreamRunIsContinue,
+            StreamRunModelId = prepared.StreamRunModelId,
+            StreamRunModelLabel = prepared.StreamRunModelLabel,
+            IsStopPending = prepared.IsStopPending
         };
         vm.SetRequestError(prepared.RequestError);
         if (prepared.BranchSiblingIds is { Count: > 1 } branchIds)
@@ -1017,6 +1116,14 @@ public sealed partial class ChatViewModel : ObservableObject
         public string? RoutesModelKey { get; init; }
         public ChatRequestError? RequestError { get; init; }
         public JsonObject? Subagents { get; init; }
+        public string? StreamRunId { get; init; }
+        public string? StreamRunStatus { get; init; }
+        public long StreamRunStartedAt { get; init; }
+        public bool StreamRunIsRegen { get; init; }
+        public bool StreamRunIsContinue { get; init; }
+        public string? StreamRunModelId { get; init; }
+        public string? StreamRunModelLabel { get; init; }
+        public bool IsStopPending { get; init; }
     }
 
     /// <summary>

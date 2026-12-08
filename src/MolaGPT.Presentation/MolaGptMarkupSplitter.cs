@@ -400,11 +400,30 @@ public static partial class MolaGptMarkupSplitter
     {
         var merged = new List<MarkupUnit>(units.Count);
         var calls = new Dictionary<string, int>(StringComparer.Ordinal);
-        foreach (var original in units)
+        for (var i = 0; i < units.Count; i++)
         {
+            var original = units[i];
             var attrs = CallAttributes(original);
             if (attrs?.GetValueOrDefault("data-tool-call") is not { Length: > 0 } id)
             {
+                // Python code and output may omit the ID carried by the adjacent running status.
+                if (original is { Kind: MarkupUnitKind.DsAnalysis, Tag: "python" }
+                    && i > 0 && merged.LastOrDefault() is
+                        { Kind: MarkupUnitKind.ToolStatus, ToolVariant: Variant.Analyzing, ToolName: "execute_python_code" } status
+                    && status.SourceOffset == units[i - 1].SourceOffset)
+                {
+                    merged[^1] = status with
+                    {
+                        Kind = original.Kind,
+                        Tag = original.Tag,
+                        Inner = original.Inner,
+                        RawInner = original.RawInner,
+                        IsClosed = original.IsClosed,
+                        AnalysisPhase = original.AnalysisPhase
+                    };
+                    continue;
+                }
+
                 if (original.Kind != MarkupUnitKind.Markdown || HasVisibleActivity(original.Source))
                     ReleasePresentation(merged);
                 merged.Add(original);

@@ -574,7 +574,9 @@ public sealed class MarkdownTextBlock : Avalonia.Controls.SelectableTextBlock
                 case LinkInline link:
                 {
                     var start = _cursor;
-                    var span = new Span { Foreground = AccentBrush, TextDecorations = Avalonia.Media.TextDecorations.Underline };
+                    var span = new Span { TextDecorations = Avalonia.Media.TextDecorations.Underline };
+                    // An explicit null foreground suppresses the inherited text colour.
+                    if (AccentBrush is { } accent) span.Foreground = accent;
                     Append(span.Inlines, link, style, weight, strike);
                     target.Add(span);
                     Track(link.Url, start);
