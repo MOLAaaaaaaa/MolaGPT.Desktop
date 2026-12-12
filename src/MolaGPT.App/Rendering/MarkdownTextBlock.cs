@@ -133,6 +133,7 @@ public sealed class MarkdownTextBlock : Avalonia.Controls.SelectableTextBlock
     private readonly record struct LinkSpan(int Start, int Length, string Url);
 
     private readonly List<LinkSpan> _links = new();
+    private List<(int Start, int End)>? _codeSpans;
 
     /// <summary>The same links as drawn rectangles, in this control's
     /// coordinates. Filled after every layout pass; the only thing a pointer
@@ -232,6 +233,34 @@ public sealed class MarkdownTextBlock : Avalonia.Controls.SelectableTextBlock
         var size = base.ArrangeOverride(finalSize);
         UpdateLinkRects();
         return size;
+    }
+
+    protected override void RenderTextLayout(DrawingContext context, Point origin)
+    {
+        // Run.Background 会盖住 Avalonia 先画的选区。只在未选中的代码下方画底色。
+        if (_codeSpans is { Count: > 0 } && CodeBackground is { } background)
+        {
+            var from = Math.Min(SelectionStart, SelectionEnd);
+            var to = Math.Max(SelectionStart, SelectionEnd);
+            var offset = new Vector(origin.X, origin.Y);
+            foreach (var (start, end) in _codeSpans)
+            {
+                if (from == to || to <= start || from >= end)
+                    DrawBackground(start, end);
+                else
+                {
+                    if (start < from) DrawBackground(start, from);
+                    if (to < end) DrawBackground(to, end);
+                }
+            }
+
+            void DrawBackground(int start, int end)
+            {
+                foreach (var rect in TextLayout.HitTestTextRange(start, end - start))
+                    context.FillRectangle(background, rect.Translate(offset));
+            }
+        }
+        base.RenderTextLayout(context, origin);
     }
 
     protected override void OnPointerMoved(PointerEventArgs e)
@@ -352,13 +381,12 @@ public sealed class MarkdownTextBlock : Avalonia.Controls.SelectableTextBlock
 
     /// <summary>Same run, different text and colour. Everything the inline
     /// builders set has to come across, or the tail of a bold sentence loses its
-    /// weight and a code span loses its tint.</summary>
+    /// weight and a code span loses its monospace font.</summary>
     private static Run CopyRun(Run source, string text, IBrush? foreground) => new(text)
     {
         FontFamily = source.FontFamily,
         FontStyle = source.FontStyle,
         FontWeight = source.FontWeight,
-        Background = source.Background,
         TextDecorations = source.TextDecorations,
         Foreground = foreground
     };
@@ -388,6 +416,7 @@ public sealed class MarkdownTextBlock : Avalonia.Controls.SelectableTextBlock
         // inert than pointing at where it used to be.
         _links.Clear();
         _linkRects.Clear();
+        _codeSpans?.Clear();
         _cursor = 0;
 
         var source = Markdown;
@@ -432,6 +461,7 @@ public sealed class MarkdownTextBlock : Avalonia.Controls.SelectableTextBlock
             // Never let a malformed fragment blank a row mid-stream.
             target.Clear();
             _links.Clear();
+            _codeSpans?.Clear();
             _cursor = 0;
             Add(target, new Run(source), source.Length);
             _containsInlineMath = false;
@@ -544,7 +574,8 @@ public sealed class MarkdownTextBlock : Avalonia.Controls.SelectableTextBlock
                     // table of library names is most of the cell — the original
                     // marks code with the tinted background alone.
                     var run = new Run(code.Content) { FontFamily = MonoFamily() };
-                    if (CodeBackground is { } background) run.Background = background;
+                    if (CodeBackground is not null && code.Content.Length > 0)
+                        (_codeSpans ??= []).Add((_cursor, _cursor + code.Content.Length));
                     Add(target, Style(run, style, weight, strike), code.Content.Length);
                     break;
                 }

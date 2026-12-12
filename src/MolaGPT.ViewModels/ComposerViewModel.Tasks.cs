@@ -122,7 +122,9 @@ public sealed partial class ComposerViewModel
         // The provider running this turn, which the picker may no longer show.
         if (TemplateProvider(stream.ConversationId) is not { } agent) return;
 
+        text = WithQuote(Quote, text);
         Text = string.Empty;
+        Quote = null;
         var item = new PendingInjectionViewModel(text, followUp);
         stream.Injections.Add(item);
         PendingInjections.Add(item);

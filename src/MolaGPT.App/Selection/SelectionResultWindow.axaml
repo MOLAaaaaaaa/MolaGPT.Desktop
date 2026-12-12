@@ -212,11 +212,12 @@
         <Grid ColumnDefinitions="Auto,Auto,Auto,*,Auto,Auto,Auto" ColumnSpacing="6">
           <Border Name="BadgeBox" Width="22" Height="22" CornerRadius="{DynamicResource Radius.Sm}" VerticalAlignment="Center"
                   Background="{DynamicResource Brush.Primary.Tint}" IsVisible="False">
-            <Path Name="BadgeIcon" Width="13" Height="13" Stretch="Uniform"
+            <Path Width="13" Height="13" Stretch="Uniform"
                   Stroke="{DynamicResource Brush.Primary}" StrokeThickness="1.5"
-                  StrokeLineCap="Round" StrokeJoin="Round" />
+                  StrokeLineCap="Round" StrokeJoin="Round"
+                  Data="M13.5 9.5a1.5 1.5 0 0 0 1.5-1.5V4a1.5 1.5 0 0 0-1.5-1.5h-11A1.5 1.5 0 0 0 1 4v4a1.5 1.5 0 0 0 1.5 1.5H4v3l3.5-3h6z" />
           </Border>
-          <TextBlock Name="ActionTitle" Grid.Column="1" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center" IsVisible="False" />
+          <TextBlock Name="ActionTitle" Grid.Column="1" Text="问 AI" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center" IsVisible="False" />
 
           <!-- 模式分段切换（翻译 / 解释 / 问 AI） -->
           <Border Name="ModeTabs" Grid.Column="0" Grid.ColumnSpan="2" VerticalAlignment="Center"
@@ -270,6 +271,8 @@
           </Grid>
         </Border>
       </Expander>
+      <TextBlock Name="SourceNotice" Grid.Row="1" Margin="16,10,16,0" IsVisible="False" FontSize="12.5"
+                 Foreground="{DynamicResource Brush.Text.Muted}" TextWrapping="Wrap" />
 
       <!-- 回答区 -->
       <ScrollViewer Name="AnswerScroll" Grid.Row="2" Padding="16,10,16,4" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
@@ -312,20 +315,32 @@
       </Border>
 
       <!-- 回答动作行 -->
-      <StackPanel Name="ActionRow" Grid.Row="5" IsVisible="False" Orientation="Horizontal" Spacing="2" Margin="11,4,11,0">
-        <Button Classes="actionchip" Click="OnCopy" AutomationProperties.Name="复制回答">
+      <WrapPanel Name="ActionRow" Grid.Row="5" Orientation="Horizontal" ItemSpacing="2" Margin="11,4,11,0">
+        <Button Name="CopyAnswerButton" IsVisible="False" Classes="actionchip" Click="OnCopy" AutomationProperties.Name="复制回答">
           <StackPanel Orientation="Horizontal" Spacing="5">
             <TextBlock Classes="icon" Text="&#xE8C8;" FontSize="11" VerticalAlignment="Center" />
             <TextBlock Name="CopyLabel" Text="复制回答" FontSize="12" VerticalAlignment="Center" />
           </StackPanel>
         </Button>
-        <Button Name="RegenerateButton" Classes="actionchip" Click="OnRegenerate" AutomationProperties.Name="重新生成">
+        <Button Name="ReplaceButton" Classes="actionchip" Click="OnReplace" IsVisible="False" AutomationProperties.Name="替换原文">
+          <StackPanel Orientation="Horizontal" Spacing="5">
+            <TextBlock Classes="icon" Text="&#xE8AC;" FontSize="11" VerticalAlignment="Center" />
+            <TextBlock Text="替换原文" FontSize="12" VerticalAlignment="Center" />
+          </StackPanel>
+        </Button>
+        <Button Name="RegenerateButton" IsVisible="False" Classes="actionchip" Click="OnRegenerate" AutomationProperties.Name="重新生成">
           <StackPanel Orientation="Horizontal" Spacing="5">
             <TextBlock Classes="icon" Text="&#xE72C;" FontSize="11" VerticalAlignment="Center" />
             <TextBlock Text="重新生成" FontSize="12" VerticalAlignment="Center" />
           </StackPanel>
         </Button>
-      </StackPanel>
+        <Button Classes="actionchip" Click="OnContinue" AutomationProperties.Name="在 MolaGPT 中继续">
+          <StackPanel Orientation="Horizontal" Spacing="5">
+            <TextBlock Classes="icon" Text="&#xE8A7;" FontSize="11" VerticalAlignment="Center" />
+            <TextBlock Text="在 MolaGPT 中继续" FontSize="12" VerticalAlignment="Center" />
+          </StackPanel>
+        </Button>
+      </WrapPanel>
 
       <!-- 追问与模型/推理控制栏（与主聊 composer 同构） -->
       <Border Name="ComposerBox" Grid.Row="6" Classes="composerbox" Margin="12,6,12,10"

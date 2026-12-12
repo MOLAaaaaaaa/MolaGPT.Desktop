@@ -104,9 +104,30 @@
     <ControlTemplate x:Key="PAGE_Chat.Content" x:DataType="vm:SettingsViewModel">
       <StackPanel>
       <TextBlock Classes="pagetitle" Text="对话" />
-      <TextBlock Classes="pagesubtitle" Text="输入习惯、回答的显示方式、会话标题与画布。" />
+      <TextBlock Classes="pagesubtitle" Text="默认模型、输入习惯、回答的显示方式、会话标题与画布。" />
 
-      <TextBlock Classes="section" Text="输入" Margin="2,4,2,8" />
+      <TextBlock Classes="section" Text="模型" Margin="2,4,2,8" />
+      <Border Classes="settingscard">
+        <Grid Classes="settingrow" ColumnDefinitions="220,*">
+          <StackPanel Grid.Column="0" Margin="0,0,20,0" VerticalAlignment="Center">
+            <TextBlock Classes="rowtitle" Text="默认模型" />
+            <TextBlock Classes="hint" Text="打开 MolaGPT 时选中的模型。" />
+          </StackPanel>
+          <ComboBox Grid.Column="1" Classes="settingsinput"
+                    HorizontalAlignment="Stretch" VerticalAlignment="Center"
+                    ItemsSource="{Binding StartupModels}"
+                    SelectedItem="{Binding SelectedStartupModel, Mode=TwoWay}"
+                    AutomationProperties.Name="默认模型">
+            <ComboBox.ItemTemplate>
+              <DataTemplate x:DataType="vm:TitleProviderModelOption">
+                <TextBlock Text="{Binding Label}" TextTrimming="CharacterEllipsis" />
+              </DataTemplate>
+            </ComboBox.ItemTemplate>
+          </ComboBox>
+        </Grid>
+      </Border>
+
+      <TextBlock Classes="section" Text="输入" />
       <Border Classes="settingscard">
         <Grid Classes="settingrow" ColumnDefinitions="*,Auto">
           <StackPanel Grid.Column="0" Margin="0,0,20,0">
@@ -124,7 +145,7 @@
         <Grid Classes="settingrow" ColumnDefinitions="*,Auto">
           <StackPanel Grid.Column="0" Margin="0,0,20,0">
             <TextBlock Classes="rowtitle" Text="思考结束后自动收起" />
-            <TextBlock Classes="hint" Text="模型思考完成后，把思考过程折叠起来，只留正式回答。" />
+            <TextBlock Classes="hint" Text="模型思考完成后，自动折叠思考过程。" />
           </StackPanel>
           <ToggleButton Grid.Column="1" Name="PART_AutoCollapseThinking"
                         Classes="settingtoggle"
@@ -510,6 +531,22 @@
               <TextBox Grid.Column="1" Classes="settingsinput" VerticalAlignment="Center" IsReadOnly="True" Text="{Binding SelectionHotkeyLabel}" KeyDown="OnSelectionHotkeyKeyDown" PlaceholderText="点击后按下组合键" AutomationProperties.Name="划词快捷键" />
             </Grid>
             <TextBlock Classes="hint" Margin="16,0,16,12" Text="{Binding SelectionHotkeyStatus}" IsVisible="{Binding SelectionHasHotkeyError}" TextWrapping="Wrap" Foreground="{DynamicResource Brush.Warning.Foreground}" />
+            <Border Classes="divider" />
+            <Grid Classes="settingrow" ColumnDefinitions="*,300">
+              <StackPanel Margin="0,0,20,0" VerticalAlignment="Center">
+                <TextBlock Classes="rowtitle" Text="快捷键执行" />
+                <TextBlock Classes="hint" Text="按下快捷键后直接执行的操作。" />
+              </StackPanel>
+              <ComboBox Grid.Column="1" Classes="settingsinput" HorizontalAlignment="Stretch" VerticalAlignment="Center"
+                        x:CompileBindings="False"
+                        SelectedValue="{Binding SelectionHotkeyAction, Mode=TwoWay}"
+                        SelectedValueBinding="{Binding Tag}" AutomationProperties.Name="快捷键执行">
+                <ComboBoxItem Content="显示工具条" Tag="toolbar" />
+                <ComboBoxItem Content="翻译" Tag="translate" />
+                <ComboBoxItem Content="解释" Tag="explain" />
+                <ComboBoxItem Content="问 AI" Tag="ask" />
+              </ComboBox>
+            </Grid>
           </StackPanel>
         </Border>
         <TextBlock Classes="section" Text="模型与翻译" />
@@ -541,7 +578,7 @@
             <Grid Classes="settingrow" ColumnDefinitions="*,Auto">
               <StackPanel Margin="0,0,20,0">
                 <TextBlock Classes="rowtitle" Text="使用剪贴板取词" />
-                <TextBlock Classes="hint" TextWrapping="Wrap" Text="快捷键取词失败时将尝试使用剪贴板取词。" />
+                <TextBlock Classes="hint" TextWrapping="Wrap" Text="读不到选区的应用里，按快捷键或点工具条时通过复制取词。" />
               </StackPanel>
               <ToggleButton Grid.Column="1" Classes="settingtoggle" IsChecked="{Binding SelectionClipboardFallback, Mode=TwoWay}" AutomationProperties.Name="使用剪贴板取词" />
             </Grid>
@@ -2340,7 +2377,7 @@
                   <Grid ColumnDefinitions="Auto,Auto,*,Auto" ColumnSpacing="8">
                     <TextBlock Classes="icon" Text="&#xE71B;" FontSize="12"
                                Foreground="{DynamicResource Brush.Primary.Hover}" VerticalAlignment="Center" />
-                    <TextBlock Grid.Column="1" Name="PART_DeepSeekLinkedPrefix" Text="已关联模型服务"
+                    <TextBlock Grid.Column="1" Name="PART_DeepSeekLinkedPrefix" Text="已关联已有模型服务配置"
                                FontSize="13" Foreground="{DynamicResource Brush.Text.Secondary}"
                                VerticalAlignment="Center" />
                     <Panel Grid.Column="2" VerticalAlignment="Center">
@@ -2400,12 +2437,27 @@
             </StackPanel>
           </StackPanel>
         </Border>
+        <StackPanel Name="PART_BuiltinSearchPreference" IsVisible="False">
+          <TextBlock Classes="section" Text="模型内置搜索" />
+          <Border Classes="settingscard">
+            <Grid Classes="settingrow" ColumnDefinitions="*,Auto">
+              <StackPanel Grid.Column="0" Margin="0,0,20,0">
+                <TextBlock Classes="rowtitle" Text="优先使用模型内置搜索" />
+                <TextBlock Classes="hint" Text="开启后将优先使用模型内置搜索功能（例如 DeepSeek 服务端搜索）。" />
+              </StackPanel>
+              <ToggleButton Grid.Column="1" Classes="settingtoggle"
+                            IsChecked="{Binding PreferBuiltinSearch, Mode=TwoWay}"
+                            VerticalAlignment="Center" />
+            </Grid>
+          </Border>
+        </StackPanel>
         <Grid Name="PART_BuiltinSearchTipRow" ColumnDefinitions="Auto,*,Auto" ColumnSpacing="6"
               Margin="2,-4,2,0" IsVisible="False">
           <TextBlock Classes="icon" Text="&#xE946;" FontSize="12"
                      Foreground="{DynamicResource Brush.Text.Muted}" VerticalAlignment="Center" />
-          <TextBlock Grid.Column="1" Name="PART_BuiltinSearchTipText" Classes="hint"
-                     Margin="0" VerticalAlignment="Center" />
+          <TextBlock Grid.Column="1" Name="PART_BuiltinSearchTipText"
+                     FontSize="{DynamicResource Font.Size.Small}" Foreground="{DynamicResource Brush.Text.Muted}"
+                     TextWrapping="Wrap" VerticalAlignment="Center" />
           <Button Grid.Column="2" Name="PART_OpenBuiltinSearchProviders" Classes="textlink"
                   VerticalAlignment="Center" />
         </Grid>
@@ -2428,7 +2480,10 @@
             </Grid>
             <Border Classes="divider" />
             <Grid Classes="settingrow" ColumnDefinitions="*,160">
-              <TextBlock Grid.Column="0" Classes="rowtitle" Text="网页正文字符上限" VerticalAlignment="Center" />
+              <StackPanel Grid.Column="0" Margin="0,0,20,0" VerticalAlignment="Center">
+                <TextBlock Classes="rowtitle" Text="网页正文字符上限" />
+                <TextBlock Classes="hint" Text="单个网页默认读取的最大正文字符数。建议适度设置，以减少上下文占用。" />
+              </StackPanel>
               <NumericUpDown Grid.Column="1" Name="PART_SearchMaxCharacters" Classes="settingsinput"
                               Value="{Binding WebPageMaxCharacters, Mode=TwoWay}"
                               Minimum="1000" Maximum="30000" Increment="1000" />
@@ -2440,7 +2495,10 @@
         <Border Classes="settingscard">
           <StackPanel>
             <Grid Classes="settingrow" ColumnDefinitions="*,160">
-              <TextBlock Grid.Column="0" Classes="rowtitle" Text="查询结果上限" VerticalAlignment="Center" />
+              <StackPanel Grid.Column="0" Margin="0,0,20,0" VerticalAlignment="Center">
+                <TextBlock Classes="rowtitle" Text="查询结果上限" />
+                <TextBlock Classes="hint" Text="单次查询返回的最大结果数。上限过高可能引入相关性较低的内容。" />
+              </StackPanel>
               <NumericUpDown Grid.Column="1" Name="PART_SearchMaxResults" Classes="settingsinput"
                               Value="{Binding WebSearchMaxResults, Mode=TwoWay}"
                               Minimum="1" Maximum="10" Increment="1" />

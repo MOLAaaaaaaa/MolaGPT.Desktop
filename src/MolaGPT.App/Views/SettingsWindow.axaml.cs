@@ -60,6 +60,7 @@ public partial class SettingsWindow : MolaContentWindow
     private readonly PiByokProviderFactory? _piByokProviderFactory;
     private readonly AgentRuntimeSetup _agentRuntime;
     private readonly BrowserBridgeStatusViewModel _browserBridge;
+    private readonly Avalonia.Threading.DispatcherTimer _browserRefreshTimer = new() { Interval = TimeSpan.FromSeconds(2) };
     /// <summary>Nav item → page, read from each item's <c>Tag</c> (the page's
     /// name). Group headings carry no tag and so never resolve to a page.</summary>
     private readonly Dictionary<ListBoxItem, StackPanel> _navPages = [];
@@ -208,6 +209,11 @@ public partial class SettingsWindow : MolaContentWindow
         _memoryPage = memoryPage;
         _storage = storage;
         _browserBridge = new BrowserBridgeStatusViewModel(webBridge);
+        // Kimi 的后台扩展可能要等到下一次 30 秒定时检查才会接入刚启动的服务。
+        _browserRefreshTimer.Tick += (_, _) =>
+        {
+            if (_browserBridge.IsWarn) _ = _browserBridge.CheckAsync();
+        };
 
         InitializeComponent();
         InitializeSearch();
@@ -275,6 +281,7 @@ public partial class SettingsWindow : MolaContentWindow
         _settings.ProviderConfigurationsChanged += providersChanged;
         Closed += (_, _) =>
         {
+            _browserRefreshTimer.Stop();
             _settings.PropertyChanged -= settingsChanged;
             _settings.SearchConfigurationChanged -= searchChanged;
             _settings.ProviderConfigurationsChanged -= providersChanged;
@@ -530,6 +537,7 @@ public partial class SettingsWindow : MolaContentWindow
         }
         // Opening the page is the question "does this work" — answer it without
         // making the user press 检测 first.
+        _browserRefreshTimer.IsEnabled = page == PAGE_Browser;
         if (page == PAGE_Browser)
         {
             _ = _browserBridge.CheckAsync();
@@ -747,9 +755,9 @@ public partial class SettingsWindow : MolaContentWindow
             PART_SearchMaxResults.Maximum = maxResults;
             PART_SearchProviderHint.Text = provider switch
             {
-                "molagpt" => "登录后可用，使用账户额度。",
-                "duckduckgo" => "免费使用，无需 API Key。",
-                "deepseek" => "按成功请求计费。",
+                "molagpt" => "MolaGPT 提供的搜索服务，登录 MolaGPT 账户后可用，将使用少量账户额度。",
+                "duckduckgo" => "免费使用的搜索服务，无需 API Key。",
+                "deepseek" => "DeepSeek 提供的搜索服务，按成功请求次数计费。",
                 _ => "需要 API Key。"
             };
             PART_SearchApiKey.PlaceholderText = provider == "duckduckgo" ? "无需 API Key" : "请输入 API Key";
@@ -806,6 +814,7 @@ public partial class SettingsWindow : MolaContentWindow
                 BuiltinWebSearch.DetectVendor(entry.BaseUrl) is not null);
             var hasActiveBuiltinSearch = chatProviders.Any(entry =>
                 entry.Enabled && BuiltinWebSearch.IsEnabledOnProvider(entry.Type, entry.BaseUrl, entry.BuiltinSearch));
+            PART_BuiltinSearchPreference.IsVisible = hasActiveBuiltinSearch;
             PART_BuiltinSearchTipRow.IsVisible = hasBuiltinSearchVendor;
             if (hasActiveBuiltinSearch)
             {

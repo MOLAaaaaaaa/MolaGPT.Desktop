@@ -73,6 +73,27 @@ public partial class SelectionToolbarWindow : Window
         ClearPressed();
         if (TryGetPlatformHandle() is { } handle && GetCapture() == handle.Handle) ReleaseCapture();
     }
+    internal void ShowActions() => ShowPanel(ActionsPanel);
+
+    internal void ShowOptions(string app)
+    {
+        ExcludeText.Text = $"在 {app} 中不自动弹出";
+        ShowPanel(OptionsPanel);
+    }
+
+    internal void ShowDone(string text)
+    {
+        DoneText.Text = text;
+        ShowPanel(DonePanel);
+    }
+
+    private void ShowPanel(Control panel)
+    {
+        ActionsPanel.IsVisible = panel == ActionsPanel;
+        OptionsPanel.IsVisible = panel == OptionsPanel;
+        DonePanel.IsVisible = panel == DonePanel;
+    }
+
     private void OnAction(object? sender, RoutedEventArgs e)
     {
         if (sender is Button { Tag: string action }) ActionRequested?.Invoke(action);

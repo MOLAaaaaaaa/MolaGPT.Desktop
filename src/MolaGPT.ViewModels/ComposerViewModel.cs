@@ -76,6 +76,35 @@ public sealed partial class ComposerViewModel : ObservableObject
         if (reference is not null) ArtifactReferences.Remove(reference);
     }
 
+    /// <summary>Text quoted from the transcript (「引用」). It goes out as a Markdown
+    /// blockquote ahead of what the user typed, so the model reads it in place and
+    /// every client shows it in the sent message.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasQuote), nameof(QuotePreview))]
+    private string? _quote;
+
+    public bool HasQuote => !string.IsNullOrEmpty(Quote);
+
+    /// <summary>The quote on one run of text: a blank line would otherwise take
+    /// the second of the card's two lines.</summary>
+    public string QuotePreview => string.Join(' ', (Quote ?? string.Empty).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+
+    public void SetQuote(string text)
+    {
+        Quote = text.Trim();
+        FocusRequested?.Invoke();
+    }
+
+    [RelayCommand]
+    private void ClearQuote() => Quote = null;
+
+    internal static string WithQuote(string? quote, string text)
+    {
+        if (string.IsNullOrEmpty(quote)) return text;
+        var lines = quote.ReplaceLineEndings("\n").Split('\n').Select(line => line.Length == 0 ? ">" : "> " + line);
+        return string.Join("\n", lines) + "\n\n" + text;
+    }
+
     /// <summary>Reads straight through to the settings toggle rather than keeping
     /// a local copy: a second field here silently drifted from the settings page,
     /// so flipping "按 Enter 直接发送消息" never reached the input box. Defaults to
@@ -242,6 +271,7 @@ public sealed partial class ComposerViewModel : ObservableObject
                     ExitSlidesMode();
                 PruneOrphanedArtifactContexts();
                 ArtifactReferences.Clear();
+                Quote = null;
                 _pendingMemoryOverride = null;
                 OnPropertyChanged(nameof(IsMemoryChipVisible));
                 OnPropertyChanged(nameof(MemoryOnForConversation));
@@ -361,6 +391,7 @@ public sealed partial class ComposerViewModel : ObservableObject
                 // 全局搜索服务商、登录状态（MolaGPT 搜索的可用性）、DeepSeek Key
                 // 都会改变下拉的内容与本次是否带上网抓取的配置。
                 if (e.PropertyName is nameof(SettingsViewModel.WebSearchProvider)
+                    or nameof(SettingsViewModel.PreferBuiltinSearch)
                     or nameof(SettingsViewModel.IsLoggedIn)
                     or nameof(SettingsViewModel.DeepSeekFetchEnabled)
                     or nameof(SettingsViewModel.WebFetchProvider))
@@ -1010,11 +1041,13 @@ public sealed partial class ComposerViewModel : ObservableObject
         var conversationId = _chat.ConversationId ?? CreateWebCompatibleConversationId();
         if (!isDirect && slidesMode is not null) _slidesConversation = conversationId;
         var artifactReferences = isDirect ? new List<ArtifactReferenceViewModel>() : ArtifactReferences.ToList();
+        // Read before ConversationId changes: a new conversation clears the quote.
+        var quote = isDirect ? null : Quote;
         _chat.ConversationId = conversationId;
         var userText = isDirect
             ? directPrompt!
-            : string.IsNullOrWhiteSpace(Text) && artifactReferences.Count > 0
-                ? "请在这一版的基础上继续完善。" : Text;
+            : WithQuote(quote, string.IsNullOrWhiteSpace(Text) && artifactReferences.Count > 0
+                ? "请在这一版的基础上继续完善。" : Text);
         var outgoingAttachments = isDirect ? new List<Attachment>() : Attachments.ToList();
         if (!await _chat.TrySaveAsync(() =>
         {
@@ -1071,6 +1104,7 @@ public sealed partial class ComposerViewModel : ObservableObject
         {
             Text = string.Empty;
             ArtifactReferences.Clear();
+            Quote = null;
             Attachments.Clear();
         }
         MessageSubmitted?.Invoke();
@@ -2862,7 +2896,7 @@ public sealed partial class ComposerViewModel : ObservableObject
                 _ = CompleteConversationTurnAsync(turn.ConversationId);
         }
         else if (turn.GenerateTitleOnCompletion && turn.CompletedSuccessfully && turn.TryBeginTitleGeneration())
-            _ = GenerateLocalConversationTitleAsync(turn);
+            _ = GenerateLocalConversationTitleAsync(turn.ConversationId, turn.ProviderId, turn.ModelId);
         if (turn.CompletedSuccessfully && failureMessage is null && !turn.IsRegeneration
             && turn.RoleStates is not null && AutoStorySummaryAsync is { } summarize)
             _ = summarize(turn.ConversationId, turn.ProviderId, turn.ModelId, CancellationToken.None);
@@ -2924,19 +2958,19 @@ public sealed partial class ComposerViewModel : ObservableObject
         }
     }
 
-    private async Task GenerateLocalConversationTitleAsync(BackgroundStreamTask streamContext)
+    public async Task GenerateLocalConversationTitleAsync(string conversationId, string? providerId, string? modelId)
     {
         if (LocalConversationTitleAsync is null) return;
 
         try
         {
             var title = await LocalConversationTitleAsync(
-                streamContext.ConversationId,
-                streamContext.ProviderId,
-                streamContext.ModelId,
+                conversationId,
+                providerId,
+                modelId,
                 CancellationToken.None);
             if (!string.IsNullOrWhiteSpace(title))
-                _chat.ApplyExternalConversationTitle(streamContext.ConversationId, title);
+                _chat.ApplyExternalConversationTitle(conversationId, title);
         }
         catch
         {

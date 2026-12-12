@@ -1,8 +1,11 @@
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
+using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Platform;
 using System.ComponentModel;
+using System.Runtime.InteropServices;
 using MolaGPT.App.Views;
 using MolaGPT.ViewModels;
 
@@ -26,13 +29,44 @@ internal sealed class TrayIconHost : IDisposable
     private readonly Action? _onWake;
     private readonly TrayIcon _icon = new();
     private readonly NativeMenu _menu = new();
+    private readonly NativeMenuItem _selectionPause;
     private Window? _window;
     private bool _allowExit;
     private bool _closePromptOpen;
     private bool _disposed;
 
     public event EventHandler? SettingsRequested;
-    public event EventHandler? AgentStatusRequested;
+    public event EventHandler? UpdateCheckRequested;
+    public event EventHandler? AboutRequested;
+
+    static TrayIconHost()
+    {
+        // 托盘菜单装在 Avalonia 另开的无边框窗口里，低延迟交换链画不出透明圆角，
+        // 所以圆角和描边交给 DWM。Windows 11 之前没有这个属性，菜单保持直角和自带描边。
+        TemplatedControl.TemplateAppliedEvent.AddClassHandler<MenuFlyoutPresenter>((presenter, _) =>
+        {
+            if (presenter.Parent is Window window) RoundMenuWindow(window, presenter);
+        });
+    }
+
+    private static void RoundMenuWindow(Window window, MenuFlyoutPresenter presenter)
+    {
+        var hwnd = window.TryGetPlatformHandle()!.Handle;
+        var round = DwmWindowCornerRound;
+        if (DwmSetWindowAttribute(hwnd, DwmWindowCornerPreference, ref round, sizeof(int)) != 0) return;
+
+        var border = ((ISolidColorBrush)presenter.FindResource(presenter.ActualThemeVariant, "Brush.Border")!).Color;
+        var colorRef = border.R | border.G << 8 | border.B << 16;
+        DwmSetWindowAttribute(hwnd, DwmBorderColor, ref colorRef, sizeof(int));
+        presenter.BorderThickness = default;
+    }
+
+    private const int DwmWindowCornerPreference = 33;
+    private const int DwmBorderColor = 34;
+    private const int DwmWindowCornerRound = 2;
+
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);
 
     public TrayIconHost(SettingsViewModel settings, Action? onWake = null)
     {
@@ -43,15 +77,24 @@ internal sealed class TrayIconHost : IDisposable
         _icon.Clicked += (_, _) => ShowWindow();
 
         _menu.Add(Item("打开 MolaGPT", ShowWindow));
+        _selectionPause = Item("暂停划词 1 小时", () => _settings.SelectionPausedUntil =
+            _settings.SelectionPausedUntil is null ? DateTimeOffset.Now.AddHours(1) : null);
+        _menu.Add(_selectionPause);
+        UpdateSelectionPause();
         _menu.Add(Item("设置", () =>
         {
             ShowWindow();
             SettingsRequested?.Invoke(this, EventArgs.Empty);
         }));
-        _menu.Add(Item("远程控制…", () =>
+        _menu.Add(Item("检查更新", () =>
         {
             ShowWindow();
-            AgentStatusRequested?.Invoke(this, EventArgs.Empty);
+            UpdateCheckRequested?.Invoke(this, EventArgs.Empty);
+        }));
+        _menu.Add(Item("关于", () =>
+        {
+            ShowWindow();
+            AboutRequested?.Invoke(this, EventArgs.Empty);
         }));
         _menu.Add(new NativeMenuItemSeparator());
         _menu.Add(Item("退出", Exit));
@@ -73,8 +116,18 @@ internal sealed class TrayIconHost : IDisposable
         UpdateVisibility();
     }
 
+    private void UpdateSelectionPause()
+    {
+        _selectionPause.IsVisible = _settings.SelectionEnabled;
+        _selectionPause.Header = _settings.SelectionPausedUntil is { } until
+            ? $"恢复划词（暂停至 {until:HH:mm}）"
+            : "暂停划词 1 小时";
+    }
+
     private void OnSettingsChanged(object? sender, PropertyChangedEventArgs e)
     {
+        if (e.PropertyName is nameof(SettingsViewModel.SelectionEnabled) or nameof(SettingsViewModel.SelectionPausedUntil))
+            UpdateSelectionPause();
         if (e.PropertyName != nameof(SettingsViewModel.EnableTrayIcon)) return;
         UpdateVisibility();
         if (!_settings.EnableTrayIcon && _window?.IsVisible == false) ShowWindow();

@@ -90,9 +90,13 @@ public sealed class ConversationTitleService
             var lastAssistant = window.LastOrDefault(message => message.Role == ChatMessage.RoleAssistant)?.Text;
             if (string.IsNullOrWhiteSpace(firstUser) || string.IsNullOrWhiteSpace(lastAssistant))
                 return null;
+            // The fallback title comes from the conversation's first question, which a
+            // conversation that starts with several exchanges has outside the window.
+            var firstStored = rows.First(message =>
+                string.Equals(message.Role, ChatMessage.RoleUser, StringComparison.OrdinalIgnoreCase)).Content;
             if (!string.Equals(
                     original.Title,
-                    ConversationTitleText.GenerateTitle(firstUser),
+                    ConversationTitleText.GenerateTitle(firstStored),
                     StringComparison.Ordinal))
             {
                 // A non-fallback title means the user (or another source) already

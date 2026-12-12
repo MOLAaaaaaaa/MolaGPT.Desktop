@@ -55,17 +55,23 @@ public sealed partial class ComposerViewModel
 
     public bool HasModelBuiltinSearch => ModelBuiltinSearchVendor is not null;
 
+    private bool IsBuiltinSearchPreferred => _settings?.PreferBuiltinSearch != false;
+
     private string? AvailableConversationSearchProvider
     {
         get
         {
             var selected = ConversationSearchProvider;
-            return selected is not null && IsSearchProviderConfigured(selected) ? selected : null;
+            if (selected is null || !IsSearchProviderConfigured(selected)) return null;
+            // 内置搜索已经是默认时，会话里记下的内置搜索与「默认」是同一个选择。
+            return IsBuiltinSearchPreferred && BuiltinWebSearch.IsBuiltinProviderId(selected) ? null : selected;
         }
     }
 
     public BuiltinSearchVendor? ActiveBuiltinSearchVendor =>
-        AvailableConversationSearchProvider is null ? ModelBuiltinSearchVendor : null;
+        AvailableConversationSearchProvider is { } selected
+            ? BuiltinWebSearch.IsBuiltinProviderId(selected) ? ModelBuiltinSearchVendor : null
+            : IsBuiltinSearchPreferred ? ModelBuiltinSearchVendor : null;
 
     public bool IsBuiltinSearchActive => ActiveBuiltinSearchVendor is not null;
 
@@ -106,7 +112,7 @@ public sealed partial class ComposerViewModel
     public string SearchProviderToolTip =>
         AvailableConversationSearchProvider is { } selected
             ? $"搜索服务：{SearchProviderLabel(selected)}"
-            : ModelBuiltinSearchVendor is { } vendor
+            : IsBuiltinSearchPreferred && ModelBuiltinSearchVendor is { } vendor
                 ? $"搜索服务：{BuiltinWebSearch.Label(vendor)} · 当前模型默认"
                 : $"搜索服务：{SearchProviderLabel(GlobalSearchProvider)} · 跟随设置";
 
@@ -115,10 +121,17 @@ public sealed partial class ComposerViewModel
         get
         {
             var selected = AvailableConversationSearchProvider;
-            var defaultChoice = ModelBuiltinSearchVendor is { } vendor
+            var builtinVendor = ModelBuiltinSearchVendor;
+            var defaultChoice = IsBuiltinSearchPreferred && builtinVendor is { } vendor
                 ? new SearchProviderChoice(null, BuiltinWebSearch.Label(vendor), "当前模型默认", true, selected is null)
                 : new SearchProviderChoice(null, "跟随设置", SearchProviderLabel(GlobalSearchProvider), true, selected is null);
             var choices = new List<SearchProviderChoice> { defaultChoice };
+            if (!IsBuiltinSearchPreferred && builtinVendor is { } builtin)
+            {
+                var builtinId = BuiltinWebSearch.ProviderId(builtin);
+                choices.Add(new SearchProviderChoice(
+                    builtinId, BuiltinWebSearch.Label(builtin), "当前模型自带", true, selected == builtinId));
+            }
 
             foreach (var (id, name) in SearchProviders)
             {
@@ -138,9 +151,11 @@ public sealed partial class ComposerViewModel
     }
 
     private bool IsSearchProviderConfigured(string id) =>
-        _settings is null
-            ? id == "duckduckgo"
-            : _settings.IsWebSearchProviderConfigured(id);
+        BuiltinWebSearch.TryParseProviderId(id, out var vendor)
+            ? ModelBuiltinSearchVendor == vendor
+            : _settings is null
+                ? id == "duckduckgo"
+                : _settings.IsWebSearchProviderConfigured(id);
 
     [RelayCommand]
     private void SelectSearchProvider(SearchProviderChoice? choice)
@@ -188,10 +203,14 @@ public sealed partial class ComposerViewModel
     }
 
     internal static string SearchProviderLabel(string? provider) =>
-        SearchProviders.FirstOrDefault(entry => entry.Id == provider).Name ?? "DuckDuckGo";
+        BuiltinWebSearch.TryParseProviderId(provider, out var vendor)
+            ? BuiltinWebSearch.Label(vendor)
+            : SearchProviders.FirstOrDefault(entry => entry.Id == provider).Name ?? "DuckDuckGo";
 
     private static string? NormalizeConversationSearchProvider(string? provider)
     {
+        if (BuiltinWebSearch.TryParseProviderId(provider, out var vendor))
+            return BuiltinWebSearch.ProviderId(vendor);
         var id = provider?.Trim().ToLowerInvariant();
         return SearchProviders.Any(entry => entry.Id == id) ? id : null;
     }

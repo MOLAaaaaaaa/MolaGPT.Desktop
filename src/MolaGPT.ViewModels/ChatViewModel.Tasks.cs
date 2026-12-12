@@ -384,6 +384,37 @@ public sealed partial class ChatViewModel
     // ---- branching into a new conversation ---------------------------------------
 
     /// <summary>
+    /// A conversation made from an exchange held outside the main window (the selection
+    /// assistant's): stored as it is, and marked out of sync so the first send seeds the
+    /// agent's empty transcript with these messages.
+    /// </summary>
+    public ConversationBranch? CreateConversation(string providerId, string modelId, string title, IReadOnlyList<ChatMessage> messages)
+    {
+        if (_conversationRepo is null || _messageRepo is null || messages.Count == 0) return null;
+        var id = ComposerViewModel.CreateWebCompatibleConversationId();
+        var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var row = new ConversationRow
+        {
+            Id = id,
+            Title = title,
+            ModelId = modelId,
+            ProviderId = providerId,
+            CreatedAt = now,
+            UpdatedAt = now,
+            RoleContextJson = RoleJson.Serialize(new ConversationRoleContext
+            {
+                NeedsHistorySync = true,
+                HistoryRevision = Guid.NewGuid().ToString("N")
+            })
+        };
+        _conversationRepo.CreateWithMessages(row, messages
+            .Select((message, index) => new MessageRow(
+                Guid.NewGuid().ToString("N"), id, message.Role, message.AsText(), null, now + index, null))
+            .ToList());
+        return new ConversationBranch(id, title, providerId, null, null);
+    }
+
+    /// <summary>
     /// Take the conversation up to <paramref name="message"/> into a conversation of
     /// its own, 「分支 · 原标题」: messages, working directory and agent transcript
     /// all copied, so the two go on independently.

@@ -356,8 +356,16 @@ public sealed partial class ChatViewModel : ObservableObject
             };
 
         ActivePersonaId = ResolveDefaultPersonaId();
+        _startupModelPending = _settingsRepo?.Get(SettingsViewModel.StartupModelIdKey) is not null;
         TryAutoPickActive();
     }
+
+    /// <summary>
+    /// Chat and Work register only after sign-in, well after the first auto-pick.
+    /// Until the user or a conversation chooses a model, the startup model takes
+    /// over as soon as it shows up.
+    /// </summary>
+    private bool _startupModelPending;
 
     /// <summary>
     /// False while 显示 MolaGPT 账号入口 is off. The sidebar then hides account
@@ -366,10 +374,17 @@ public sealed partial class ChatViewModel : ObservableObject
     /// </summary>
     public bool AccountProvidersAllowed { get; set; } = true;
 
-    /// <summary>If no provider is currently active, pick the first registered one.</summary>
+    /// <summary>If no provider is currently active, pick the startup model, or else
+    /// the first registered one.</summary>
     public void TryAutoPickActive()
     {
         if (ActiveProvider is not null && ActiveModel is not null) return;
+        if (ResolveStartupModel() is { } startup)
+        {
+            _startupModelPending = false;
+            SetActive(startup.Provider, startup.Model);
+            return;
+        }
         var first = _providers.Providers
             .FirstOrDefault(p => AccountProvidersAllowed || !MolaGptProviderIds.IsMolaGptAccount(p.Id));
         if (first is null || first.Models.Count == 0) return;
@@ -426,8 +441,15 @@ public sealed partial class ChatViewModel : ObservableObject
         AccountProvidersAllowed || !MolaGptProviderIds.IsMolaGptAccount(providerId)
             ? _providers.FindModel(providerId, modelId) : null;
 
+    private (IChatProvider Provider, ProviderModel Model)? ResolveStartupModel() =>
+        _settingsRepo?.Get(SettingsViewModel.StartupProviderIdKey) is { } providerId
+        && _settingsRepo.Get(SettingsViewModel.StartupModelIdKey) is { } modelId
+            ? ResolveUserModel(providerId, modelId)
+            : null;
+
     internal void ApplyModelChoice(IChatProvider provider, ProviderModel model)
     {
+        _startupModelPending = false;
         SetActive(provider, model);
         RememberModeSelection(provider.ToAppMode(), provider.Id, model.Id);
     }
@@ -1568,6 +1590,13 @@ public sealed partial class ChatViewModel : ObservableObject
     private void RefreshActiveModelAfterProviderChange()
     {
         if (TryRestoreActiveModelForCurrentConversation()) return;
+
+        if (_startupModelPending && ConversationId is null && ResolveStartupModel() is { } startup)
+        {
+            _startupModelPending = false;
+            SetActive(startup.Provider, startup.Model);
+            return;
+        }
 
         if (ActiveProvider is { } activeProvider && ActiveModel is { } activeModel
             && _providers.FindModel(activeProvider.Id, activeModel.Id) is { } current

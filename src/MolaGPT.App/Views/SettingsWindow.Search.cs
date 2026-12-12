@@ -30,7 +30,7 @@ public partial class SettingsWindow
         ["PAGE_Chat"] = "Enter 回车 发送 换行 快捷键 输入 思考 推理 折叠 标题 画布 可视化 图表 HTML SVG Mermaid CSV",
         ["PAGE_Tasks"] = "任务 后台 子 Agent 并发 插队 引导 排队 运行 唤醒 默认模型",
         ["PAGE_System"] = "通知 提醒 托盘 最小化 关闭 后台 系统",
-        ["PAGE_Selection"] = "划词 选词 翻译 解释 提问 快捷键 游戏 全屏 黑名单 剪贴板 位置 选区 右下角 左下角 右上角 左上角",
+        ["PAGE_Selection"] = "划词 选词 翻译 解释 提问 快捷键 快捷键执行 游戏 全屏 黑名单 剪贴板 位置 选区 右下角 左下角 右上角 左上角 暂停 排除",
         ["PAGE_Network"] = "代理 proxy 网络 梯子 VPN Clash v2ray SOCKS5 HTTP 端口 7890 连接 超时 直连 绕过 出口",
         ["PAGE_PersonalData"] = "隐私和安全 个人数据 数据管理 导出 导入 备份 迁移 聊天记录 对话 模型配置 API Key 密钥 加密 密码 JSON",
         ["PAGE_Storage"] = "隐私和安全 存储 空间 磁盘 占用 清理 缓存 日志 崩溃报告 对话 文件 运行环境",

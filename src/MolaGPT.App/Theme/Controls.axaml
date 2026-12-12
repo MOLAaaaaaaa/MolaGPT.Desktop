@@ -1061,48 +1061,95 @@
     <Setter Property="BoxShadow" Value="0 4 14 0 #3D16202A" />
   </Style>
 
-  <!-- The Windows tray menu is a separate transparent window. The low-latency
-       DXGI swap chain cannot composite its transparent rounded corners, so the
-       presenter deliberately paints every pixel of the window. -->
+  <!-- =============================== Menus =============================== -->
+  <!-- Context menus and menu flyouts use the slides editor's menu card
+       (SlidesEditorStyles.axaml, se-pop.menu). Popups clip to their bounds and
+       a BoxShadow takes no part in measure, so the card sits inside a margin
+       that is the shadow's room. -->
+  <Style Selector="ContextMenu">
+    <Setter Property="Background" Value="{DynamicResource Brush.Bg.Elevated}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="14" />
+    <Setter Property="Padding" Value="0" />
+  </Style>
+  <Style Selector="ContextMenu /template/ Border">
+    <Setter Property="Margin" Value="12" />
+    <Setter Property="MinWidth" Value="152" />
+    <Setter Property="BoxShadow" Value="0 3 10 0 #3316202A" />
+  </Style>
+
+  <!-- The Windows tray menu hosts a MenuFlyoutPresenter in its own transparent
+       window. The low-latency DXGI swap chain cannot composite transparent
+       corners there, so that presenter paints every pixel of the window. Only
+       presenters inside a Popup get the card. -->
   <Style Selector="MenuFlyoutPresenter">
     <Setter Property="Background" Value="{DynamicResource Brush.Bg.Elevated}" />
-    <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Primary}" />
     <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
     <Setter Property="BorderThickness" Value="1" />
     <Setter Property="CornerRadius" Value="0" />
-    <Setter Property="MinWidth" Value="184" />
-    <Setter Property="FontFamily" Value="{DynamicResource Font.UI}" />
-    <Setter Property="FontSize" Value="{DynamicResource Font.Size.Body}" />
+    <Setter Property="MinWidth" Value="164" />
   </Style>
-  <Style Selector="MenuFlyoutPresenter MenuItem">
+  <Style Selector="Popup > MenuFlyoutPresenter">
+    <Setter Property="CornerRadius" Value="14" />
+    <Setter Property="MinWidth" Value="0" />
+  </Style>
+  <Style Selector="Popup > MenuFlyoutPresenter /template/ Border#LayoutRoot">
+    <Setter Property="Margin" Value="12" />
+    <Setter Property="MinWidth" Value="152" />
+    <Setter Property="BoxShadow" Value="0 3 10 0 #3316202A" />
+  </Style>
+  <!-- Fluent styles item states inside its control themes, and a theme's state
+       trigger outranks a plain style here, so every state is restated. -->
+  <Style Selector="ContextMenu MenuItem, MenuFlyoutPresenter MenuItem">
     <Setter Property="Background" Value="Transparent" />
-    <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Primary}" />
+    <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Secondary}" />
     <Setter Property="BorderThickness" Value="0" />
-    <Setter Property="CornerRadius" Value="{DynamicResource Radius.Sm}" />
-    <Setter Property="Padding" Value="12,7" />
-    <Setter Property="MinHeight" Value="34" />
+    <Setter Property="CornerRadius" Value="9" />
+    <Setter Property="Padding" Value="10,0" />
+    <Setter Property="MinHeight" Value="32" />
+    <Setter Property="Margin" Value="0,1" />
     <Setter Property="FontFamily" Value="{DynamicResource Font.UI}" />
-    <Setter Property="FontSize" Value="{DynamicResource Font.Size.Body}" />
+    <Setter Property="FontSize" Value="13" />
     <Setter Property="Cursor" Value="Hand" />
   </Style>
-  <Style Selector="MenuFlyoutPresenter MenuItem:selected /template/ Border#PART_LayoutRoot">
-    <Setter Property="Background" Value="{DynamicResource Brush.Bg.HoverOverlay}" />
+  <Style Selector="ContextMenu MenuItem /template/ TextBlock#PART_InputGestureText, MenuFlyoutPresenter MenuItem /template/ TextBlock#PART_InputGestureText">
+    <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Muted}" />
+    <Setter Property="FontSize" Value="12" />
   </Style>
-  <Style Selector="MenuFlyoutPresenter MenuItem:pressed /template/ Border#PART_LayoutRoot">
-    <Setter Property="Background" Value="{DynamicResource Brush.Primary.Tint}" />
+  <Style Selector="ContextMenu MenuItem:selected /template/ Border#PART_LayoutRoot, MenuFlyoutPresenter MenuItem:selected /template/ Border#PART_LayoutRoot,
+                   ContextMenu MenuItem:pressed /template/ Border#PART_LayoutRoot:pointerover, MenuFlyoutPresenter MenuItem:pressed /template/ Border#PART_LayoutRoot:pointerover">
+    <Setter Property="Background" Value="{DynamicResource Brush.Bg.Tertiary}" />
   </Style>
-  <Style Selector="MenuFlyoutPresenter MenuItem:selected /template/ ContentPresenter#PART_HeaderPresenter">
+  <Style Selector="ContextMenu MenuItem:selected /template/ ContentPresenter#PART_HeaderPresenter, MenuFlyoutPresenter MenuItem:selected /template/ ContentPresenter#PART_HeaderPresenter">
     <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Primary}" />
   </Style>
-  <Style Selector="MenuFlyoutPresenter MenuItem:separator">
-    <Setter Property="MinHeight" Value="9" />
+  <Style Selector="ContextMenu MenuItem:selected /template/ TextBlock#PART_InputGestureText, MenuFlyoutPresenter MenuItem:selected /template/ TextBlock#PART_InputGestureText,
+                   ContextMenu MenuItem:disabled /template/ TextBlock#PART_InputGestureText, MenuFlyoutPresenter MenuItem:disabled /template/ TextBlock#PART_InputGestureText">
+    <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Muted}" />
+  </Style>
+  <Style Selector="ContextMenu MenuItem:disabled, MenuFlyoutPresenter MenuItem:disabled">
+    <Setter Property="Opacity" Value="0.55" />
+  </Style>
+  <Style Selector="ContextMenu MenuItem:disabled /template/ ContentPresenter#PART_HeaderPresenter, MenuFlyoutPresenter MenuItem:disabled /template/ ContentPresenter#PART_HeaderPresenter">
+    <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Secondary}" />
+  </Style>
+  <Style Selector="MenuItem.danger">
+    <Setter Property="Foreground" Value="{DynamicResource Brush.Danger.Foreground}" />
+  </Style>
+  <Style Selector="MenuItem.danger:selected /template/ ContentPresenter#PART_HeaderPresenter">
+    <Setter Property="Foreground" Value="{DynamicResource Brush.Danger.Foreground}" />
+  </Style>
+  <Style Selector="ContextMenu MenuItem:separator, MenuFlyoutPresenter MenuItem:separator">
+    <Setter Property="MinHeight" Value="0" />
+    <Setter Property="Margin" Value="0" />
     <Setter Property="Padding" Value="0" />
     <Setter Property="Cursor" Value="Arrow" />
   </Style>
-  <Style Selector="MenuFlyoutPresenter MenuItem:separator /template/ Separator">
+  <Style Selector="ContextMenu Separator, MenuFlyoutPresenter Separator">
     <Setter Property="Background" Value="{DynamicResource Brush.Divider}" />
     <Setter Property="Height" Value="1" />
-    <Setter Property="Margin" Value="8,4" />
+    <Setter Property="Margin" Value="4,4" />
   </Style>
 
   <!-- ============================== ToolTip ============================= -->

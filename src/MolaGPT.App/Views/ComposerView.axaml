@@ -14,6 +14,18 @@
       <!-- Row 0: what the next message is about — the artifact being revised,
            then the queued files. Both collapse when empty. -->
       <StackPanel Grid.Row="0">
+      <Border Classes="quotecard" IsVisible="{Binding HasQuote}" ToolTip.Tip="{Binding Quote}">
+        <Grid ColumnDefinitions="*,Auto">
+          <TextBlock Text="{Binding QuotePreview}" FontSize="12.5" LineHeight="19" MaxLines="2"
+                     TextWrapping="Wrap" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
+                     Foreground="{DynamicResource Brush.Text.Secondary}" />
+          <Button Grid.Column="1" Width="18" Height="18" Padding="0" Margin="8,0,0,0" Classes="refchipclose"
+                  VerticalAlignment="Top" ToolTip.Tip="取消引用" Command="{Binding ClearQuoteCommand}">
+            <TextBlock Classes="icon" Text="&#xE711;" FontSize="9"
+                       Foreground="{DynamicResource Brush.Text.Muted}" />
+          </Button>
+        </Grid>
+      </Border>
       <ItemsControl ItemsSource="{Binding ArtifactReferences}"
                     IsVisible="{Binding HasArtifactReferences}"
                     Margin="2,0,2,6">
@@ -1013,6 +1025,15 @@
       <Setter Property="BorderThickness" Value="1" />
       <Setter Property="CornerRadius" Value="{DynamicResource Radius.Sm}" />
       <Setter Property="Padding" Value="8,4,4,4" />
+    </Style>
+    <!-- Text quoted from the transcript, drawn like the blockquote it is sent as. -->
+    <Style Selector="Border.quotecard">
+      <Setter Property="Background" Value="{DynamicResource Brush.Primary.Blockquote}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource Brush.Primary.Border}" />
+      <Setter Property="BorderThickness" Value="3,0,0,0" />
+      <Setter Property="CornerRadius" Value="{DynamicResource Radius.Xs}" />
+      <Setter Property="Padding" Value="10,6,4,6" />
+      <Setter Property="Margin" Value="2,0,2,8" />
     </Style>
     <!-- Waiting to be taken into the running turn: neutral, because it is the
          user's own text rather than something the app is pointing at. -->

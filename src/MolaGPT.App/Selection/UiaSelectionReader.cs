@@ -3,7 +3,33 @@ using static MolaGPT.App.Selection.SelectionNative;
 
 namespace MolaGPT.App.Selection;
 
-internal sealed record SelectionText(string Text, Point Anchor, Rect? Bounds = null);
+/// <summary>A selection read from another application. <see cref="Deferred"/> means the text
+/// is not known yet: it is copied from the source only when the user picks an action.</summary>
+internal sealed record SelectionText(string Text, Point Anchor, Rect? Bounds = null)
+{
+    public nint Window { get; init; }
+    public uint ProcessId { get; init; }
+    public string ProcessName { get; init; } = "";
+    public bool Explicit { get; init; }
+    /// <summary>The source reported the selected range as writable, so an answer can replace it.</summary>
+    public SelectionWriteTarget? WriteTarget { get; init; }
+    public bool Editable => WriteTarget is not null;
+    public bool Deferred => Text.Length == 0;
+}
+
+internal sealed record SelectionWriteTarget(int[] FocusId, IUiaRange Range);
+
+internal enum SelectionReadKind
+{
+    Text,
+    /// <summary>The focused element belongs to the source and exposes no TextPattern:
+    /// only a copy can read it.</summary>
+    NoTextPattern,
+    /// <summary>A TextPattern reported no selection; copying would take the current line instead.</summary>
+    Empty,
+    Protected,
+    Unavailable
+}
 
 internal sealed class UiaSelectionReader : IDisposable
 {
@@ -27,9 +53,10 @@ internal sealed class UiaSelectionReader : IDisposable
         _cache.AddPattern(10014); // TextPattern
     }
 
-    public SelectionText? Read(nint hwnd, Point point, Func<bool> current, out bool allowClipboard)
+    public SelectionText? Read(nint hwnd, Point point, Func<bool> current, out SelectionReadKind kind, bool focusedOnly = false)
     {
-        allowClipboard = false;
+        kind = SelectionReadKind.Unavailable;
+        var copyable = false;
         GetWindowThreadProcessId(hwnd, out var pid);
         IUiaElement? focus = null;
         try
@@ -41,31 +68,37 @@ internal sealed class UiaSelectionReader : IDisposable
                 if (process is int p && p == pid)
                 {
                     focus.GetCachedPropertyValue(30019, out var password);
-                    if (password is true) return null;
-                    allowClipboard = password is false;
-                    var selection = ReadAncestors(focus, pid, point, current, out var hasTextPattern, out var blocked);
-                    if (blocked) { allowClipboard = false; return null; }
-                    if (selection is not null) return selection;
-                    // A TextPattern reporting an empty selection must not become "copy current line".
-                    if (hasTextPattern) allowClipboard = false;
+                    if (password is true) { kind = SelectionReadKind.Protected; return null; }
+                    var selection = ReadAncestors(focus, pid, point, current, true, out var hasTextPattern, out var blocked);
+                    if (blocked) { kind = SelectionReadKind.Protected; return null; }
+                    if (selection is not null) { kind = SelectionReadKind.Text; return selection; }
+                    if (hasTextPattern) kind = SelectionReadKind.Empty;
+                    else copyable = password is false;
                 }
             }
         }
         finally { Release(focus); }
-        if (!current()) return null;
+        if (focusedOnly || !current()) return null;
         IUiaElement? hit = null;
         try
         {
             _automation.ElementFromPointBuildCache(point, _cache, out hit);
-            if (hit is null) return null;
-            var selection = ReadAncestors(hit, pid, point, current, out var hasPattern, out var blocked);
-            if (blocked || hasPattern) allowClipboard = false;
+            if (hit is null)
+            {
+                if (copyable) kind = SelectionReadKind.NoTextPattern;
+                return null;
+            }
+            var selection = ReadAncestors(hit, pid, point, current, false, out var hasPattern, out var blocked);
+            if (blocked) kind = SelectionReadKind.Protected;
+            else if (selection is not null) kind = SelectionReadKind.Text;
+            else if (hasPattern) kind = SelectionReadKind.Empty;
+            else if (copyable) kind = SelectionReadKind.NoTextPattern;
             return blocked ? null : selection;
         }
         finally { Release(hit); }
     }
 
-    private SelectionText? ReadAncestors(IUiaElement first, uint pid, Point point, Func<bool> current,
+    private SelectionText? ReadAncestors(IUiaElement first, uint pid, Point point, Func<bool> current, bool fromFocus,
         out bool hasPattern, out bool blocked)
     {
         hasPattern = false; blocked = false;
@@ -123,7 +156,10 @@ internal sealed class UiaSelectionReader : IDisposable
                                                 Y = (int)(rectangles[i + 1] + rectangles[i + 3])
                                             };
                                         }
-                                        return new(value, anchor, bounds);
+                                        return new(value, anchor, bounds)
+                                        {
+                                            WriteTarget = fromFocus && count == 1 ? GetWriteTarget(first, range) : null
+                                        };
                                     }
                                 }
                                 finally { Release(range); }
@@ -140,6 +176,22 @@ internal sealed class UiaSelectionReader : IDisposable
             return null;
         }
         finally { if (!ReferenceEquals(element, first)) Release(element); }
+    }
+
+    private static SelectionWriteTarget? GetWriteTarget(IUiaElement focus, IUiaRange range)
+    {
+        // A provider without the attribute answers with the "not supported" sentinel,
+        // and a range spanning both kinds with "mixed": neither counts as writable.
+        try
+        {
+            range.GetAttributeValue(40015, out var readOnly); // IsReadOnly
+            if (readOnly is not false) return null;
+            focus.GetRuntimeId(out var id);
+            if (id is not { Length: > 0 }) return null;
+            range.Clone(out var snapshot);
+            return new(id, snapshot);
+        }
+        catch (COMException) { return null; }
     }
 
     private static void Release(object? value)

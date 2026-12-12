@@ -292,7 +292,7 @@
           <ContextMenu Opened="OnConversationMenuOpened">
             <MenuItem Header="打开本地工作目录" Click="OnOpenConversationFolder" />
             <Separator />
-            <MenuItem Header="删除对话" Click="OnDeleteConversationFromMenu" />
+            <MenuItem Header="删除对话" Classes="danger" Click="OnDeleteConversationFromMenu" />
           </ContextMenu>
         </Grid.ContextMenu>
 

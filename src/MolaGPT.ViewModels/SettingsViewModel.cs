@@ -53,6 +53,7 @@ public sealed partial class SettingsViewModel : ObservableObject
     private const string TrayIconEnabledKey = "tray_icon_enabled";
     private const string TrayCloseBehaviorKey = "tray_close_behavior";
     private const string WebSearchProviderKey = "web_search_provider";
+    private const string PreferBuiltinSearchKey = "prefer_builtin_search";
     private const string WebSearchBaseUrlKey = "web_search_base_url";
     private const string WebSearchBaseUrlPrefix = "web_search_base_url:";
     private const string WebSearchKeyOriginPrefix = "web_search_key_origin:";
@@ -218,6 +219,8 @@ public sealed partial class SettingsViewModel : ObservableObject
     [ObservableProperty] private bool _enableTrayIcon;
     [ObservableProperty] private TrayCloseBehavior _trayCloseBehavior = TrayCloseBehavior.Ask;
     [ObservableProperty] private string _webSearchProvider = "molagpt";
+    /// <summary>当前模型支持内置搜索时，未单独选择搜索服务的对话默认用它。</summary>
+    [ObservableProperty] private bool _preferBuiltinSearch = true;
     [ObservableProperty] private string? _webSearchBaseUrl;
     [ObservableProperty] private string? _webSearchApiKey;
     private bool _loadingSearchSettings;
@@ -364,6 +367,7 @@ public sealed partial class SettingsViewModel : ObservableObject
         RefreshSubagentProviderModels();
         RefreshReviewProviderModels();
         RefreshSelectionModels();
+        RefreshStartupModels();
     }
 
     public void RefreshProviderConfigurations(string? deletedId = null, bool enableImageGeneration = false)
@@ -446,6 +450,7 @@ public sealed partial class SettingsViewModel : ObservableObject
             LoadMemorySettings();
             LoadAutoReviewSettings();
             LoadSelectionSettings();
+            LoadStartupModelSettings();
             if (bool.TryParse(_settingsRepo.Get(TracksEnabledKey), out var tracksEnabled))
                 TracksEnabled = tracksEnabled;
             if (bool.TryParse(_settingsRepo.Get(CompletionNotificationKey), out var completionNotification))
@@ -472,6 +477,8 @@ public sealed partial class SettingsViewModel : ObservableObject
                 CornerStyle = cornerStyle;
             }
             WebSearchProvider = NormalizeWebSearchProvider(_settingsRepo.Get(WebSearchProviderKey));
+            PreferBuiltinSearch = !bool.TryParse(_settingsRepo.Get(PreferBuiltinSearchKey), out var preferBuiltin)
+                || preferBuiltin;
             var searchUrlKey = WebSearchBaseUrlPrefix + WebSearchProvider;
             var searchUrl = _settingsRepo.Get(searchUrlKey);
             if (searchUrl is null)
@@ -652,6 +659,7 @@ public sealed partial class SettingsViewModel : ObservableObject
         if (_loadingSettings || _settingsRepo is null) return;
         _settingsRepo.Set(HideAccountFeaturesKey, value.ToString());
         AccountEntrySeen = true;
+        RefreshStartupModels();
     }
 
     partial void OnAccountEntrySeenChanged(bool value)
@@ -779,6 +787,12 @@ public sealed partial class SettingsViewModel : ObservableObject
         ThemeModeChanged?.Invoke(this, value);
         if (_loadingSettings || _settingsRepo is null) return;
         _settingsRepo.Set(ThemeModeKey, value.ToString());
+    }
+
+    partial void OnPreferBuiltinSearchChanged(bool value)
+    {
+        if (_loadingSettings || _settingsRepo is null) return;
+        _settingsRepo.Set(PreferBuiltinSearchKey, value.ToString());
     }
 
     partial void OnWebSearchProviderChanged(string value)

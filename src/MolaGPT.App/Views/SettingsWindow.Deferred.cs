@@ -355,6 +355,7 @@ public partial class SettingsWindow
     private TextBlock PART_DeepSeekLinkedName => PagePart<TextBlock>(PAGE_Search, nameof(PART_DeepSeekLinkedName));
     private ComboBox PART_DeepSeekLinkedCombo => PagePart<ComboBox>(PAGE_Search, nameof(PART_DeepSeekLinkedCombo));
     private Button PART_UnlinkDeepSeekSearch => PagePart<Button>(PAGE_Search, nameof(PART_UnlinkDeepSeekSearch));
+    private StackPanel PART_BuiltinSearchPreference => PagePart<StackPanel>(PAGE_Search, nameof(PART_BuiltinSearchPreference));
     private Grid PART_BuiltinSearchTipRow => PagePart<Grid>(PAGE_Search, nameof(PART_BuiltinSearchTipRow));
     private TextBlock PART_BuiltinSearchTipText => PagePart<TextBlock>(PAGE_Search, nameof(PART_BuiltinSearchTipText));
     private Button PART_OpenBuiltinSearchProviders => PagePart<Button>(PAGE_Search, nameof(PART_OpenBuiltinSearchProviders));

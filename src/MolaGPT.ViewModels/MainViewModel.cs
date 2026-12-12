@@ -57,6 +57,9 @@ public sealed partial class MainViewModel : ObservableObject
     private bool _openSettingsToPersonas;
     private bool _openSettingsWithNewPersona;
     private bool _suppressConversationSelected;
+    private sealed record ParkedDraft(string? ConversationId, string Text, string? Quote,
+        Attachment[] Attachments, ArtifactReferenceViewModel[] References);
+    private readonly List<ParkedDraft> _parkedDrafts = [];
 
     /// <summary>Cycles theme: System → Light → Dark → System. Set by App.xaml.cs.</summary>
     public Action? ThemeToggleRequested { get; set; }
@@ -99,6 +102,7 @@ public sealed partial class MainViewModel : ObservableObject
         };
         _conversationList.ConversationsDeleted += (_, ids) =>
         {
+            _parkedDrafts.RemoveAll(draft => draft.ConversationId is { } id && ids.Contains(id));
             // A deleted conversation's tasks have nowhere to report to.
             foreach (var id in ids)
             {
@@ -238,6 +242,67 @@ public sealed partial class MainViewModel : ObservableObject
         ConversationList.UpsertItem(branch.Id, branch.Title, DateTimeOffset.UtcNow, branch.ProviderId, branch.PersonaLabel);
         ConversationList.SelectById(branch.Id);
         if (!string.IsNullOrWhiteSpace(branch.Draft)) Composer.Text = branch.Draft!;
+    }
+
+    /// <summary>Takes the selection assistant's exchange into a conversation of its own,
+    /// the selected text quoted in its first question. With nothing answered yet the
+    /// selection only goes to the input box as a quote.</summary>
+    public void ContinueSelection(string source, string? providerId, string? modelId,
+        IReadOnlyList<ChatMessage> messages, string? draft)
+    {
+        if (messages.Count > 0 && providerId is not null && modelId is not null)
+        {
+            var seeded = messages.ToList();
+            if (source.Length > 0)
+                seeded[0] = seeded[0] with { Content = ComposerViewModel.WithQuote(source, seeded[0].AsText()) };
+            // Same fallback a quoted first question gets in the main window; the title
+            // service only renames conversations still carrying it.
+            var title = ConversationTitleText.GenerateTitle(seeded[0].AsText());
+            if (Chat.CreateConversation(providerId, modelId, title, seeded) is not { } created) return;
+            ParkComposerDraft();
+            ConversationList.UpsertItem(created.Id, created.Title, DateTimeOffset.UtcNow, created.ProviderId);
+            ConversationList.SelectById(created.Id);
+            _ = Composer.GenerateLocalConversationTitleAsync(created.Id, providerId, modelId);
+        }
+        else
+        {
+            ParkComposerDraft();
+            StartNewConversation();
+            if (providerId is not null && modelId is not null && Chat.ResolveUserModel(providerId, modelId) is { } target)
+                Chat.ApplyModelChoice(target.Provider, target.Model);
+            if (source.Length > 0) Composer.SetQuote(source);
+        }
+        if (!string.IsNullOrWhiteSpace(draft)) Composer.Text = draft;
+    }
+
+    private void ParkComposerDraft()
+    {
+        if (Composer.Text.Length == 0 && !Composer.HasQuote && !Composer.HasAttachments && !Composer.HasArtifactReferences) return;
+        _parkedDrafts.Add(new(Chat.ConversationId, Composer.Text, Composer.Quote,
+            [.. Composer.Attachments], [.. Composer.ArtifactReferences]));
+        Composer.Text = string.Empty;
+        Composer.ClearQuoteCommand.Execute(null);
+        Composer.Attachments.Clear();
+        Composer.ArtifactReferences.Clear();
+    }
+
+    private ParkedDraft? TakeParkedDraft(string? conversationId)
+    {
+        var index = _parkedDrafts.FindLastIndex(draft => draft.ConversationId == conversationId);
+        if (index < 0) return null;
+        var draft = _parkedDrafts[index];
+        _parkedDrafts.RemoveAt(index);
+        ParkComposerDraft();
+        return draft;
+    }
+
+    private void RestoreParkedDraft(ParkedDraft? draft)
+    {
+        if (draft is null) return;
+        Composer.Text = draft.Text;
+        if (draft.Quote is { } quote) Composer.SetQuote(quote);
+        foreach (var attachment in draft.Attachments) Composer.Attachments.Add(attachment);
+        foreach (var reference in draft.References) Composer.ArtifactReferences.Add(reference);
     }
 
     /// <summary>
@@ -654,6 +719,13 @@ public sealed partial class MainViewModel : ObservableObject
     [RelayCommand]
     private void NewConversation()
     {
+        var draft = TakeParkedDraft(null);
+        StartNewConversation();
+        RestoreParkedDraft(draft);
+    }
+
+    private void StartNewConversation()
+    {
         if (Composer.IsSending)
             Composer.DetachToBackground();
 
@@ -707,7 +779,10 @@ public sealed partial class MainViewModel : ObservableObject
         try
         {
             Task Load() => Chat.LoadConversationAsync(id, _backgroundStreams?.HasTask(id) == true, navigation);
-            await Load();
+            var draft = Chat.ConversationId == id ? null : TakeParkedDraft(id);
+            var loading = Load(); // Sets ConversationId and clears the previous quote before the first await.
+            RestoreParkedDraft(draft);
+            await loading;
             if (navigation.IsCancellationRequested) return;
             if (background is { IsInFlight: false })
                 await Load();
@@ -755,7 +830,7 @@ public sealed partial class MainViewModel : ObservableObject
     private bool ApplyChatSelection(IChatProvider provider, ProviderModel model)
     {
         var crossing = Chat.CurrentMode.CrossesChatBoundary(provider.ToAppMode()) || !Chat.CanSwitchToProvider(provider);
-        if (crossing) NewConversation();
+        if (crossing) StartNewConversation();
         Chat.ApplyModelChoice(provider, model);
         CloseImageWorkbench();
         return crossing;
@@ -766,7 +841,7 @@ public sealed partial class MainViewModel : ObservableObject
         if (!MolaGptProviderIds.IsMolaGptAccount(Chat.ActiveProvider?.Id) && !Chat.HasAccountConversation) return;
         // Hiding account entries also leaves a stored Work conversation, even
         // though a normal Work ↔ BYOK model change stays in that conversation.
-        if (Chat.HasAccountConversation) NewConversation();
+        if (Chat.HasAccountConversation) StartNewConversation();
         if (Chat.ResolveModeTarget(AppMode.Byok) is { } target)
             Chat.ApplyModelChoice(target.Provider, target.Model);
         else

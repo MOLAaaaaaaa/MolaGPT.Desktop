@@ -7,6 +7,7 @@ using Avalonia.Controls.Documents;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Layout;
+using Avalonia.Styling;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using MolaGPT.App.Rendering;
@@ -98,6 +99,11 @@ public partial class TranscriptView
             SelectableTextBlock.CopyingToClipboardEvent,
             OnCopyingToClipboard,
             RoutingStrategies.Bubble);
+        // Matched on IsEnabled like Fluent's own text menu, which a plain style would not outrank.
+        Styles.Add(new Style(x => x.OfType<SelectableTextBlock>().PropertyEquals(IsEnabledProperty, true))
+        {
+            Setters = { new Setter(ContextFlyoutProperty, CreateTextMenu()) }
+        });
 
         PART_Rows.ContainerPrepared += (_, _) => _selectionBlocksStale = true;
         PART_Rows.ContainerIndexChanged += (_, _) => _selectionBlocksStale = true;
@@ -771,6 +777,32 @@ public partial class TranscriptView
 
         e.Handled = true;
         _ = CopyAsync(text);
+    }
+
+    /// <summary>The text menu's 引用: hands the selection to the input box.</summary>
+    public event EventHandler<string>? QuoteRequested;
+
+    /// <summary>One menu shared by every block, like the Fluent one it replaces.
+    /// Both items act on the whole selection, not only the part in the block
+    /// that was right-clicked.</summary>
+    private MenuFlyout CreateTextMenu()
+    {
+        var copy = new MenuItem { Header = "复制", InputGesture = TextBox.CopyGesture };
+        var quote = new MenuItem { Header = "引用" };
+        var menu = new MenuFlyout { Items = { copy, quote } };
+        var text = string.Empty;
+        menu.Opening += (_, _) =>
+        {
+            text = menu.Target is SelectableTextBlock block
+                ? _selection is { } selection && selection.Blocks.Contains(block) ? SelectedText() : block.SelectedText
+                : string.Empty;
+            copy.IsEnabled = text.Length > 0;
+            quote.IsEnabled = !string.IsNullOrWhiteSpace(text);
+            quote.IsVisible = QuoteRequested is not null;
+        };
+        copy.Click += (_, _) => _ = CopyAsync(text);
+        quote.Click += (_, _) => QuoteRequested?.Invoke(this, text);
+        return menu;
     }
 
     /// <summary>

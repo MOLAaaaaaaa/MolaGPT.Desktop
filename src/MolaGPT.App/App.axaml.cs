@@ -423,10 +423,15 @@ public partial class App : Application
                 powerMode.NotifyForegroundIntent("tray-settings");
                 window.OpenSettings();
             };
-            _tray.AgentStatusRequested += (_, _) =>
+            _tray.UpdateCheckRequested += (_, _) =>
             {
-                powerMode.NotifyForegroundIntent("tray-agent");
-                window.OpenAgentSettings();
+                powerMode.NotifyForegroundIntent("tray-update");
+                window.OpenAbout(checkUpdate: true);
+            };
+            _tray.AboutRequested += (_, _) =>
+            {
+                powerMode.NotifyForegroundIntent("tray-about");
+                window.OpenAbout();
             };
             window.PropertyChanged += OnMainWindowPropertyChanged;
             _windowPowerSubscriptions.Add(Visual.IsVisibleProperty.Changed.AddClassHandler<Window>(
@@ -866,7 +871,9 @@ public partial class App : Application
             await Task.Delay(TimeSpan.FromSeconds(3), ct).ConfigureAwait(false);
             // Nobody asked for this one, so it stays silent unless it fails.
             await cloudSync.RequestForegroundSyncAsync(ct, userInitiated: false).ConfigureAwait(false);
-            if (!ct.IsCancellationRequested) await conversations.ReloadAsync().ConfigureAwait(false);
+            if (!ct.IsCancellationRequested)
+                await Dispatcher.UIThread.InvokeAsync(() => conversations.ReloadAsync(ct), DispatcherPriority.Background)
+                    .ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
         catch { }

@@ -74,7 +74,7 @@ internal interface IUiaAutomation
 internal interface IUiaElement
 {
     void SetFocus();
-    void GetRuntimeId();
+    void GetRuntimeId([MarshalAs(UnmanagedType.SafeArray, SafeArraySubType = VarEnum.VT_I4)] out int[] runtimeId);
     void FindFirst();
     void FindAll();
     void FindFirstBuildCache();
@@ -127,13 +127,13 @@ internal interface IUiaRanges
 [ComImport, Guid("A543CC6A-F4AE-494B-8239-C814481187A8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
 internal interface IUiaRange
 {
-    void Clone();
-    void Compare();
+    void Clone(out IUiaRange clone);
+    void Compare(IUiaRange other, [MarshalAs(UnmanagedType.Bool)] out bool equal);
     void CompareEndpoints();
     void ExpandToEnclosingUnit();
     void FindAttribute();
     void FindText();
-    void GetAttributeValue();
+    void GetAttributeValue(int id, [MarshalAs(UnmanagedType.Struct)] out object value);
     void GetBoundingRectangles([MarshalAs(UnmanagedType.SafeArray, SafeArraySubType = VarEnum.VT_R8)] out double[] rectangles);
     void GetEnclosingElement();
     void GetText(int maxLength, [MarshalAs(UnmanagedType.BStr)] out string text);

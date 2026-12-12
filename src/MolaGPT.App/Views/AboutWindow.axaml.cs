@@ -27,7 +27,7 @@ public partial class AboutWindow : MolaContentWindow
         PART_LicenseText.Text = LicenseNotice;
 
         PART_Close.Click += (_, _) => Close();
-        PART_CheckUpdate.Click += CheckUpdate;
+        PART_CheckUpdate.Click += (_, _) => CheckUpdate();
         PART_GitHub.Click += (_, _) =>
         {
             if (_settings is not null) _settings.GitHubStarPromptShown = true;
@@ -37,8 +37,10 @@ public partial class AboutWindow : MolaContentWindow
         PART_UpdateAction.Click += (_, _) => OpenUrl(_updateUrl);
     }
 
-    private async void CheckUpdate(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
+    internal async void CheckUpdate()
     {
+        // 正在检查时按钮不可用，从托盘再点一次也不重复发起。
+        if (!PART_CheckUpdate.IsEnabled) return;
         PART_CheckUpdate.IsEnabled = false;
         PART_CheckUpdateText.Text = "检查中...";
         PART_UpdateStatus.IsVisible = false;

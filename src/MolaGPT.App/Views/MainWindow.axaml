@@ -69,7 +69,8 @@
             <!-- Transcript fills the card; the composer floats over it. -->
             <views:TranscriptView Name="PART_Transcript" />
             <views:SlidesHomeView Name="PART_SlidesHome" IsVisible="False" />
-            <StackPanel Name="PART_ComposerOverlay" VerticalAlignment="Bottom" Margin="40,0,40,24">
+            <StackPanel Name="PART_ComposerOverlay" MaxWidth="{DynamicResource Size.Chat.MaxWidth}"
+                        VerticalAlignment="Bottom" Margin="40,0,40,24">
               <StackPanel Orientation="Horizontal" Spacing="8" Margin="10,0,0,5"
                           IsVisible="{Binding HasAccountSecurityStatus}">
                 <TextBlock Text="{Binding AccountSecurityStatus}" VerticalAlignment="Center"

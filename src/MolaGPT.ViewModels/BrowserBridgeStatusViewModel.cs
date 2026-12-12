@@ -60,9 +60,13 @@ public sealed partial class BrowserBridgeStatusViewModel : ObservableObject
     {
         if (IsBusy) return;
         IsBusy = true;
-        StatusTitle = "检测中";
-        StatusDetail = "正在连接本地服务…";
-        LastCheckedText = string.Empty;
+        // 等待扩展期间保留上次结果，避免每次自动复查时闪回「检测中」。
+        if (!IsWarn)
+        {
+            StatusTitle = "检测中";
+            StatusDetail = "正在连接本地服务…";
+            LastCheckedText = string.Empty;
+        }
         try
         {
             DaemonUrl = WebBridgeAddress.Resolve();
@@ -159,7 +163,7 @@ public sealed partial class BrowserBridgeStatusViewModel : ObservableObject
             // fine, so pointing them at the installer again would be wrong.
             SetTone(warn: true);
             StatusTitle = "浏览器未连接";
-            StatusDetail = "本地服务已运行，未检测到浏览器接入。打开 Chrome/Edge 并确认扩展已启用后重新检测。";
+            StatusDetail = "本地服务已运行，正在等待 Kimi 扩展连接。请保持 Chrome 或 Edge 打开，并确认扩展已启用。";
             return;
         }
 

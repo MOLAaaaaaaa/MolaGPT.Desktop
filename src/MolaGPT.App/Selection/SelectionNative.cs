@@ -12,6 +12,13 @@ internal static class SelectionNative
     [StructLayout(LayoutKind.Sequential)] internal struct KeyData { public uint Key, Scan, Flags, Time; public nuint Extra; }
     [StructLayout(LayoutKind.Sequential)] internal struct Message { public nint Hwnd; public uint Id; public nuint WParam; public nint LParam; public uint Time; public Point Pt; public uint Private; }
     [StructLayout(LayoutKind.Sequential)] internal struct MonitorInfo { public uint Size; public Rect Monitor, Work; public uint Flags; }
+    [StructLayout(LayoutKind.Sequential)] internal struct CursorInfo { public uint Size, Flags; public nint Cursor; public Point Position; }
+    [StructLayout(LayoutKind.Sequential)] private struct GuiThreadInfo
+    {
+        public uint Size, Flags;
+        public nint Active, Focus, Capture, MenuOwner, MoveSize, Caret;
+        public Rect CaretRect;
+    }
     // INPUT is 40 bytes on the supported win-x64 target; the union begins at offset 8.
     [StructLayout(LayoutKind.Explicit, Size = 40)] internal struct Input
     {
@@ -34,13 +41,18 @@ internal static class SelectionNative
     [DllImport("user32.dll", SetLastError = true)] internal static extern nint SetWinEventHook(uint min, uint max, nint module, WinEventProc callback, uint process, uint thread, uint flags);
     [DllImport("user32.dll")] internal static extern bool UnhookWinEvent(nint hook);
     [DllImport("user32.dll")] internal static extern nint GetForegroundWindow();
+    [DllImport("user32.dll")] private static extern bool GetGUIThreadInfo(uint thread, ref GuiThreadInfo info);
     [DllImport("user32.dll")] internal static extern uint GetWindowThreadProcessId(nint hwnd, out uint process);
     [DllImport("user32.dll")] internal static extern nint WindowFromPoint(Point pt);
     [DllImport("user32.dll")] internal static extern nint GetAncestor(nint hwnd, uint flags);
+    [DllImport("user32.dll")] private static extern nint GetWindow(nint hwnd, uint command);
     [DllImport("user32.dll")] internal static extern nint SetCapture(nint hwnd);
     [DllImport("user32.dll")] internal static extern nint GetCapture();
     [DllImport("user32.dll")] internal static extern bool ReleaseCapture();
     [DllImport("user32.dll")] internal static extern bool GetCursorPos(out Point pt);
+    [DllImport("user32.dll")] internal static extern bool GetCursorInfo(ref CursorInfo info);
+    [DllImport("user32.dll")] internal static extern nint LoadCursor(nint instance, nint name);
+    [DllImport("user32.dll")] internal static extern bool SetForegroundWindow(nint hwnd);
     [DllImport("user32.dll")] internal static extern short GetAsyncKeyState(int key);
     [DllImport("user32.dll")] internal static extern uint GetDoubleClickTime();
     [DllImport("user32.dll")] internal static extern bool GetWindowRect(nint hwnd, out Rect rect);
@@ -63,10 +75,23 @@ internal static class SelectionNative
     [DllImport("ole32.dll")] internal static extern int CoInitializeEx(nint reserved, uint flags);
     [DllImport("ole32.dll")] internal static extern void CoUninitialize();
 
+    internal static nint GetForegroundFocus(nint window)
+    {
+        var info = new GuiThreadInfo { Size = (uint)Marshal.SizeOf<GuiThreadInfo>() };
+        return GetGUIThreadInfo(0, ref info) && info.Active == window ? info.Focus : 0;
+    }
+
     internal static bool IsOwn(nint hwnd)
     {
         GetWindowThreadProcessId(hwnd, out var pid);
         return pid == Environment.ProcessId;
+    }
+
+    internal static bool IsWindowOrPopup(nint hit, nint window)
+    {
+        for (var hwnd = GetAncestor(hit, 2); hwnd != 0; hwnd = GetWindow(hwnd, 4)) // GA_ROOT, GW_OWNER
+            if (hwnd == window) return true;
+        return false;
     }
 
     internal static bool IsFullscreen(nint hwnd)

@@ -9,32 +9,36 @@ internal sealed class GlobalSelectionHook : IDisposable
     private readonly Thread _thread;
     private readonly HookProc _mouseCallback, _keyCallback;
     private readonly WinEventProc _foregroundCallback;
-    private readonly Action<Point, nint, bool> _capture;
+    /// <summary>Point, window, explicit (hotkey), and whether the press began over a text cursor.</summary>
+    private readonly Action<Point, nint, bool, bool> _capture;
     private readonly Action _selectionStarted;
     private readonly Action _dismiss;
+    private readonly Action<nint> _outsidePress;
     private readonly Func<nint, bool> _isGameForeground;
     private readonly Action<bool> _gameStateChanged;
     private readonly Action<string?> _status;
-    private readonly bool _hotkeyOnly;
+    private static readonly nint TextCursor = LoadCursor(0, 32513); // IDC_IBEAM
     private readonly uint _modifiers, _key;
+    private bool _hotkeyOnly;
     private uint _threadId;
     private volatile bool _stopping;
     private volatile bool _toolbarVisible;
+    private nint _resultWindow;
     private Point _down, _lastUp;
     private long _lastUpTime;
     private uint _captureTime;
-    private bool _pressed, _dragged;
+    private bool _pressed, _dragged, _overText;
     private int _copyEpoch;
     private nint _mouseHook, _keyboardHook;
     private bool _hotkeyRegistered, _inputActive, _gameForeground;
     public int CopyEpoch => Volatile.Read(ref _copyEpoch);
 
     public GlobalSelectionHook(bool hotkeyOnly, uint modifiers, uint key,
-        Action<Point, nint, bool> capture, Action selectionStarted, Action dismiss,
+        Action<Point, nint, bool, bool> capture, Action selectionStarted, Action dismiss, Action<nint> outsidePress,
         Func<nint, bool> isGameForeground, Action<bool> gameStateChanged, Action<string?> status)
     {
         _hotkeyOnly = hotkeyOnly; _modifiers = modifiers; _key = key;
-        _capture = capture; _selectionStarted = selectionStarted; _dismiss = dismiss;
+        _capture = capture; _selectionStarted = selectionStarted; _dismiss = dismiss; _outsidePress = outsidePress;
         _isGameForeground = isGameForeground; _gameStateChanged = gameStateChanged; _status = status;
         _mouseCallback = Mouse; _keyCallback = Keyboard;
         _foregroundCallback = (_, _, hwnd, _, _, _, time) =>
@@ -65,18 +69,16 @@ internal sealed class GlobalSelectionHook : IDisposable
                 {
                     GetCursorPos(out var pt);
                     _captureTime = msg.Time;
-                    _capture(pt, GetForegroundWindow(), true);
+                    _capture(pt, GetForegroundWindow(), true, false);
                 }
-                else if (msg.Id == 0x8001 && _hotkeyOnly)
-                {
-                    if (_inputActive && _toolbarVisible && _mouseHook == 0)
-                    {
-                        _mouseHook = SetWindowsHookEx(14, _mouseCallback, GetModuleHandle(null), 0);
-                        if (_mouseHook == 0) throw new Win32Exception(Marshal.GetLastWin32Error());
-                    }
-                    else if (!_toolbarVisible && _mouseHook != 0) { UnhookWindowsHookEx(_mouseHook); _mouseHook = 0; }
-                }
+                else if (msg.Id == 0x8001) UpdateMouseHook();
                 else if (msg.Id == 0x8002) UpdateForeground();
+                else if (msg.Id == 0x8003)
+                {
+                    _hotkeyOnly = msg.WParam != 0;
+                    _pressed = false;
+                    UpdateMouseHook();
+                }
                 else { TranslateMessage(ref msg); DispatchMessage(ref msg); }
             }
         }
@@ -104,14 +106,23 @@ internal sealed class GlobalSelectionHook : IDisposable
         if (_inputActive) return;
         _hotkeyRegistered = RegisterHotKey(0, 1, _modifiers | 0x4000, _key);
         _status(_hotkeyRegistered ? null : "快捷键被占用，请更换组合键。");
-        if (!_hotkeyOnly || _toolbarVisible)
+        _keyboardHook = SetWindowsHookEx(13, _keyCallback, GetModuleHandle(null), 0);
+        if (_keyboardHook == 0) throw new Win32Exception(Marshal.GetLastWin32Error());
+        _inputActive = true;
+        UpdateMouseHook();
+    }
+
+    /// <summary>Automatic selection needs the mouse all the time; otherwise only while a
+    /// toolbar or answer window is up, to see the click that dismisses it.</summary>
+    private void UpdateMouseHook()
+    {
+        var wanted = _inputActive && (!_hotkeyOnly || _toolbarVisible || Volatile.Read(ref _resultWindow) != 0);
+        if (wanted && _mouseHook == 0)
         {
             _mouseHook = SetWindowsHookEx(14, _mouseCallback, GetModuleHandle(null), 0);
             if (_mouseHook == 0) throw new Win32Exception(Marshal.GetLastWin32Error());
         }
-        _keyboardHook = SetWindowsHookEx(13, _keyCallback, GetModuleHandle(null), 0);
-        if (_keyboardHook == 0) throw new Win32Exception(Marshal.GetLastWin32Error());
-        _inputActive = true;
+        else if (!wanted && _mouseHook != 0) { UnhookWindowsHookEx(_mouseHook); _mouseHook = 0; }
     }
 
     private void StopInput()
@@ -138,16 +149,26 @@ internal sealed class GlobalSelectionHook : IDisposable
         if (id == 0x0200 && !_pressed) return CallNextHookEx(0, code, message, data);
         var m = Marshal.PtrToStructure<MouseData>(data);
         if ((m.Flags & 1) != 0) return CallNextHookEx(0, code, message, data);
-        if (id == 0x0201)
+        if (id is 0x0201 or 0x0204)
         {
-            var hwnd = GetAncestor(WindowFromPoint(m.Pt), 2);
-            if (!IsOwn(hwnd))
+            var hit = WindowFromPoint(m.Pt);
+            var result = Volatile.Read(ref _resultWindow);
+            if (result != 0 && !IsWindowOrPopup(hit, result)) _outsidePress(result);
+            if (id == 0x0204)
+            {
+                _dismiss();
+                return CallNextHookEx(0, code, message, data);
+            }
+            var own = IsOwn(GetAncestor(hit, 2));
+            if (!own)
             {
                 if (_hotkeyOnly) _dismiss();
                 else _selectionStarted();
             }
-            _pressed = !IsOwn(hwnd); _dragged = false; _down = m.Pt;
-            if (_hotkeyOnly) _pressed = false;
+            _pressed = !own && !_hotkeyOnly; _dragged = false; _down = m.Pt;
+            // Selecting text starts over a text cursor; dragging a window, a file or a brush does not.
+            var cursor = new CursorInfo { Size = (uint)Marshal.SizeOf<CursorInfo>() };
+            _overText = _pressed && GetCursorInfo(ref cursor) && cursor.Cursor == TextCursor;
         }
         else if (id == 0x0200 && _pressed)
             _dragged |= Math.Abs(m.Pt.X - _down.X) >= 8 || Math.Abs(m.Pt.Y - _down.Y) >= 8;
@@ -163,11 +184,11 @@ internal sealed class GlobalSelectionHook : IDisposable
             if ((_dragged || doubleClick) && GetAncestor(WindowFromPoint(m.Pt), 2) == hwnd)
             {
                 _captureTime = m.Time;
-                _capture(m.Pt, hwnd, false);
+                _capture(m.Pt, hwnd, false, _overText);
             }
             else _dismiss();
         }
-        else if (id is 0x0204 or 0x020A or 0x020E) _dismiss();
+        else if (id is 0x020A or 0x020E) _dismiss();
         return CallNextHookEx(0, code, message, data);
     }
 
@@ -193,6 +214,18 @@ internal sealed class GlobalSelectionHook : IDisposable
     public void SetToolbarVisible(bool visible)
     {
         _toolbarVisible = visible;
-        if (_hotkeyOnly && _threadId != 0) PostThreadMessage(_threadId, 0x8001, 0, 0);
+        if (_threadId != 0) PostThreadMessage(_threadId, 0x8001, 0, 0);
+    }
+
+    public void SetResultWindow(nint hwnd)
+    {
+        Volatile.Write(ref _resultWindow, hwnd);
+        if (_threadId != 0) PostThreadMessage(_threadId, 0x8001, 0, 0);
+    }
+
+    /// <summary>Turns automatic selection off or back on without re-registering the hotkey.</summary>
+    public void SetHotkeyOnly(bool hotkeyOnly)
+    {
+        if (_threadId != 0) PostThreadMessage(_threadId, 0x8003, hotkeyOnly ? 1u : 0u, 0);
     }
 }

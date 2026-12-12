@@ -13,6 +13,10 @@ public sealed partial class SettingsViewModel
     public const string SelectionPopupPositionTopRight = "top-right";
     public const string SelectionPopupPositionTopLeft = "top-left";
     public const string DefaultSelectionPopupPosition = SelectionPopupPositionBottomRight;
+    public const string SelectionHotkeyActionToolbar = "toolbar";
+    public const string SelectionHotkeyActionTranslate = "translate";
+    public const string SelectionHotkeyActionExplain = "explain";
+    public const string SelectionHotkeyActionAsk = "ask";
 
     public const string DefaultSelectionGameProcesses =
             "cs2.exe\ndota2.exe\nLeague of Legends.exe\nVALORANT.exe\nVALORANT-Win64-Shipping.exe\n" +
@@ -41,6 +45,9 @@ public sealed partial class SettingsViewModel
     [ObservableProperty] private int _selectionHotkeyModifiers = 3; // Ctrl + Alt
     [ObservableProperty] private int _selectionHotkeyKey = 0x44;
     [ObservableProperty] private string _selectionHotkeyLabel = "Ctrl + Alt + D";
+    [ObservableProperty] private string _selectionHotkeyAction = SelectionHotkeyActionToolbar;
+    /// <summary>Automatic selection is paused until then; the hotkey keeps working. Not persisted.</summary>
+    [ObservableProperty] private DateTimeOffset? _selectionPausedUntil;
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(SelectionHasHotkeyError))]
     private string? _selectionHotkeyStatus;
@@ -68,6 +75,7 @@ public sealed partial class SettingsViewModel
         if (int.TryParse(_settingsRepo.Get("selection_hotkey_modifiers"), out var modifiers)) SelectionHotkeyModifiers = modifiers;
         if (int.TryParse(_settingsRepo.Get("selection_hotkey_key"), out var key)) SelectionHotkeyKey = key;
         SelectionHotkeyLabel = _settingsRepo.Get("selection_hotkey_label") ?? "Ctrl + Alt + D";
+        SelectionHotkeyAction = _settingsRepo.Get("selection_hotkey_action") ?? SelectionHotkeyActionToolbar;
         _selectionProviderId = _settingsRepo.Get("selection_provider_id");
         _selectionModelId = _settingsRepo.Get("selection_model_id");
     }
@@ -89,6 +97,7 @@ public sealed partial class SettingsViewModel
             nameof(SelectionHotkeyModifiers) => ("selection_hotkey_modifiers", SelectionHotkeyModifiers.ToString()),
             nameof(SelectionHotkeyKey) => ("selection_hotkey_key", SelectionHotkeyKey.ToString()),
             nameof(SelectionHotkeyLabel) => ("selection_hotkey_label", SelectionHotkeyLabel),
+            nameof(SelectionHotkeyAction) => ("selection_hotkey_action", SelectionHotkeyAction),
             _ => ((string?, string?))(null, null)
         };
         if (pair.Item1 is not null) _settingsRepo?.Set(pair.Item1, pair.Item2!);

@@ -7,20 +7,7 @@
              xmlns:views="clr-namespace:MolaGPT.App.Views"
              x:Class="MolaGPT.App.Views.TranscriptView">
 
-  <!--
-    Transcript, matching MainWindow's MessagesScroll + MessageItemView.
-
-    Geometry copied from the WPF original:
-      scroller padding   40,64,40,24  (64 top clears the floating header)
-      bottom reserve     160          (the floating composer sits over it)
-      row margin         0,10         (MessageItemView.Margin) + 0,4 per item
-      assistant column   32px avatar, content capped at 820 and left-aligned
-      user bubble        max 640, right-aligned, avatar 32 to its right
-
-    The one departure: an assistant message is many rows rather than one, so a
-    long answer virtualizes. Every horizontal measurement above is preserved, so
-    the result lays out identically.
-  -->
+  <!-- Rows share the composer width while the scroller spans the card. -->
 
   <UserControl.Resources>
     <ControlTheme x:Key="ToolExpanderTheme" TargetType="Expander">
@@ -143,8 +130,8 @@
 
     <!-- USER: bubble + avatar, right-aligned. MessageItemView.Margin 0,10. -->
     <DataTemplate DataType="r:UserMessageRow">
-      <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,10">
-        <Border Classes="userbubble">
+      <Grid ColumnDefinitions="*,Auto" Margin="0,10">
+        <Border Classes="userbubble" HorizontalAlignment="Right">
           <StackPanel>
             <!-- What was sent with the turn. Above the text, as in the original:
                  the attachments are the premise of the question, not a footnote
@@ -232,12 +219,12 @@
             </StackPanel>
           </StackPanel>
         </Border>
-        <Border Classes="useravatar">
+        <Border Grid.Column="1" Classes="useravatar">
           <TextBlock Classes="icon" Text="&#xE77B;" FontSize="14"
                      Foreground="White"
                      HorizontalAlignment="Center" VerticalAlignment="Center" />
         </Border>
-      </StackPanel>
+      </Grid>
     </DataTemplate>
 
     <!-- ASSISTANT header: 32px avatar + model label. -->
@@ -732,7 +719,7 @@
                   BringIntoViewOnFocusChange="False"
                   HorizontalScrollBarVisibility="Disabled"
                   VerticalScrollBarVisibility="Auto">
-      <ItemsControl Name="PART_Rows" Background="Transparent">
+      <ItemsControl Name="PART_Rows" MaxWidth="{DynamicResource Size.Chat.MaxWidth}" Background="Transparent">
         <ItemsControl.ItemsPanel>
           <ItemsPanelTemplate>
             <r:StableVirtualizingStackPanel />
@@ -896,11 +883,9 @@
   <!-- ================================ styles ================================ -->
   <UserControl.Styles>
 
-    <!-- Assistant reading column: left-aligned, capped, spanning under the
-         avatar exactly as Grid.Column=0 ColumnSpan=2 did. -->
+    <!-- Keep short replies aligned to the left edge of the conversation. -->
     <Style Selector="Border.assistantcol">
       <Setter Property="HorizontalAlignment" Value="Left" />
-      <Setter Property="MaxWidth" Value="{DynamicResource Size.Assistant.MaxWidth}" />
     </Style>
 
     <!-- prose -->

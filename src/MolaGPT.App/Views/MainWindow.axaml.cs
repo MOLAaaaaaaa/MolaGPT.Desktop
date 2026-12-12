@@ -230,6 +230,7 @@ public partial class MainWindow : MolaWindow
             _composer.Text = text;
             PART_Composer.FocusInput();
         };
+        PART_Transcript.QuoteRequested += (_, text) => _composer.SetQuote(text);
         PART_Transcript.RetryRequested += (_, message) =>
         {
             if (_composer.RetryCommand.CanExecute(message))
@@ -849,6 +850,16 @@ public partial class MainWindow : MolaWindow
 
     internal void OpenBrowserSettings() => OpenSettings(window => window.OpenBrowserPage());
 
+    internal void ContinueSelection(Selection.SelectionHandoff handoff)
+    {
+        if (!IsVisible) Show();
+        if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+        Activate();
+        _composer.ExitSlidesMode();
+        _main.ContinueSelection(handoff.Source, handoff.ProviderId, handoff.ModelId, handoff.Messages, handoff.Draft);
+        PART_Composer.FocusInput();
+    }
+
     internal void OpenSelectionSettings()
     {
         if (!IsVisible) Show();
@@ -875,18 +886,20 @@ public partial class MainWindow : MolaWindow
         window.Show(this);
     }
 
-    private void OpenAbout()
+    internal void OpenAbout(bool checkUpdate = false)
     {
         if (_aboutWindow is { } existing)
         {
             existing.Activate();
-            return;
         }
-
-        _aboutWindow = new AboutWindow(_updateCheck, _settings);
-        _aboutWindow.SupportRequested += (_, _) => OpenSupport(_aboutWindow);
-        _aboutWindow.Closed += (_, _) => _aboutWindow = null;
-        _aboutWindow.Show(this);
+        else
+        {
+            _aboutWindow = new AboutWindow(_updateCheck, _settings);
+            _aboutWindow.SupportRequested += (_, _) => OpenSupport(_aboutWindow);
+            _aboutWindow.Closed += (_, _) => _aboutWindow = null;
+            _aboutWindow.Show(this);
+        }
+        if (checkUpdate) _aboutWindow.CheckUpdate();
     }
 
     internal void OpenSupport(Window? owner = null)
