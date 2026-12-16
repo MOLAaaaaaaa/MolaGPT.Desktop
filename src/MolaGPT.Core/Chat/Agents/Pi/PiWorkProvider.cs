@@ -7,6 +7,8 @@ using MolaGPT.Core.Chat.Attachments;
 using MolaGPT.Core.Chat.LocalTools;
 using MolaGPT.Core.Chat.Providers;
 using MolaGPT.Core.Chat.Tools;
+using MolaGPT.Core.Chat.Tools.ComputerUse;
+using MolaGPT.Core.Chat.Tools.PythonExecution;
 using MolaGPT.Core.Models;
 
 namespace MolaGPT.Core.Chat.Agents.Pi;
@@ -169,7 +171,10 @@ public sealed class PiWorkProvider : IChatProvider, IStatefulHistoryProvider, IO
 
         // LocalHttpClient must be supplied: ChatToolHost refuses search_web /
         // web_fetch / read_file / glob_files / grep_files without it.
-        var toolContext = new ChatToolContext(request, Id, request.ModelId, modelSupportsVision, Models, _toolHttp);
+        using var desktopTurn = options.ComputerUse?.Enabled == true
+            ? new ComputerUseTurn(request.ConversationId, ct) : null;
+        var toolContext = new ChatToolContext(request, Id, request.ModelId, modelSupportsVision, Models, _toolHttp,
+            DesktopTurn: desktopTurn);
 
         // MolaGPT's live tool set for this turn, in the same order the direct
         // provider sends it. The sidecar registers exactly these, so names and
@@ -235,17 +240,24 @@ public sealed class PiWorkProvider : IChatProvider, IStatefulHistoryProvider, IO
         // the same list as a ChatChunk below.
         var citations = new SearchCitations();
 
+        var skills = !options.IsSubagent && !request.IsSubagent
+            && (options.BrowserSkillPath is not null || options.ComputerUseSkillPath is not null)
+            ? new PiToolSkills(options) : null;
         var serverSources = builtinVendor is null ? null : new ServerSearchSources(options);
-        async Task<string> ExecuteToolAsync(string name, string argsJson, CancellationToken toolCt, Action<string>? report = null)
+        async Task<ToolExecutionResult> ExecuteToolRichAsync(string name, string argsJson, CancellationToken toolCt, Action<string>? report = null)
         {
             using var call = CancellationTokenSource.CreateLinkedTokenSource(toolCt, ct);
-            var result = await _toolHost
-                .ExecuteAsync(name, argsJson, toolContext with { ReportActivity = report }, options, call.Token)
+            Task<ToolExecutionResult> Execute() => _toolHost.ExecuteRichAsync(
+                name, argsJson, toolContext with { ReportActivity = report }, options, call.Token);
+            var result = await (skills is null ? Execute() : skills.InvokeAsync(name, argsJson, Execute, call.Token))
                 .ConfigureAwait(false);
             return string.Equals(name, "search_web", StringComparison.Ordinal)
-                ? citations.Number(result)
+                ? result with { Output = citations.Number(result.Output) }
                 : result;
         }
+
+        async Task<string> ExecuteToolAsync(string name, string argsJson, CancellationToken toolCt, Action<string>? report = null) =>
+            (await ExecuteToolRichAsync(name, argsJson, toolCt, report).ConfigureAwait(false)).Output;
 
         var binding = new PiWorkToolBridge.TurnBinding(
             (name, argsJson, toolCt) => ExecuteToolAsync(name, argsJson, toolCt),
@@ -253,11 +265,13 @@ public sealed class PiWorkProvider : IChatProvider, IStatefulHistoryProvider, IO
             () => systemPrompt,
             request.RolePrompt,
             message => Volatile.Write(ref promptError, message),
-            (name, argsJson, report, toolCt) => ExecuteToolAsync(name, argsJson, toolCt, report));
+            (name, argsJson, report, toolCt) => ExecuteToolAsync(name, argsJson, toolCt, report),
+            (name, argsJson, report, toolCt) => ExecuteToolRichAsync(name, argsJson, toolCt, report));
 
         Action<string>? preparedHook = request.RolePrompt is null
             ? null
             : body => Interlocked.Exchange(ref promptTrace, RolePromptTrace.Read(creds.Api, body));
+        if (skills is not null) preparedHook += skills.BeginBatch;
         if (serverSources is not null && builtinVendor is { } loggedVendor)
         {
             var roleHook = preparedHook;
@@ -376,7 +390,17 @@ public sealed class PiWorkProvider : IChatProvider, IStatefulHistoryProvider, IO
                     ref errorMessage,
                     ref finalStopReason);
                 hadTools |= chunk?.Tool is not null;
-                if (chunk is not null && (chunk.FinishReason is null || Volatile.Read(ref workError) is null))
+                if (skills is not null && chunk?.Tool is { } toolDelta)
+                {
+                    if (toolDelta.Status is "completed" or "failed")
+                    {
+                        foreach (var projected in PiToolSkills.Project(toolDelta, options))
+                            yield return chunk with { Tool = projected };
+                    }
+                    else if (!skills.HoldPreview(toolDelta))
+                        yield return chunk;
+                }
+                else if (chunk is not null && (chunk.FinishReason is null || Volatile.Read(ref workError) is null))
                     yield return chunk;
                 if (serverSources is not null && serverSources.TryTakeTools(out var postTools))
                 {
@@ -395,6 +419,12 @@ public sealed class PiWorkProvider : IChatProvider, IStatefulHistoryProvider, IO
         {
             turn.Settled = true;
             _activeTurns.TryRemove(KeyValuePair.Create(turnKey, turn));
+            var observationRoot = !string.IsNullOrWhiteSpace(options.WorkspaceRoot)
+                ? options.WorkspaceRoot
+                : !string.IsNullOrWhiteSpace(request.ConversationId)
+                    ? PythonExecutionTool.GetSessionDirectory(request.ConversationId)
+                    : null;
+            ComputerUseRuntime.CleanupObservationFiles(observationRoot);
         }
 
         // A search that finished after the last line would otherwise be dropped.

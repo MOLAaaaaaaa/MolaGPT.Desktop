@@ -29,10 +29,14 @@ public sealed class MarkdownTextBlock : Avalonia.Controls.SelectableTextBlock
 {
     // Autolinks are on because a bare URL in an answer is a link the user will
     // try to click, and CommonMark only treats "<https://…>" as one.
-    private static readonly MarkdownPipeline s_pipeline = new MarkdownPipelineBuilder()
-        .DisableHtml()
-        .UseAutoLinks()
-        .Build();
+    private static readonly MarkdownPipeline s_pipeline = CreatePipeline();
+
+    private static MarkdownPipeline CreatePipeline()
+    {
+        var builder = new MarkdownPipelineBuilder().DisableHtml().UseAutoLinks();
+        builder.InlineParsers.Replace<Markdig.Parsers.Inlines.EmphasisInlineParser>(new CjkEmphasisParser());
+        return builder.Build();
+    }
 
     private static readonly Cursor s_hand = new(StandardCursorType.Hand);
 

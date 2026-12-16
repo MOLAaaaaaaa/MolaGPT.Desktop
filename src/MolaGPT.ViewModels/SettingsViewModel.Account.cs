@@ -27,10 +27,16 @@ public sealed partial class SettingsViewModel
         _accountStatus = null;
         if (previous >= 0 || !loggedIn) IsDonor = false;
 
-        if (loginChanged) OnPropertyChanged(nameof(IsLoggedIn));
+        if (loginChanged)
+        {
+            OnPropertyChanged(nameof(IsLoggedIn));
+            OnPropertyChanged(nameof(LibraryIsNew));
+            OnPropertyChanged(nameof(HasSettingsNotice));
+        }
         if (usernameChanged) OnPropertyChanged(nameof(MolaGptUsername));
         OnPropertyChanged(nameof(AccountSessionGeneration));
         OnPropertyChanged(nameof(AccountStatus));
+        OnPropertyChanged(nameof(VoiceAllowanceText));
         RaiseSearchConfigurationChanged();
     }
 
@@ -54,6 +60,7 @@ public sealed partial class SettingsViewModel
         _accountStatus = (request, DateTimeOffset.UtcNow, status);
         IsDonor = status.IsDonor;
         OnPropertyChanged(nameof(AccountStatus));
+        OnPropertyChanged(nameof(VoiceAllowanceText));
         return status;
     }
 }

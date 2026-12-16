@@ -1,5 +1,6 @@
 using System.IO;
 using MolaGPT.Core.Chat.Attachments;
+using MolaGPT.Core.Chat.Tools.ComputerUse;
 using MolaGPT.Core.Chat.Tools.PythonExecution;
 
 namespace MolaGPT.Core.Chat.Tools.Vision;
@@ -108,7 +109,7 @@ public static class WorkspaceImageResolver
         catch (Exception ex) { return (null, $"无效路径：{ex.Message}"); }
 
         var relative = SafeRelativePath(root, full);
-        if (relative is not null && PythonWorkspaceInternals.IsInternalPath(relative))
+        if (relative is not null && PythonWorkspaceInternals.IsInternalPath(relative) && !IsTemporaryObservationPath(relative))
             return (null, $"{relative} 属于运行时内部目录，不是可分析的内容。");
 
         if (File.Exists(full)) return (full, null);
@@ -140,7 +141,7 @@ public static class WorkspaceImageResolver
         try
         {
             WorkspaceScope.RequireUnchangedPath(full);
-            if (relative != full && PythonWorkspaceInternals.IsInternalPath(relative))
+            if (relative != full && PythonWorkspaceInternals.IsInternalPath(relative) && !IsTemporaryObservationPath(relative))
                 return Resolution.Failed($"{relative} 属于运行时内部目录，不是可分析的内容。");
             if (!File.Exists(full))
                 return Resolution.Failed($"没有找到 {relative}。");
@@ -272,6 +273,14 @@ public static class WorkspaceImageResolver
         }
 
         return relative.Replace('\\', '/');
+    }
+
+    private static bool IsTemporaryObservationPath(string relative)
+    {
+        const string prefix = ComputerUseOptions.ObservationDirName + "/";
+        if (!relative.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) return false;
+        var rest = relative[prefix.Length..];
+        return rest.Length > 0 && !rest.Contains('/');
     }
 
     private static bool HasImageHeader(string file)

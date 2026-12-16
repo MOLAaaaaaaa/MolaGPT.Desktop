@@ -35,6 +35,7 @@ public sealed class MolaGptAuthService
     public const string ApiKeysUrl = "https://chatgpt.wljay.cn/v2/account/api-keys/";
     private const string AccountSecurityApiPath = "/v2/api/auth/risk_appeal.php";
     private const string ApiKeysApiPath = "/v2/api/auth/api_keys.php";
+    private const string LibraryApiPath = "/v2/api/auth/library.php";
     public const string DefaultRefreshUrl = "https://chatgpt.wljay.cn/v2/api/auth/session_refresh.php";
 
     private readonly HttpClient _http;
@@ -164,6 +165,28 @@ public sealed class MolaGptAuthService
         var path = doc.RootElement.GetProperty("path").GetString();
         if (path is null || !path.StartsWith(ApiKeysApiPath + "?handoff=", StringComparison.Ordinal))
             throw new InvalidOperationException("暂时无法打开 API 密钥管理。");
+        return new Uri(origin, path).AbsoluteUri;
+    }
+
+    /// <summary>
+    /// One-time browser link to the account's library page. The ticket expires in
+    /// two minutes and only opens that page, so a link left over from an old session is useless.
+    /// </summary>
+    public async Task<string> CreateLibraryLinkAsync(CancellationToken ct = default)
+    {
+        var jwt = CurrentJwt;
+        if (string.IsNullOrEmpty(jwt)) throw new MolaGptAuthExpiredException();
+        jwt = await GetAccessTokenAsync(jwt, ct).ConfigureAwait(false);
+        var origin = new Uri(DefaultWarmupUrl);
+        using var request = new HttpRequestMessage(HttpMethod.Post, new Uri(origin, LibraryApiPath));
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", jwt);
+        request.Content = JsonContent.Create(new { operation = "handoff" });
+        using var response = await _http.SendAsync(request, ct).ConfigureAwait(false);
+        await ChatApiErrorHelper.EnsureSuccessAsync(response, "资料库", ct).ConfigureAwait(false);
+        using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
+        var path = doc.RootElement.GetProperty("path").GetString();
+        if (path is null || !path.StartsWith(LibraryApiPath + "?handoff=", StringComparison.Ordinal))
+            throw new InvalidOperationException("暂时无法打开资料库。");
         return new Uri(origin, path).AbsoluteUri;
     }
 

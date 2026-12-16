@@ -240,7 +240,8 @@ public sealed partial class ChatViewModel : ObservableObject
     internal ProviderRegistry Providers => _providers;
     internal MessageRepository? MessageRepo => _messageRepo;
     internal ConversationRepository? ConversationRepo => _conversationRepo;
-    private CancellationTokenSource? _navigation;
+    // Never None: a recording started before the first navigation must still see it change.
+    private CancellationTokenSource? _navigation = new();
     internal CancellationToken NavigationToken => _navigation?.Token ?? CancellationToken.None;
 
     internal CancellationToken BeginNavigation(bool loading = false)

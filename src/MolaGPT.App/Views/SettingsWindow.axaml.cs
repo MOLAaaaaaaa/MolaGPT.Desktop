@@ -13,16 +13,19 @@ using Avalonia.Platform.Storage;
 using Avalonia.VisualTree;
 using MolaGPT.App.Infrastructure;
 using MolaGPT.App.Remote;
+using MolaGPT.App.Rendering;
 using MolaGPT.Core.Auth;
 using MolaGPT.Core.Chat;
 using MolaGPT.Core.Chat.Providers;
 using MolaGPT.Core.Chat.LocalTools;
 using MolaGPT.Core.Chat.Tools;
 using MolaGPT.Core.Chat.Tools.Browser;
+using MolaGPT.Core.Chat.Tools.ComputerUse;
 using MolaGPT.Core.Chat.Tools.ImageGeneration;
 using MolaGPT.Core.Chat.Tools.Mcp;
 using MolaGPT.Core.Models;
 using MolaGPT.Core.Net;
+using MolaGPT.Core.Voice;
 using MolaGPT.Desktop.Services;
 using MolaGPT.ViewModels;
 using MolaGPT.ViewModels.Agents;
@@ -52,6 +55,8 @@ public partial class SettingsWindow : MolaContentWindow
     private const string PythonRuntimeNotificationKey = "python-runtime";
     private readonly SkillsViewModel _skills;
     private readonly BrowserActivityLog? _browserActivity;
+    private readonly ComputerUseActivityLog? _computerUseActivity;
+    private readonly ComputerUseStatusViewModel? _computerUseStatus;
     private readonly Func<HttpClient> _byokHttpFactory;
     private readonly ProviderConnection _providerConnection;
     private readonly ProviderRegistry? _providerRegistry;
@@ -64,8 +69,7 @@ public partial class SettingsWindow : MolaContentWindow
     /// <summary>Nav item → page, read from each item's <c>Tag</c> (the page's
     /// name). Group headings carry no tag and so never resolve to a page.</summary>
     private readonly Dictionary<ListBoxItem, StackPanel> _navPages = [];
-    private readonly bool _accountEntryWasNew;
-    private Rect _accountEntryViewport;
+    private readonly List<Border> _newBadges = [];
     private readonly ObservableCollection<ModelRow> _providerModels = [];
     private readonly ObservableCollection<HeaderRow> _providerHeaders = [];
     /// <summary>Built on first use and kept for the window's life, so editing
@@ -177,13 +181,14 @@ public partial class SettingsWindow : MolaContentWindow
         PersonalDataService personalData,
         MolaAccountSearchClient accountSearch,
         RemoteWorkSettingsViewModel remoteWork,
-        StorageService storage)
+        StorageService storage,
+        ComputerUseActivityLog? computerUseActivity = null,
+        ComputerUseStatusViewModel? computerUseStatus = null)
     {
         _accountSearch = accountSearch;
         _settings = settings;
         // Re-read settings and grants once, before any deferred page uses them.
         _settings.Reload();
-        _accountEntryWasNew = !settings.AccountEntrySeen;
         _auth = auth;
         _cloudSync = cloudSync;
         _conversations = conversations;
@@ -198,6 +203,8 @@ public partial class SettingsWindow : MolaContentWindow
         _notifications = notifications;
         _skills = skills;
         _browserActivity = browserActivity;
+        _computerUseActivity = computerUseActivity;
+        _computerUseStatus = computerUseStatus;
         _byokHttpFactory = byokHttpFactory;
         _providerConnection = providerConnection;
         _providerRegistry = providerRegistry;
@@ -248,7 +255,6 @@ public partial class SettingsWindow : MolaContentWindow
         };
         Activated += (_, _) =>
         {
-            MarkAccountEntrySeen();
             _ = RefreshRuntimeStatusAsync();
         };
 
@@ -259,9 +265,9 @@ public partial class SettingsWindow : MolaContentWindow
             {
                 if (HasPageContent(PAGE_Skills)) PART_SkillsUnreachable.IsVisible = !CanReachSkills();
             }
-            else if (args.PropertyName == nameof(SettingsViewModel.ShowStatusDots) && HasPageContent(PAGE_Appearance))
+            else if (args.PropertyName == nameof(SettingsViewModel.ShowStatusDots))
             {
-                PART_AccountEntryNewBadge.IsVisible = _accountEntryWasNew && _settings.ShowStatusDots;
+                foreach (var badge in _newBadges) badge.IsVisible = _settings.ShowStatusDots;
             }
             else if (args.PropertyName == nameof(SettingsViewModel.PythonToolExecutablePath))
                 RefreshPythonBrowseButton();
@@ -269,6 +275,21 @@ public partial class SettingsWindow : MolaContentWindow
                 RefreshAccountUi();
             else if (args.PropertyName == nameof(SettingsViewModel.WebSearchProvider))
                 UpdateSearchStatusHint();
+            else if (args.PropertyName == nameof(SettingsViewModel.ComputerUseEnabled))
+                _computerUseStatus?.Refresh();
+        };
+        PropertyChangedEventHandler computerUseStatusChanged = (_, args) =>
+        {
+            if (args.PropertyName == nameof(ComputerUseStatusViewModel.CanToggleEnabled)
+                && HasPageContent(PAGE_ComputerUse))
+            {
+                PART_ComputerUseToggleCard.IsEnabled = _computerUseStatus?.CanToggleEnabled ?? false;
+            }
+        };
+        EventHandler<ComputerUseActivityEntry> computerUseActivityRecorded = (_, _) =>
+        {
+            if (HasPageContent(PAGE_ComputerUse) && PAGE_ComputerUse.IsVisible)
+                Avalonia.Threading.Dispatcher.UIThread.Post(RefreshComputerUseActivity);
         };
         EventHandler searchChanged = (_, _) => UpdateSearchStatusHint();
         EventHandler providersChanged = (_, _) =>
@@ -277,12 +298,17 @@ public partial class SettingsWindow : MolaContentWindow
             RefreshSpecializedModelChoices();
         };
         _settings.PropertyChanged += settingsChanged;
+        if (_computerUseStatus is not null) _computerUseStatus.PropertyChanged += computerUseStatusChanged;
+        if (_computerUseActivity is not null) _computerUseActivity.Recorded += computerUseActivityRecorded;
         _settings.SearchConfigurationChanged += searchChanged;
         _settings.ProviderConfigurationsChanged += providersChanged;
         Closed += (_, _) =>
         {
+            _settings.AbandonVoiceKeyVerification();
             _browserRefreshTimer.Stop();
             _settings.PropertyChanged -= settingsChanged;
+            if (_computerUseStatus is not null) _computerUseStatus.PropertyChanged -= computerUseStatusChanged;
+            if (_computerUseActivity is not null) _computerUseActivity.Recorded -= computerUseActivityRecorded;
             _settings.SearchConfigurationChanged -= searchChanged;
             _settings.ProviderConfigurationsChanged -= providersChanged;
         };
@@ -330,12 +356,27 @@ public partial class SettingsWindow : MolaContentWindow
     public event EventHandler? AccountRequested;
     public event EventHandler? SupportRequested;
 
-    private void MarkAccountEntrySeen()
+    // Search builds hidden pages too. Keep the badge for this window, but clear
+    // the navigation dot only when the entry is actually in view.
+    private void TrackNewFeature(StackPanel page, string badgeName, Action markSeen, Control? entry = null)
     {
-        if (!_settings.AccountEntrySeen && IsActive && PAGE_Appearance.IsVisible && HasPageContent(PAGE_Appearance)
-            && PART_AccountEntryCard.Bounds.Width > 0 && PART_AccountEntryCard.Bounds.Height > 0
-            && _accountEntryViewport.Contains(new Rect(PART_AccountEntryCard.Bounds.Size)))
-            _settings.AccountEntrySeen = true;
+        var badge = PagePart<Border>(page, badgeName);
+        _newBadges.Add(badge);
+        badge.IsVisible = _settings.ShowStatusDots;
+        var target = entry ?? (Control)badge.Parent!;
+        Rect viewport = default;
+        void CheckVisible()
+        {
+            if (IsActive && target.IsEffectivelyVisible && target.Bounds.Width > 0 && target.Bounds.Height > 0
+                && viewport.Contains(new Rect(target.Bounds.Size)))
+                markSeen();
+        }
+        target.EffectiveViewportChanged += (_, e) =>
+        {
+            viewport = e.EffectiveViewport;
+            CheckVisible();
+        };
+        Activated += (_, _) => CheckVisible();
     }
 
     private void SelectSettingsPage(ListBoxItem item)
@@ -349,6 +390,34 @@ public partial class SettingsWindow : MolaContentWindow
     internal void OpenSandboxPage() => SelectSettingsPage(PART_SandboxNav);
 
     internal void OpenBrowserPage() => SelectSettingsPage(PART_BrowserNav);
+
+    internal void OpenComputerUsePage() => SelectSettingsPage(PART_ComputerUseNav);
+
+    private void RefreshComputerUseActivity()
+    {
+        var entries = _computerUseActivity?.Recent() ?? Array.Empty<ComputerUseActivityEntry>();
+        var ok = this.FindResource("Brush.Text.Secondary") as Avalonia.Media.IBrush
+                 ?? Avalonia.Media.Brushes.Gray;
+        var bad = this.FindResource("Brush.Error") as Avalonia.Media.IBrush
+                  ?? Avalonia.Media.Brushes.IndianRed;
+
+        PART_ComputerUseActivity.ItemsSource = entries
+            .Select(entry => new ComputerUseActivityRow(
+                entry.At.ToString("MM-dd HH:mm"),
+                ComputerUseGuard.DisplayNameFor(entry.Action, null),
+                entry.Note is { Length: > 0 } note
+                    ? (entry.App is { Length: > 0 } app ? $"{app} · {note}" : note)
+                    : entry.App ?? string.Empty,
+                entry.Success ? ok : bad))
+            .ToArray();
+        PART_ComputerUseActivityEmpty.IsVisible = entries.Count == 0;
+    }
+
+    private void OnClearComputerUseActivity(object? sender, RoutedEventArgs e)
+    {
+        _computerUseActivity?.Clear();
+        RefreshComputerUseActivity();
+    }
 
     private void RefreshBrowserActivity()
     {
@@ -381,6 +450,21 @@ public partial class SettingsWindow : MolaContentWindow
     internal void OpenProvidersPage() => SelectSettingsPage(PART_ProvidersNav);
 
     internal void OpenSearchPage() => SelectSettingsPage(PART_SearchNav);
+
+    /// <summary>「去设置」 from the composer's voice choice: the chat page, scrolled to 语音输入.</summary>
+    internal async void OpenVoicePage()
+    {
+        SelectSettingsPage(PART_ChatNav);
+        await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() => { }, Avalonia.Threading.DispatcherPriority.Loaded);
+        ScrollToHit(PagePart<Border>(PAGE_Chat, "PART_VoiceSection"));
+    }
+
+    private void OnVoicePrivacy(object? sender, RoutedEventArgs e) => MolaGPT.App.Rendering.LinkLauncher.Open(MolaGPT.Core.Voice.VoiceLinks.VolcPrivacy);
+    private void OnVoiceTerms(object? sender, RoutedEventArgs e) => MolaGPT.App.Rendering.LinkLauncher.Open(MolaGPT.Core.Voice.VoiceLinks.VolcTerms);
+
+    private void OnOpenVoiceConsole(object? sender, RoutedEventArgs e) => LinkLauncher.Open(VoiceLinks.Console);
+
+    private void OnOpenVoiceApiKeys(object? sender, RoutedEventArgs e) => LinkLauncher.Open(VoiceLinks.ApiKeys);
 
     internal void OpenProviderTools(string? providerId)
     {
@@ -492,6 +576,16 @@ public partial class SettingsWindow : MolaContentWindow
         }
         _deferredPageNames.Add(page, content.NameScope);
         page.Children.Add(content.Result);
+        if (page == PAGE_Chat && !_settings.VoiceSeen)
+            TrackNewFeature(page, "PART_VoiceNewBadge", () => _settings.VoiceSeen = true);
+        if (page == PAGE_Agent && !_settings.RemoteControlSeen)
+            TrackNewFeature(page, "PART_RemoteControlNewBadge", () => _settings.RemoteControlSeen = true);
+        if (page == PAGE_ComputerUse && !_settings.ComputerUseSeen)
+            TrackNewFeature(page, "PART_ComputerUseNewBadge", () => _settings.ComputerUseSeen = true);
+        if (page == PAGE_Account && !_settings.LibrarySeen)
+            TrackNewFeature(page, "PART_LibraryNewBadge", () => _settings.LibrarySeen = true, PART_AccountLibrary);
+        if (page == PAGE_Appearance && !_settings.AccountEntrySeen)
+            TrackNewFeature(page, "PART_AccountEntryNewBadge", () => _settings.AccountEntrySeen = true, PART_AccountEntryCard);
         if (page == PAGE_Providers) InitializeProviderPage();
         if (page == PAGE_Personas) InitializePersonaPage();
         if (page == PAGE_System) InitializeSystemPage();
@@ -502,6 +596,7 @@ public partial class SettingsWindow : MolaContentWindow
         if (page == PAGE_Vision) RefreshSpecializedModelChoices();
         if (page == PAGE_Sandbox) InitializeSandboxPage();
         if (page == PAGE_Browser) InitializeBrowserPage();
+        if (page == PAGE_ComputerUse) InitializeComputerUsePage();
         if (page == PAGE_Approval) InitializeApprovalPage();
         if (page == PAGE_Mcp) InitializeMcpPage();
         if (page == PAGE_Skills) InitializeSkillsPage();
@@ -542,6 +637,12 @@ public partial class SettingsWindow : MolaContentWindow
         {
             _ = _browserBridge.CheckAsync();
             RefreshBrowserActivity();
+        }
+        if (page == PAGE_ComputerUse)
+        {
+            _computerUseStatus?.Refresh();
+            PART_ComputerUseToggleCard.IsEnabled = _computerUseStatus?.CanToggleEnabled ?? false;
+            RefreshComputerUseActivity();
         }
     }
 
@@ -618,6 +719,8 @@ public partial class SettingsWindow : MolaContentWindow
             mode => _settings.PythonExecutionPermissionMode = mode);
         Bind(PART_BrowserPermission, _settings.BrowserPermissionMode,
             mode => _settings.BrowserPermissionMode = mode);
+        Bind(PART_ComputerUsePermission, _settings.ComputerUsePermissionMode,
+            mode => _settings.ComputerUsePermissionMode = mode);
 
         return;
 
@@ -3271,6 +3374,8 @@ public partial class SettingsWindow : MolaContentWindow
 /// <summary>One line of the browser activity list. Pre-formatted rather than
 /// bound through converters: the tone is a two-way choice, not a theme axis.</summary>
 public sealed record BrowserActivityRow(string Time, string Action, string Detail, Avalonia.Media.IBrush Tone);
+
+public sealed record ComputerUseActivityRow(string Time, string Action, string Detail, Avalonia.Media.IBrush Tone);
 
 public sealed record PersonaIconRow(string Glyph, string Label);
 

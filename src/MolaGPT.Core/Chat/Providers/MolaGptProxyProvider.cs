@@ -348,7 +348,14 @@ public sealed class MolaGptProxyProvider : IChatProvider
                 && permissions["official_models"]?.GetValue<bool>() == true
                 && permissions["free_usage"]?.GetValue<bool>() == true
                 && !workModelBlocked,
-            ApiAccessState: user["api_access"]?["state"]?.GetValue<string>());
+            ApiAccessState: user["api_access"]?["state"]?.GetValue<string>(),
+            Voice: user["voice"] is JsonObject voice
+                ? new MolaGptVoiceStatus(
+                    ParseOptBool(voice["official_available"]) == true,
+                    voice["reason"]?.GetValue<string>(),
+                    ParseDouble(voice["remaining_audio_ms"]) is { } remaining ? (long)remaining : null,
+                    ParseDouble(voice["reset_at"]) is { } reset ? (long)reset : null)
+                : null);
     }
 
     private static string? ReadSecurityStatus(JsonNode? security, bool desktopWork, bool workModelBlocked)
@@ -1466,7 +1473,11 @@ public sealed record MolaGptStatus(
     bool CanResumeWork = false,
     // Null until the server announces user-API access for the account; the API-key
     // entry points stay hidden instead of guessing at availability.
-    string? ApiAccessState = null);
+    string? ApiAccessState = null,
+    MolaGptVoiceStatus? Voice = null);
+
+/// <summary>Official voice input allowance from <c>user.voice</c>.</summary>
+public sealed record MolaGptVoiceStatus(bool Available, string? Reason, long? RemainingMs, long? ResetAt);
 
 public sealed record MolaGptModelLimit(
     string DisplayName,

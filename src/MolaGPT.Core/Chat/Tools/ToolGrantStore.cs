@@ -51,6 +51,9 @@ public sealed class ToolGrantStore : IToolGrantStore
         _savePersisted = savePersisted;
     }
 
+    public bool IsSessionGranted(string toolName) =>
+        !string.IsNullOrEmpty(toolName) && _session.ContainsKey(toolName);
+
     public bool IsGranted(string toolName)
     {
         if (string.IsNullOrEmpty(toolName)) return false;
@@ -203,6 +206,16 @@ public sealed class ToolGrantStore : IToolGrantStore
             : entry.StartsWith(PathGrantPrefix, StringComparison.Ordinal)
                 ? (entry[PathGrantPrefix.Length..], false)
                 : (null, false);
+
+    public void RevokeSessionGrantsByPrefix(string prefix)
+    {
+        if (string.IsNullOrEmpty(prefix)) return;
+        foreach (var key in _session.Keys)
+        {
+            if (key.StartsWith(prefix, StringComparison.Ordinal))
+                _session.TryRemove(key, out _);
+        }
+    }
 
     /// <summary>Drop every session grant — used when the user revokes from settings,
     /// so revocation is not defeated by an in-memory copy.</summary>

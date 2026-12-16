@@ -56,8 +56,8 @@
         <Grid Classes="scoperow" ColumnDefinitions="18,12,*">
           <TextBlock Classes="icon" Text="&#xE774;" FontSize="13" />
           <StackPanel Grid.Column="2" Spacing="1">
-            <TextBlock Classes="scopetitle" Text="浏览器操作" />
-            <TextBlock Classes="scopebody" Text="在已登录的浏览器中跳转、点击和填写" />
+            <TextBlock Classes="scopetitle" Text="浏览器与计算机使用" />
+            <TextBlock Classes="scopebody" Text="查看窗口、启动应用，在浏览器和桌面应用中点击或输入" />
           </StackPanel>
         </Grid>
       </StackPanel>
@@ -66,7 +66,7 @@
     <StackPanel Spacing="3">
       <TextBlock Classes="sectionlabel" Text="仍需确认" />
       <TextBlock TextWrapping="Wrap"
-                 Text="删除或覆盖文件、安装 Python 包、浏览器下载、授权与支付页面等。" />
+                 Text="删除或覆盖文件、安装 Python 包、浏览器下载，以及识别出的发送、支付等敏感操作。" />
     </StackPanel>
 
     <Border Classes="banner warning">

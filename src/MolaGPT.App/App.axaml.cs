@@ -23,10 +23,14 @@ using MolaGPT.Core.Chat.Agents.Pi;
 using MolaGPT.Core.Chat.Agents.Relay;
 using MolaGPT.Core.Chat.LocalTools;
 using MolaGPT.Core.Chat.Providers;
+using MolaGPT.Core.Chat.Tools;
 using MolaGPT.Core.Chat.Tools.Browser;
+using MolaGPT.Core.Chat.Tools.ComputerUse;
 using MolaGPT.Core.Chat.Tools.Mcp;
+using MolaGPT.Core.Chat.Tools.PythonExecution;
 using MolaGPT.Core.Net;
 using MolaGPT.Core.Runtime;
+using MolaGPT.Core.Voice;
 using MolaGPT.Desktop.Services;
 using MolaGPT.Storage;
 using MolaGPT.Storage.Repositories;
@@ -143,6 +147,23 @@ public partial class App : Application
             main.Composer.ResponsePostProcessingFailed += message =>
                 notifications.Error("回答后处理失败", message, key: "response-postprocessing");
 
+            var voiceClient = new VoiceClient(
+                _services.GetRequiredKeyedService<HttpClient>(HttpClientNames.MolaGpt),
+                () => auth.CurrentJwt,
+                _services.GetRequiredService<AppProxy>());
+            settings.VoiceKeyVerifier = voiceClient.VerifyAsync;
+            main.Composer.AttachVoice(voiceClient, new VoiceCapture());
+            var voice = main.Composer.Voice!;
+            voice.NoticeRaised += notice => notifications.Notify(new AppNotification
+            {
+                Key = "voice",
+                Kind = notice.IsError ? NotifyKind.Warning : NotifyKind.Info,
+                Title = notice.Text,
+                Sticky = notice.OffersMicrophoneSettings,
+                ActionText = notice.OffersMicrophoneSettings ? "打开麦克风设置" : null,
+                Action = notice.OffersMicrophoneSettings ? OpenMicrophoneSettings : null,
+            });
+
             WireBrowserBridgeNotifications(notifications);
             main.Composer.LocalConversationTitleAsync = (conversationId, providerId, modelId, ct) =>
                 _services.GetRequiredService<ConversationTitleService>()
@@ -182,11 +203,25 @@ public partial class App : Application
                 // 会话的标签组归这个对话所有。对话删了标签还开着，用户就得自己去浏览器
                 // 里认领一堆没人管的标签页——而它们本来就是我们开的。
                 var browser = _services.GetService<BrowserControlTool>();
-                if (browser is null) return;
+                if (browser is not null)
+                {
+                    foreach (var id in ids)
+                    {
+                        try { await browser.CloseSessionAsync(id, settings.BrowserToolEnabled); }
+                        catch { }
+                    }
+                }
+
+                var computerUse = _services.GetService<ComputerUseRuntime>();
+                var grants = _services.GetService<IToolGrantStore>();
                 foreach (var id in ids)
                 {
-                    try { await browser.CloseSessionAsync(id, settings.BrowserToolEnabled); }
-                    catch { }
+                    grants?.RevokeSessionGrantsByPrefix(ComputerUseGuard.ConversationGrantPrefix(id));
+                    if (computerUse is not null)
+                    {
+                        try { await computerUse.AbortConversationAsync(id, PythonExecutionTool.GetSessionDirectory(id)); }
+                        catch { }
+                    }
                 }
             };
             main.ConversationList.ConversationsDeletionConfirmed += async (_, ids) =>
@@ -240,6 +275,15 @@ public partial class App : Application
             var powerMode = _services.GetRequiredService<AppPowerModeCoordinator>();
             _powerMode = powerMode;
             desktop.MainWindow = window;
+            var approvalService = _services.GetRequiredService<ToolApprovalService>();
+            var desktopOverlay = new ComputerUseOverlay(
+                uiServices.GetRequiredService<ComputerUseRuntime>(), main.Composer.StopConversation);
+            approvalService.DesktopApproved = desktopOverlay.RecordIgnoredInputTick;
+            voice.SettingsRequested += window.OpenVoiceSettings;
+            voice.LoginRequested += async () => await window.OpenLoginAsync(window);
+            voice.SupportRequested += async () => await window.OpenMembershipAsync(window);
+            SessionEvents.Attach(window, voice.SetLocked, voice.Suspend, voice.Resume);
+            voice.SetVisible(true);
             _selectionAssistant = new Selection.SelectionAssistantService(settings, providers,
                 httpClients, window, powerMode);
 
@@ -514,6 +558,9 @@ public partial class App : Application
             {
                 if (_shuttingDown) return;
                 _shuttingDown = true;
+                approvalService.DesktopApproved = null;
+                desktopOverlay.Dispose();
+                voice.Suspend();
                 remoteWorkSettings.EnabledChanged -= SyncRemoteWork;
                 settings.PropertyChanged -= OnRemoteAccountChanged;
                 settings.PropertyChanged -= OnAccountLoginChangedForStreamRuns;
@@ -551,6 +598,15 @@ public partial class App : Application
                 _powerMode = null;
                 var services = _services;
                 _services = null;
+                try
+                {
+                    if (services?.GetService<ComputerUseRuntime>() is { } cu)
+                        cu.StopAsync().WaitAsync(TimeSpan.FromSeconds(2)).GetAwaiter().GetResult();
+                }
+                catch (Exception ex)
+                {
+                    DiagnosticLog.Write("computer-use", "退出时停止驱动失败：" + ex.Message);
+                }
                 try { services?.DisposeAsync().AsTask().GetAwaiter().GetResult(); }
                 finally
                 {
@@ -1119,6 +1175,18 @@ public partial class App : Application
         }, BackgroundSettleDelay);
     }
 
+    private static void OpenMicrophoneSettings()
+    {
+        try
+        {
+            Process.Start(new ProcessStartInfo("ms-settings:privacy-microphone") { UseShellExecute = true });
+        }
+        catch (System.ComponentModel.Win32Exception)
+        {
+            // Settings app unavailable; nothing more to offer.
+        }
+    }
+
     private static bool IsVisibleUnminimized(Window window) =>
         window.IsVisible && window.WindowState != WindowState.Minimized;
 
@@ -1139,6 +1207,7 @@ public partial class App : Application
 
     private void EnterBackground()
     {
+        _services?.GetService<MainViewModel>()?.Composer.Voice?.SetVisible(false);
         _services?.GetRequiredService<AgentBridgeService>().SetBackgroundMode(true);
         _services?.GetRequiredService<PiRuntime>().SetBackgroundMode(true);
         _services?.GetRequiredService<CloudSyncService>().SetBackgroundMode(true);
@@ -1277,6 +1346,7 @@ public partial class App : Application
 
     private void ExitBackground()
     {
+        _services?.GetService<MainViewModel>()?.Composer.Voice?.SetVisible(true);
         _pendingBackgroundTrim = false;
         _services?.GetRequiredService<AgentBridgeService>().SetBackgroundMode(false);
         _services?.GetRequiredService<PiRuntime>().SetBackgroundMode(false);

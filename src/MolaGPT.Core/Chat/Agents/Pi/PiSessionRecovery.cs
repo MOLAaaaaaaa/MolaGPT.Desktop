@@ -134,7 +134,13 @@ public static class PiSessionRecovery
         var status = failed ? "failed" : "completed";
         var delta = ToolDeltaBuilder.BuildToolDelta(
             id, name, arguments, toolOptions, status, ResultText(message));
-        chunks.Add(new ChatChunk(Tool: delta with { Status = status }));
+        var projected = PiToolSkills.Project(delta with { Status = status }, toolOptions).ToArray();
+        if (projected.Length == 0 || projected[0].Id != id)
+        {
+            var original = chunks.FirstOrDefault(chunk => chunk.Tool?.Id == id);
+            if (original is not null) chunks.Remove(original);
+        }
+        foreach (var tool in projected) chunks.Add(new ChatChunk(Tool: tool));
         pending.Remove(id);
     }
 

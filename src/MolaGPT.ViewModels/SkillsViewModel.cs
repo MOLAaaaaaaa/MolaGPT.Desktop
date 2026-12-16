@@ -30,12 +30,14 @@ public sealed partial class SkillsViewModel : ObservableObject
     /// 处跟随。
     /// </summary>
     public const string BrowserSkillName = "browser-use";
+    public const string ComputerUseSkillName = "computer-use";
 
     private readonly SkillManager _manager;
     private readonly SettingsRepository? _settingsRepo;
     private readonly SettingsViewModel? _settings;
     private bool _loading;
     private bool _syncingBrowserLink;
+    private bool _syncingComputerUseLink;
 
     public ObservableCollection<SkillItemViewModel> Skills { get; } = new();
 
@@ -56,8 +58,11 @@ public sealed partial class SkillsViewModel : ObservableObject
         {
             if (e.PropertyName == nameof(SettingsViewModel.BrowserToolEnabled))
                 PullBrowserSkillFromSettings();
+            else if (e.PropertyName == nameof(SettingsViewModel.ComputerUseEnabled))
+                PullComputerUseSkillFromSettings();
         };
         PullBrowserSkillFromSettings();
+        PullComputerUseSkillFromSettings();
     }
 
     public string BuiltinSkillsDirectory => _manager.BuiltinSkillsDirectory;
@@ -89,9 +94,10 @@ public sealed partial class SkillsViewModel : ObservableObject
         {
             _loading = false;
         }
-        // 重新发现会重建整份列表，浏览器技能的勾选状态要重新对齐开关，
+        // 重新发现会重建整份列表，浏览器/计算机使用技能的勾选状态要重新对齐开关，
         // 否则刷新一次就能把两者拆开。
         PullBrowserSkillFromSettings();
+        PullComputerUseSkillFromSettings();
         SkillsChanged?.Invoke(this, EventArgs.Empty);
     }
 
@@ -101,6 +107,8 @@ public sealed partial class SkillsViewModel : ObservableObject
             return;
         if (sender is SkillItemViewModel { Name: BrowserSkillName } browser)
             PushBrowserSkillToSettings(browser.Enabled);
+        else if (sender is SkillItemViewModel { Name: ComputerUseSkillName } computerUse)
+            PushComputerUseSkillToSettings(computerUse.Enabled);
         PersistDisabledNames();
         SkillsChanged?.Invoke(this, EventArgs.Empty);
     }
@@ -128,6 +136,27 @@ public sealed partial class SkillsViewModel : ObservableObject
         finally { _syncingBrowserLink = false; }
     }
 
+    private void PullComputerUseSkillFromSettings()
+    {
+        if (_settings is null || _syncingComputerUseLink) return;
+        if (Skills.FirstOrDefault(skill => skill.Name == ComputerUseSkillName) is not { } item) return;
+        if (item.Enabled == _settings.ComputerUseEnabled) return;
+
+        _syncingComputerUseLink = true;
+        try { item.Enabled = _settings.ComputerUseEnabled; }
+        finally { _syncingComputerUseLink = false; }
+    }
+
+    private void PushComputerUseSkillToSettings(bool enabled)
+    {
+        if (_settings is null || _syncingComputerUseLink) return;
+        if (_settings.ComputerUseEnabled == enabled) return;
+
+        _syncingComputerUseLink = true;
+        try { _settings.ComputerUseEnabled = enabled; }
+        finally { _syncingComputerUseLink = false; }
+    }
+
     /// <summary>
     /// Tier-1 catalog: each enabled skill's name + description + SKILL.md path,
     /// plus instructions for opening the file on demand. Returns null when there
@@ -139,9 +168,14 @@ public sealed partial class SkillsViewModel : ObservableObject
     /// tool that is not in its list, and promising it can run a skill's scripts
     /// when it cannot is how a "done" comes back for work that never happened.
     /// </summary>
-    public string? BuildCatalogForPrompt(bool canUseReadTool = false, bool canRunPython = true)
+    public string? BuildCatalogForPrompt(
+        bool canUseReadTool = false,
+        bool canRunPython = true,
+        IReadOnlySet<string>? excludeSkillNames = null)
     {
-        var enabled = Skills.Where(s => s.Enabled).ToArray();
+        var enabled = Skills
+            .Where(s => s.Enabled && (excludeSkillNames is null || !excludeSkillNames.Contains(s.Name)))
+            .ToArray();
         if (enabled.Length == 0)
             return null;
 

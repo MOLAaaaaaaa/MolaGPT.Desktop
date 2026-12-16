@@ -524,6 +524,17 @@ public sealed class TranscriptSource : ObservableCollection<TranscriptRow>, IDis
         void AddPendingTools(IReadOnlyList<ToolCallViewModel> tools)
         {
             if (tools.Count == 0) return;
+            // Keep the prerequisite visible when the following tool run folds up.
+            if (tools.Any(t => t.SkillName is SkillsViewModel.BrowserSkillName or SkillsViewModel.ComputerUseSkillName))
+            {
+                FlushProcess(hasFollowingBody: true);
+                foreach (var skill in tools)
+                {
+                    pendingTools.Add([skill]);
+                    FlushTools();
+                }
+                return;
+            }
             var key = tools[0].GroupKey;
             if (key is not null
                 && pendingProcess.LastOrDefault() is ProcessToolInput { Tools.Count: > 0 } previous

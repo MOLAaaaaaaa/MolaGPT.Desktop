@@ -1,8 +1,11 @@
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
+using System.Text.Json.Serialization;
 using System.Text.Json;
 using MolaGPT.Core.Chat.LocalTools;
 using MolaGPT.Core.Chat.Tasks;
 using MolaGPT.Core.Chat.Tools.Browser;
+using MolaGPT.Core.Chat.Tools.ComputerUse;
 using MolaGPT.Core.Chat.Tools.ImageGeneration;
 using MolaGPT.Core.Chat.Tools.Mcp;
 using MolaGPT.Core.Chat.Tools.PythonExecution;
@@ -29,6 +32,10 @@ public sealed class ChatToolHost : IChatToolHost
     private readonly IToolGrantStore? _grants;
     private readonly IToolAutoReviewer? _reviewer;
     private readonly MolaAccountSearchClient? _accountSearch;
+    private readonly ComputerUseRuntime? _computerUse;
+    private readonly ComputerUseGuard? _computerUseGuard;
+    private readonly ComputerUseActivityLog? _computerUseActivity;
+    private readonly Func<bool>? _isComputerUseEnabled;
 
     /// <summary>Each turn's tool calls so far, which automatic review reads as
     /// background. Keyed by the turn's request, so a record goes with its turn.</summary>
@@ -49,9 +56,17 @@ public sealed class ChatToolHost : IChatToolHost
         IApprovalModeSource? modeSource = null,
         IToolGrantStore? grants = null,
         IToolAutoReviewer? reviewer = null,
-        MolaAccountSearchClient? accountSearch = null)
+        MolaAccountSearchClient? accountSearch = null,
+        ComputerUseRuntime? computerUse = null,
+        ComputerUseGuard? computerUseGuard = null,
+        ComputerUseActivityLog? computerUseActivity = null,
+        Func<bool>? isComputerUseEnabled = null)
     {
         _accountSearch = accountSearch;
+        _computerUse = computerUse;
+        _computerUseGuard = computerUseGuard;
+        _computerUseActivity = computerUseActivity;
+        _isComputerUseEnabled = isComputerUseEnabled;
         _memory = memory;
         _tasks = tasks;
         _subagents = subagents;
@@ -94,6 +109,13 @@ public sealed class ChatToolHost : IChatToolHost
 
         if (options.Browser?.Enabled == true)
             tools.Add(BrowserControlTool.BuildOpenAiToolDefinition(options.Browser));
+
+        if (options.ComputerUse?.Enabled == true
+            && _computerUse is not null
+            && _isComputerUseEnabled?.Invoke() != false)
+        {
+            tools.AddRange(await _computerUse.GetToolDefinitionsAsync(options.ComputerUse, ct).ConfigureAwait(false));
+        }
 
         // A sub-agent is offered exactly what its parent was, down to these, so the
         // two requests share a prefix. Its limits are enforced in ExecuteAsync.
@@ -175,6 +197,172 @@ public sealed class ChatToolHost : IChatToolHost
     }
 
     public async Task<string> ExecuteAsync(
+        string toolName,
+        string argumentsJson,
+        ChatToolContext context,
+        LocalToolOptions options,
+        CancellationToken ct) =>
+        (await ExecuteRichAsync(toolName, argumentsJson, context, options, ct).ConfigureAwait(false)).Output;
+
+    public async Task<ToolExecutionResult> ExecuteRichAsync(
+        string toolName,
+        string argumentsJson,
+        ChatToolContext context,
+        LocalToolOptions options,
+        CancellationToken ct)
+    {
+        if (ComputerUseOptions.TryStripPrefix(toolName, out var driverTool))
+        {
+            options = WithConversationWorkspace(options, context);
+            using var approvalScope = MolaGPT.Core.Remote.ApprovalScope.Enter(context.Request.ConversationId);
+            var earlierCalls = _turnCalls.GetValue(context.Request, _ => new TurnCalls()).Add(toolName, argumentsJson);
+            PythonReviewContext Review() =>
+                PythonReviewContext.From(context.Request, earlierCalls) with { ReportActivity = context.ReportActivity };
+
+            if (options.IsSubagent)
+                return new ToolExecutionResult(ToolError("子 Agent 不能操作桌面（Computer Use）。"));
+
+            return await ExecuteComputerUseAsync(driverTool, toolName, argumentsJson, context, options, Review, ct)
+                .ConfigureAwait(false);
+        }
+
+        return new ToolExecutionResult(
+            await ExecuteStandardAsync(toolName, argumentsJson, context, options, ct).ConfigureAwait(false));
+    }
+
+    [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+    private sealed record WaitArgs(int seconds, int? pid, long? window_id, string? since, string? query);
+
+    private async Task<ToolExecutionResult> ExecuteComputerUseAsync(
+        string driverTool,
+        string fullToolName,
+        string argumentsJson,
+        ChatToolContext context,
+        LocalToolOptions options,
+        Func<PythonReviewContext> review,
+        CancellationToken ct)
+    {
+        if (_computerUse is null || _computerUseGuard is null || options.ComputerUse?.Enabled != true)
+            return new ToolExecutionResult(ComputerUseRuntime.FormatFailure(driverTool, "计算机使用未启用。"));
+
+        using var operation = CancellationTokenSource.CreateLinkedTokenSource(
+            ct, _computerUse.ConversationToken(context.Request.ConversationId), context.DesktopTurn?.Ended ?? default);
+        ct = operation.Token;
+        if (context.DesktopTurn is { } desktop)
+            await desktop.WaitAsync(ct).ConfigureAwait(false);
+        if (_isComputerUseEnabled?.Invoke() == false)
+            return new ToolExecutionResult(ComputerUseRuntime.FormatFailure(driverTool, "计算机使用已关闭。"));
+
+        int waitSeconds = 0;
+        if (driverTool == "wait")
+        {
+            WaitArgs? args;
+            try { args = JsonSerializer.Deserialize<WaitArgs>(argumentsJson); }
+            catch (JsonException) { args = null; }
+            if (args is null || args.seconds is < 1 or > ComputerUseRuntime.MaxWaitSeconds
+                || args.pid is <= 0 || args.window_id is <= 0 || (args.window_id != null && args.pid == null)
+                || (args.window_id is null && (args.since is not null || args.query is not null)))
+                return new ToolExecutionResult(ComputerUseRuntime.FormatFailure("wait",
+                    $"seconds 须为 1 到 {ComputerUseRuntime.MaxWaitSeconds} 的整数。仅传 pid 可列出窗口。读取窗口或使用 since、query 时需同时提供 pid 和 window_id。"));
+
+            waitSeconds = args.seconds;
+            if (args.pid is null)
+                return new ToolExecutionResult(ComputerUseRuntime.FormatWait(await PauseAsync().ConfigureAwait(false)));
+
+            // Reuse the normal read policy, including manual approvals and protected targets.
+            driverTool = args.window_id is null ? "list_windows" : "get_window_state";
+            var read = new Dictionary<string, object> { ["pid"] = args.pid.Value };
+            if (args.window_id is { } windowId)
+            {
+                read["window_id"] = windowId;
+                read["include_screenshot"] = false;
+                if (args.since is not null) read["since"] = args.since;
+                if (args.query is not null) read["query"] = args.query;
+            }
+            argumentsJson = JsonSerializer.Serialize(read);
+        }
+
+        async Task<long> PauseAsync()
+        {
+            var start = Stopwatch.GetTimestamp();
+            await Task.Delay(TimeSpan.FromSeconds(waitSeconds), ct).ConfigureAwait(false);
+            return (long)Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+        }
+
+        var plan = _computerUseGuard.Plan(
+            driverTool,
+            argumentsJson,
+            context.Request.ConversationId,
+            options.ComputerUse,
+            _computerUse.CurrentDriverPid);
+
+        if (plan.NeedsWindowRefresh)
+        {
+            await _computerUse
+                .RefreshWindowsAsync(options.ComputerUse, context.Request.ConversationId, plan.TargetPid, ct)
+                .ConfigureAwait(false);
+            plan = _computerUseGuard.Plan(
+                driverTool,
+                argumentsJson,
+                context.Request.ConversationId,
+                options.ComputerUse,
+                _computerUse.CurrentDriverPid,
+                alreadyRefreshed: true);
+        }
+
+        if (plan.Refusal is { } refusal)
+        {
+            RecordComputerUseActivity(driverTool, plan.AppLabel, success: false, note: refusal);
+            return new ToolExecutionResult(ComputerUseRuntime.FormatFailure(driverTool, refusal));
+        }
+
+        // Reject an ineligible escalation or unconfirmed target before opening an approval prompt.
+        // The runtime checks again after serialization in case another action intervened.
+        if (plan.Foreground && context.DesktopTurn?.Delivery.CheckForeground(driverTool, plan.TargetPid, plan.TargetWindow) is { } blocked)
+            return new ToolExecutionResult(ComputerUseRuntime.FormatFailure(driverTool, blocked));
+        if (_computerUse.CheckFreshReadRequired(driverTool, context.Request.ConversationId, plan) is { } needsRead)
+            return new ToolExecutionResult(ComputerUseRuntime.FormatFailure(driverTool, needsRead));
+
+        var mode = ToolApprovalPolicy.Combine(_modeSource?.Current ?? options.PermissionMode, options.ComputerUsePermissionMode);
+        if (plan.NeedsApproval && (plan.HumanOnly || mode == ToolPermissionMode.Approval
+            || (mode == ToolPermissionMode.AutoReview && !plan.Routine)))
+        {
+            var request = new ToolApprovalRequest(
+                plan.GrantKey,
+                plan.DisplayName,
+                plan.Capabilities,
+                plan.SanitizedArgumentsJson,
+                plan.Description,
+                AlwaysAsk: plan.AlwaysAsk,
+                HumanOnly: plan.HumanOnly,
+                SessionOnlyGrant: plan.SessionOnlyGrant);
+
+            if (!await IsApprovedAsync(request, mode, options.IsSubagent, review, ct)
+                    .ConfigureAwait(false))
+            {
+                RecordComputerUseActivity(driverTool, plan.AppLabel, success: false, note: "用户拒绝");
+                return new ToolExecutionResult(PermissionDenied(fullToolName));
+            }
+        }
+
+        // Do not hold the shared desktop gate or spend the driver's timeout while waiting.
+        long? waitedMs = waitSeconds > 0 ? await PauseAsync().ConfigureAwait(false) : null;
+        if (ct.IsCancellationRequested || _isComputerUseEnabled?.Invoke() == false)
+            return new ToolExecutionResult(ComputerUseRuntime.FormatFailure(driverTool, "计算机使用已中止。"));
+
+        var result = await _computerUse
+            .ExecuteAsync(driverTool, plan.SanitizedArgumentsJson, options.ComputerUse, context, options, ct, waitedMs, plan)
+            .ConfigureAwait(false);
+
+        var (ok, error) = ReadToolOutcome(result.Output);
+        RecordComputerUseActivity(driverTool, plan.AppLabel, ok, error);
+        return result;
+    }
+
+    private void RecordComputerUseActivity(string action, string? app, bool success, string? note) =>
+        _computerUseActivity?.Record(new ComputerUseActivityEntry(DateTimeOffset.UtcNow, action, app, success, note));
+
+    private async Task<string> ExecuteStandardAsync(
         string toolName,
         string argumentsJson,
         ChatToolContext context,
@@ -595,6 +783,8 @@ public sealed class ChatToolHost : IChatToolHost
                 context.ReportActivity?.Invoke(ToolActivity.AutoApproved(verdict.Reason));
                 return true;
             }
+            if (request.SessionOnlyGrant && verdict.Risk is "high" or "critical")
+                request = request with { AlwaysAsk = true, HumanOnly = true };
             note = verdict.Describe();
         }
 
@@ -624,15 +814,20 @@ public sealed class ChatToolHost : IChatToolHost
     };
 
     /// <summary>What a sub-agent may not do, and why, or null when the call may run.</summary>
-    private static string? SubagentRefusal(string toolName) => toolName switch
+    private static string? SubagentRefusal(string toolName)
     {
-        BrowserControlTool.ToolName => "子 Agent 不能操作浏览器。",
-        MemoryTools.WriteToolName => "子 Agent 不能写入记忆。",
-        SubagentTool.ToolName => "子 Agent 不能再创建子 Agent。",
-        TaskTools.StopToolName => "子 Agent 不能停止后台任务。",
-        SubagentTool.FollowupToolName => "子 Agent 不能给其他子 Agent 派活。",
-        _ => null
-    };
+        if (ComputerUseOptions.TryStripPrefix(toolName, out _))
+            return "子 Agent 不能操作桌面（Computer Use）。";
+        return toolName switch
+        {
+            BrowserControlTool.ToolName => "子 Agent 不能操作浏览器。",
+            MemoryTools.WriteToolName => "子 Agent 不能写入记忆。",
+            SubagentTool.ToolName => "子 Agent 不能再创建子 Agent。",
+            TaskTools.StopToolName => "子 Agent 不能停止后台任务。",
+            SubagentTool.FollowupToolName => "子 Agent 不能给其他子 Agent 派活。",
+            _ => null
+        };
+    }
 
     /// <summary>
     /// Hand a task to a sub-agent. In the background by default: the task registry

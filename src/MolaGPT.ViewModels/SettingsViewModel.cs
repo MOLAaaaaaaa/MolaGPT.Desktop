@@ -33,6 +33,7 @@ public sealed partial class SettingsViewModel : ObservableObject
     private const string StatusDotsKey = "status_dots";
     private const string HideAccountFeaturesKey = "hide_account_features";
     private const string AccountEntrySeenKey = "account_entry_seen";
+    private const string ComputerUseSeenKey = "computer_use_seen";
     private const string PythonSetupOfferedKey = "python_setup_offered";
     private const string CompletedTurnCountKey = "completed_turn_count";
     private const string GitHubStarPromptShownKey = "github_star_prompt_shown";
@@ -91,9 +92,11 @@ public sealed partial class SettingsViewModel : ObservableObject
     private const string PythonExecutionPermissionModeKey = "python_execution_permission_mode";
     private const string BrowserToolEnabledKey = "browser_tool_enabled";
     private const string BrowserPermissionModeKey = "browser_tool_permission_mode";
+    private const string ComputerUsePermissionModeKey = "computer_use_permission_mode";
     private const string BrowserAllowedHostsKey = "browser_tool_allowed_hosts";
     private const string BrowserBlockedHostsKey = "browser_tool_blocked_hosts";
     private const string BrowserSensitiveHostsKey = "browser_tool_sensitive_hosts";
+    private const string ComputerUseEnabledKey = "computer_use_enabled";
     private const string PythonToolAllowedImportsKey = "python_tool_allowed_imports";
     private const string PythonToolDeniedImportsKey = "python_tool_denied_imports";
     private const string PythonToolAllowedPathPrefixesKey = "python_tool_allowed_path_prefixes";
@@ -126,9 +129,17 @@ public sealed partial class SettingsViewModel : ObservableObject
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(AccountEntryIsNew))]
+    [NotifyPropertyChangedFor(nameof(HasSettingsNotice))]
     private bool _accountEntrySeen;
 
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ComputerUseIsNew))]
+    [NotifyPropertyChangedFor(nameof(HasSettingsNotice))]
+    private bool _computerUseSeen;
+
     public bool AccountEntryIsNew => ShowStatusDots && !AccountEntrySeen;
+    public bool ComputerUseIsNew => ShowStatusDots && !ComputerUseSeen;
+    public bool HasSettingsNotice => AccountEntryIsNew || ComputerUseIsNew || VoiceIsNew || LibraryIsNew || RemoteControlIsNew;
 
     /// <summary>The one-time "install Python?" offer after the agent runtime
     /// first lands has been shown. Persisted so a reinstall does not ask again.</summary>
@@ -182,6 +193,17 @@ public sealed partial class SettingsViewModel : ObservableObject
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(MemoryNeedsModel))]
     [NotifyPropertyChangedFor(nameof(AccountEntryIsNew))]
+    [NotifyPropertyChangedFor(nameof(ComputerUseIsNew))]
+    [NotifyPropertyChangedFor(nameof(HasSettingsNotice))]
+    [NotifyPropertyChangedFor(nameof(VoiceIsNew))]
+    [NotifyPropertyChangedFor(nameof(LibraryIsNew))]
+    [NotifyPropertyChangedFor(nameof(RemoteControlIsNew))]
+    [NotifyPropertyChangedFor(nameof(ChatNeedsAttention))]
+    [NotifyPropertyChangedFor(nameof(VoiceNeedsKey))]
+    [NotifyPropertyChangedFor(nameof(SelectionNeedsModel))]
+    [NotifyPropertyChangedFor(nameof(VisionNeedsModel))]
+    [NotifyPropertyChangedFor(nameof(ImageGenerationNeedsSetup))]
+    [NotifyPropertyChangedFor(nameof(ApprovalNeedsModel))]
     private bool _showStatusDots = true;
 
     /// <summary>
@@ -268,6 +290,9 @@ public sealed partial class SettingsViewModel : ObservableObject
     /// to the settings page and seen whether that service is actually there.</summary>
     [ObservableProperty] private bool _browserToolEnabled;
     [ObservableProperty] private ToolPermissionMode _browserPermissionMode = ToolPermissionMode.Approval;
+    [ObservableProperty] private ToolPermissionMode _computerUsePermissionMode = ToolPermissionMode.Approval;
+
+    [ObservableProperty] private bool _computerUseEnabled;
 
     /// <summary>Comma-separated sites. An allow-list, once non-empty, is also a
     /// standing approval for those sites — matching what the user just said they
@@ -325,8 +350,11 @@ public sealed partial class SettingsViewModel : ObservableObject
 
     public SettingsViewModel(CredentialStore? credentialStore,
         SettingsRepository? settingsRepo = null, ProviderRegistry? providerRegistry = null,
-        MolaGptProxyProvider? accountProvider = null)
+        MolaGptProxyProvider? accountProvider = null, ApprovalModeState? approvalMode = null)
     {
+        _approvalMode = approvalMode;
+        if (approvalMode is not null)
+            approvalMode.PropertyChanged += (_, _) => OnPropertyChanged(nameof(ApprovalNeedsModel));
         _credentialStore = credentialStore;
         _settingsRepo = settingsRepo;
         _providerRegistry = providerRegistry;
@@ -364,6 +392,7 @@ public sealed partial class SettingsViewModel : ObservableObject
 
     private void RefreshRuntimeProviderModels()
     {
+        OnPropertyChanged(nameof(VisionNeedsModel));
         RefreshSubagentProviderModels();
         RefreshReviewProviderModels();
         RefreshSelectionModels();
@@ -393,6 +422,7 @@ public sealed partial class SettingsViewModel : ObservableObject
         else
             RaiseSearchConfigurationChanged();
         OnPropertyChanged(nameof(IsImageGenerationConfigured));
+        OnPropertyChanged(nameof(ImageGenerationNeedsSetup));
         OnPropertyChanged(nameof(IsWorkbenchImageGenerationConfigured));
         ProviderConfigurationsChanged?.Invoke(this, EventArgs.Empty);
     }
@@ -407,6 +437,11 @@ public sealed partial class SettingsViewModel : ObservableObject
                 SyncConversations = syncConversations;
             if (bool.TryParse(_settingsRepo.Get(EnterToSendKey), out var enterToSend))
                 EnterToSend = enterToSend;
+            LoadVoiceSettings();
+            VoiceSeen = VoiceRoute is not null || _settingsRepo.Get("voice_seen") == "true";
+            LibrarySeen = _settingsRepo.Get("library_seen") == "true";
+            RemoteControlSeen = _settingsRepo.Get("remote.work.enabled") is not null
+                || _settingsRepo.Get("remote_control_seen") == "true";
             if (bool.TryParse(_settingsRepo.Get(VisualAnswersKey), out var visualAnswers))
                 VisualAnswersEnabled = visualAnswers;
             if (bool.TryParse(_settingsRepo.Get(CanvasAutoOpenKey), out var canvasAutoOpen))
@@ -548,8 +583,14 @@ public sealed partial class SettingsViewModel : ObservableObject
             if (Enum.TryParse<ToolPermissionMode>(_settingsRepo.Get(PythonExecutionPermissionModeKey), true, out var pyMode))
                 PythonExecutionPermissionMode = pyMode;
             BrowserToolEnabled = bool.TryParse(_settingsRepo.Get(BrowserToolEnabledKey), out var browserEnabled) && browserEnabled;
+            var computerUseSetting = _settingsRepo.Get(ComputerUseEnabledKey);
+            ComputerUseEnabled = bool.TryParse(computerUseSetting, out var computerUseEnabled) && computerUseEnabled;
+            ComputerUseSeen = computerUseSetting is not null
+                || (bool.TryParse(_settingsRepo.Get(ComputerUseSeenKey), out var computerUseSeen) && computerUseSeen);
             if (Enum.TryParse<ToolPermissionMode>(_settingsRepo.Get(BrowserPermissionModeKey), true, out var browserMode))
                 BrowserPermissionMode = browserMode;
+            if (Enum.TryParse<ToolPermissionMode>(_settingsRepo.Get(ComputerUsePermissionModeKey), true, out var computerMode))
+                ComputerUsePermissionMode = computerMode;
             BrowserAllowedHosts = _settingsRepo.Get(BrowserAllowedHostsKey);
             BrowserBlockedHosts = _settingsRepo.Get(BrowserBlockedHostsKey);
             BrowserSensitiveHosts = _settingsRepo.Get(BrowserSensitiveHostsKey);
@@ -666,6 +707,12 @@ public sealed partial class SettingsViewModel : ObservableObject
     {
         if (_loadingSettings || _settingsRepo is null) return;
         _settingsRepo.Set(AccountEntrySeenKey, value.ToString());
+    }
+
+    partial void OnComputerUseSeenChanged(bool value)
+    {
+        if (_loadingSettings || _settingsRepo is null) return;
+        _settingsRepo.Set(ComputerUseSeenKey, value.ToString());
     }
 
     partial void OnPythonSetupOfferedChanged(bool value)
@@ -1027,18 +1074,21 @@ public sealed partial class SettingsViewModel : ObservableObject
 
     partial void OnVisionProxyEnabledChanged(bool value)
     {
+        OnPropertyChanged(nameof(VisionNeedsModel));
         if (_loadingSettings || _settingsRepo is null) return;
         _settingsRepo.Set(VisionProxyEnabledKey, value.ToString());
     }
 
     partial void OnVisionProxyProviderIdChanged(string? value)
     {
+        OnPropertyChanged(nameof(VisionNeedsModel));
         if (_loadingSettings) return;
         SetOrRemove(VisionProxyProviderIdKey, value);
     }
 
     partial void OnVisionProxyModelIdChanged(string? value)
     {
+        OnPropertyChanged(nameof(VisionNeedsModel));
         if (_loadingSettings) return;
         SetOrRemove(VisionProxyModelIdKey, value);
     }
@@ -1046,6 +1096,7 @@ public sealed partial class SettingsViewModel : ObservableObject
     partial void OnImageGenerationEnabledChanged(bool value)
     {
         OnPropertyChanged(nameof(IsImageGenerationConfigured));
+        OnPropertyChanged(nameof(ImageGenerationNeedsSetup));
         if (_loadingSettings || _settingsRepo is null) return;
         _settingsRepo.Set(ImageGenerationEnabledKey, value.ToString());
     }
@@ -1053,6 +1104,7 @@ public sealed partial class SettingsViewModel : ObservableObject
     partial void OnImageGenerationProviderIdChanged(string? value)
     {
         OnPropertyChanged(nameof(IsImageGenerationConfigured));
+        OnPropertyChanged(nameof(ImageGenerationNeedsSetup));
         if (_loadingSettings) return;
         SetOrRemove(ImageGenerationProviderIdKey, value);
 
@@ -1066,6 +1118,7 @@ public sealed partial class SettingsViewModel : ObservableObject
     partial void OnImageGenerationModelIdChanged(string? value)
     {
         OnPropertyChanged(nameof(IsImageGenerationConfigured));
+        OnPropertyChanged(nameof(ImageGenerationNeedsSetup));
         if (_loadingSettings) return;
         SetOrRemove(ImageGenerationModelIdKey, value);
     }
@@ -1144,10 +1197,23 @@ public sealed partial class SettingsViewModel : ObservableObject
         _settingsRepo.Set(BrowserToolEnabledKey, value.ToString());
     }
 
+    partial void OnComputerUseEnabledChanged(bool value)
+    {
+        if (_loadingSettings || _settingsRepo is null) return;
+        _settingsRepo.Set(ComputerUseEnabledKey, value.ToString());
+        ComputerUseSeen = true;
+    }
+
     partial void OnBrowserPermissionModeChanged(ToolPermissionMode value)
     {
         if (_loadingSettings || _settingsRepo is null) return;
         _settingsRepo.Set(BrowserPermissionModeKey, value.ToString());
+    }
+
+    partial void OnComputerUsePermissionModeChanged(ToolPermissionMode value)
+    {
+        if (_loadingSettings || _settingsRepo is null) return;
+        _settingsRepo.Set(ComputerUsePermissionModeKey, value.ToString());
     }
 
     partial void OnBrowserAllowedHostsChanged(string? value)

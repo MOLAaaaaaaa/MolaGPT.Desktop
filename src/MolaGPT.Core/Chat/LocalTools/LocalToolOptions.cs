@@ -2,6 +2,7 @@ using System.Reflection;
 using System.Text.Json;
 using MolaGPT.Core.Chat.Tools;
 using MolaGPT.Core.Chat.Tools.Browser;
+using MolaGPT.Core.Chat.Tools.ComputerUse;
 
 namespace MolaGPT.Core.Chat.LocalTools;
 
@@ -52,7 +53,11 @@ public sealed record LocalToolOptions(
     // /v1/tools/fetch）。留空就是本机抓取：没有设置开关、没有多一次计费。
     string? FetchProvider = null,
     string? FetchApiKey = null,
-    string? FetchBaseUrl = null)
+    string? FetchBaseUrl = null,
+    ComputerUseOptions? ComputerUse = null,
+    ToolPermissionMode ComputerUsePermissionMode = ToolPermissionMode.Approval,
+    string? BrowserSkillPath = null,
+    string? ComputerUseSkillPath = null)
 {
     public bool HasAny =>
         Network
@@ -62,7 +67,8 @@ public sealed record LocalToolOptions(
         || Vision?.Enabled == true
         || ImageGeneration?.Enabled == true
         || Python?.Enabled == true
-        || Browser?.Enabled == true;
+        || Browser?.Enabled == true
+        || ComputerUse?.Enabled == true;
 
     /// <summary>
     /// Denied path prefixes as a list (split from the comma string), with the
@@ -131,7 +137,40 @@ public sealed record LocalToolOptions(
             AgentId: ReadString(raw, "agentId"),
             FetchProvider: ReadString(raw, "fetchProvider"),
             FetchApiKey: ReadString(raw, "fetchApiKey"),
-            FetchBaseUrl: ReadString(raw, "fetchBaseUrl"));
+            FetchBaseUrl: ReadString(raw, "fetchBaseUrl"),
+            BrowserSkillPath: ReadString(raw, "browserSkillPath"),
+            ComputerUseSkillPath: ReadString(raw, "computerUseSkillPath"),
+            ComputerUse: ReadComputerUse(raw),
+            ComputerUsePermissionMode: ReadEnum(raw, "computerUsePermissionMode", ToolPermissionMode.Approval));
+    }
+
+    private static ComputerUseOptions? ReadComputerUse(object raw)
+    {
+        var node = ReadValue(raw, "computerUse") ?? ReadValue(raw, "computer_use");
+        if (node is null) return null;
+
+        if (node is bool enabled)
+            return new ComputerUseOptions(Enabled: enabled);
+
+        if (node is JsonElement element
+            && element.ValueKind is JsonValueKind.True or JsonValueKind.False)
+        {
+            return new ComputerUseOptions(Enabled: element.ValueKind == JsonValueKind.True);
+        }
+
+        return new ComputerUseOptions(
+            Enabled: ReadBool(node, "enabled"),
+            DriverExecutablePath: ReadString(node, "driverExecutablePath"),
+            IsolatedHomeDirectory: ReadString(node, "isolatedHomeDirectory"),
+            MaxImageDimension: ReadInt(node, "maxImageDimension") is { } dim
+                ? Math.Clamp(dim, 320, 1600)
+                : ComputerUseOptions.DefaultMaxImageDimension,
+            MaxImageBytes: ReadInt(node, "maxImageBytes") is { } bytes
+                ? Math.Clamp(bytes, 64_000, 900_000)
+                : ComputerUseOptions.DefaultMaxImageBytes,
+            CallTimeoutSeconds: ReadInt(node, "callTimeoutSeconds") is { } timeout
+                ? Math.Clamp(timeout, 10, 120)
+                : ComputerUseOptions.DefaultCallTimeoutSeconds);
     }
 
     private static BrowserControlOptions? ReadBrowser(object raw)

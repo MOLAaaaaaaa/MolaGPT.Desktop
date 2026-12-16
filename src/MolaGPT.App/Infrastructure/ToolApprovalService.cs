@@ -1,5 +1,7 @@
 using System.IO;
 using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
@@ -30,6 +32,10 @@ internal sealed class ToolApprovalService : IToolApprovalService, IPythonExecuti
     /// </summary>
     private readonly SemaphoreSlim _prompting = new(1, 1);
 
+    /// <summary>Invoked right after a user approves a local desktop dialog, so Computer Use
+    /// foreground yielding does not mistake that approval click for unrelated desktop activity.</summary>
+    public Action? DesktopApproved { get; set; }
+
     public ToolApprovalService(
         IToolGrantStore grants,
         IPythonSessionAllowList sessionAllowList,
@@ -55,7 +61,7 @@ internal sealed class ToolApprovalService : IToolApprovalService, IPythonExecuti
         catch (OperationCanceledException) { return ToolApprovalDecision.Denied; }
         try
         {
-            return await AskOnceAsync(request, mode, outsideWorkspace, forWriting, ct).ConfigureAwait(true);
+            return await AskOnceAsync(request, outsideWorkspace, forWriting, ct).ConfigureAwait(true);
         }
         finally
         {
@@ -65,7 +71,6 @@ internal sealed class ToolApprovalService : IToolApprovalService, IPythonExecuti
 
     private async Task<ToolApprovalDecision> AskOnceAsync(
         ToolApprovalRequest request,
-        ToolPermissionMode mode,
         bool outsideWorkspace,
         bool forWriting,
         CancellationToken ct)
@@ -74,13 +79,17 @@ internal sealed class ToolApprovalService : IToolApprovalService, IPythonExecuti
         if (ToolApprovalPolicy.IsGranted(request, _grants))
             return ToolApprovalDecision.Approved;
 
-        var outcome = await AskToolAsync(request, mode, ct).ConfigureAwait(true);
-        if (!outcome.Approved) return ToolApprovalDecision.Denied;
+        var outcome = await AskToolAsync(request, ct).ConfigureAwait(true);
+        if (!outcome.Approved || ct.IsCancellationRequested) return ToolApprovalDecision.Denied;
+
+        var scope = request.SessionOnlyGrant && outcome.Scope == ToolGrantScope.Always
+            ? ToolGrantScope.Session
+            : outcome.Scope;
 
         if (outcome.PathPrefix is { Length: > 0 } prefix)
-            _grants.GrantPath(prefix, outcome.Scope, forWriting);
+            _grants.GrantPath(prefix, scope, forWriting);
         else if (!outsideWorkspace)
-            _grants.Grant(request.ToolName, outcome.Scope);
+            _grants.Grant(request.ToolName, scope);
 
         return ToolApprovalDecision.Approved;
     }
@@ -222,24 +231,6 @@ internal sealed class ToolApprovalService : IToolApprovalService, IPythonExecuti
     private static Window? MainWindow() =>
         (Application.Current?.ApplicationLifetime as IClassicDesktopStyleApplicationLifetime)?.MainWindow;
 
-    private static string Describe(ToolCapability capabilities)
-    {
-        var names = new List<string>();
-        if (capabilities.HasFlag(ToolCapability.Read)) names.Add("读取");
-        if (capabilities.HasFlag(ToolCapability.Write)) names.Add("写入");
-        if (capabilities.HasFlag(ToolCapability.External)) names.Add("外部服务");
-        if (capabilities.HasFlag(ToolCapability.Destructive)) names.Add("破坏性");
-        if (capabilities.HasFlag(ToolCapability.OutsideWorkspace)) names.Add("工作目录以外");
-        return names.Count == 0 ? "未声明" : string.Join(" / ", names);
-    }
-
-    private static string FormatMode(ToolPermissionMode mode) => mode switch
-    {
-        ToolPermissionMode.FullAccess => "完全权限",
-        ToolPermissionMode.AutoReview => "自动审批",
-        _ => "按需审批"
-    };
-
     // ---- paired phones ----------------------------------------------------
     //
     // When remote control wants a request, the phone and the dialog here both
@@ -345,7 +336,6 @@ internal sealed class ToolApprovalService : IToolApprovalService, IPythonExecuti
 
     private async Task<ToolApprovalOutcome> AskToolAsync(
         ToolApprovalRequest request,
-        ToolPermissionMode mode,
         CancellationToken ct)
     {
         if (ct.IsCancellationRequested) return new ToolApprovalOutcome(false);
@@ -361,7 +351,7 @@ internal sealed class ToolApprovalService : IToolApprovalService, IPythonExecuti
                     return ticket is null ? new ToolApprovalOutcome(false) : FromPhone(await AwaitPhoneAsync(ticket, ct));
 
                 var outcome = new ToolApprovalOutcome(false);
-                var dialog = BuildToolDialog(request, mode, value => outcome = value, out var finish);
+                var dialog = BuildToolDialog(request, value => outcome = value, out var finish);
 
                 await using var registration = ct.Register(() =>
                     Dispatcher.UIThread.Post(() => dialog.Close()));
@@ -371,6 +361,7 @@ internal sealed class ToolApprovalService : IToolApprovalService, IPythonExecuti
                 if (PhoneAnswered(ticket, ct) is { } phone) return FromPhone(phone);
                 SettleOnDesktop(ticket, ct, !outcome.Approved ? RemoteApprovalDecisions.Deny
                     : outcome.Scope == ToolGrantScope.Once ? RemoteApprovalDecisions.Once : RemoteApprovalDecisions.Session);
+                if (outcome.Approved && !ct.IsCancellationRequested) DesktopApproved?.Invoke();
                 return ct.IsCancellationRequested ? new ToolApprovalOutcome(false) : outcome;
             });
         }
@@ -382,43 +373,54 @@ internal sealed class ToolApprovalService : IToolApprovalService, IPythonExecuti
 
     internal static ToolApprovalWindow BuildToolDialog(
         ToolApprovalRequest request,
-        ToolPermissionMode mode,
         Action<ToolApprovalOutcome> setOutcome,
         out Action finish)
     {
         var outsideWorkspace = request.Capabilities.HasFlag(ToolCapability.OutsideWorkspace);
-        var dialog = new ToolApprovalWindow(
-            outsideWorkspace ? "读取工作目录以外的文件" : "工具调用审批")
+        var computer = request.SessionOnlyGrant;
+        var dialog = new ToolApprovalWindow(computer ? "计算机使用" : outsideWorkspace ? "文件访问" : "工具授权")
         {
-            Width = 680,
-            Height = 544,
-            MinWidth = 584,
-            MinHeight = 444
+            Width = computer ? 520 : 600,
+            MaxWidth = computer ? 520 : 600,
+            MinWidth = 480,
+            Height = double.NaN,
+            MinHeight = 0,
+            MaxHeight = 600,
+            SizeToContent = SizeToContent.Height
         };
 
         var root = new Grid
         {
-            Margin = new Thickness(22, 20, 22, 22),
-            RowDefinitions = new RowDefinitions("Auto,Auto,*,Auto")
+            Margin = new Thickness(22, 18, 22, 20),
+            RowDefinitions = new RowDefinitions("*,Auto")
         };
-
-        var heading = new StackPanel { Spacing = 5, Margin = new Thickness(0, 0, 0, 14) };
-        heading.Children.Add(new TextBlock
+        var details = new StackPanel { Spacing = 12 };
+        root.Children.Add(new ScrollViewer
+        {
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            Content = details,
+            MaxHeight = 432
+        });
+        details.Children.Add(new TextBlock
         {
             Text = request.DisplayName,
+            TextWrapping = TextWrapping.Wrap,
             FontSize = 18,
             FontWeight = FontWeight.SemiBold
         });
-        heading.Children.Add(new TextBlock
+        if (!string.IsNullOrWhiteSpace(request.Description))
         {
-            Text = string.IsNullOrWhiteSpace(request.Description) ? "模型请求调用该工具" : request.Description,
-            TextWrapping = TextWrapping.Wrap,
-            Classes = { "secondary" }
-        });
-        root.Children.Add(heading);
-
-        var details = new StackPanel();
-        Grid.SetRow(details, 1);
+            var summary = new SelectableTextBlock
+            {
+                Text = request.Description,
+                TextWrapping = TextWrapping.Wrap,
+                LineHeight = 21
+            };
+            if (computer)
+                details.Children.Add(new Border { Classes = { "factpill" }, Child = summary });
+            else
+                details.Children.Add(summary);
+        }
         if (request.ReviewNote is { Length: > 0 } reviewNote)
         {
             details.Children.Add(Banner("warning", new SelectableTextBlock
@@ -439,7 +441,7 @@ internal sealed class ToolApprovalService : IToolApprovalService, IPythonExecuti
                 {
                     new TextBlock
                     {
-                        Text = "将读取以下位置：",
+                        Text = "工作目录外的文件",
                         TextWrapping = TextWrapping.Wrap
                     },
                     // The resolved path, not the argument the model wrote:
@@ -447,7 +449,7 @@ internal sealed class ToolApprovalService : IToolApprovalService, IPythonExecuti
                     // a tool call.
                     new SelectableTextBlock
                     {
-                        Text = request.ResolvedPath ?? "（未能解析出具体路径）",
+                        Text = request.ResolvedPath ?? "无法确定文件路径",
                         FontFamily = MonoFamily(),
                         FontSize = 12,
                         TextWrapping = TextWrapping.Wrap
@@ -456,34 +458,47 @@ internal sealed class ToolApprovalService : IToolApprovalService, IPythonExecuti
             }));
         }
 
-        details.Children.Add(new Border
+        var arguments = request.ArgumentsJson;
+        if (!string.IsNullOrWhiteSpace(arguments) && arguments != "{}")
         {
-            Classes = { "factpill" },
-            Margin = new Thickness(0, 0, 0, 12),
-            Child = new TextBlock
+            try
             {
-                Text = $"涉及权限：{Describe(request.Capabilities)} · 审批模式：{FormatMode(mode)}"
-                       + (ToolApprovalPolicy.OneCallOnly(request) ? " · 该操作每次均需确认" : string.Empty),
-                TextWrapping = TextWrapping.Wrap
-            }
-        });
-        root.Children.Add(details);
-
-        var argsBox = new Border
-        {
-            Classes = { "codebox" },
-            MinHeight = 140,
-            Child = new ScrollViewer
-            {
-                Content = new SelectableTextBlock
+                var node = JsonNode.Parse(arguments);
+                if (computer && node is JsonObject obj) obj.Remove("session");
+                arguments = node?.ToJsonString(new JsonSerializerOptions
                 {
-                    Text = string.IsNullOrWhiteSpace(request.ArgumentsJson) ? "{}" : request.ArgumentsJson,
-                    TextWrapping = TextWrapping.Wrap
-                }
+                    WriteIndented = true,
+                    Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+                }) ?? arguments;
             }
-        };
-        Grid.SetRow(argsBox, 2);
-        root.Children.Add(argsBox);
+            catch (JsonException) { /* Keep plain text from non-JSON tools. */ }
+
+            var parameters = new Border
+            {
+                Classes = { "codebox" },
+                IsVisible = !computer,
+                Child = new SelectableTextBlock { Text = arguments, TextWrapping = TextWrapping.Wrap }
+            };
+            if (computer)
+            {
+                var toggle = new Button
+                {
+                    Classes = { "textlink" },
+                    Content = "查看参数",
+                    HorizontalAlignment = HorizontalAlignment.Left,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Margin = new Thickness(0, 14, 0, 0)
+                };
+                toggle.Click += (_, _) =>
+                {
+                    parameters.IsVisible = !parameters.IsVisible;
+                    toggle.Content = parameters.IsVisible ? "收起参数" : "查看参数";
+                };
+                Grid.SetRow(toggle, 1);
+                root.Children.Add(toggle);
+            }
+            details.Children.Add(parameters);
+        }
 
         var buttons = new StackPanel
         {
@@ -492,7 +507,7 @@ internal sealed class ToolApprovalService : IToolApprovalService, IPythonExecuti
             HorizontalAlignment = HorizontalAlignment.Right,
             Margin = new Thickness(0, 14, 0, 0)
         };
-        Grid.SetRow(buttons, 3);
+        Grid.SetRow(buttons, 1);
         root.Children.Add(buttons);
 
         var closed = false;
@@ -542,21 +557,24 @@ internal sealed class ToolApprovalService : IToolApprovalService, IPythonExecuti
             // anything behind after the app closes.
             var session = new Button
             {
-                Content = "本次会话内允许",
+                Content = computer ? "本次对话允许" : "本次会话允许",
                 Classes = { "outline" },
                 Padding = new Thickness(16, 7)
             };
             session.Click += (_, _) => Finish(new ToolApprovalOutcome(true, ToolGrantScope.Session));
             buttons.Children.Add(session);
 
-            var always = new Button
+            if (!request.SessionOnlyGrant)
             {
-                Content = "始终允许",
-                Classes = { "outline" },
-                Padding = new Thickness(16, 7)
-            };
-            always.Click += (_, _) => Finish(new ToolApprovalOutcome(true, ToolGrantScope.Always));
-            buttons.Children.Add(always);
+                var always = new Button
+                {
+                    Content = "始终允许",
+                    Classes = { "outline" },
+                    Padding = new Thickness(16, 7)
+                };
+                always.Click += (_, _) => Finish(new ToolApprovalOutcome(true, ToolGrantScope.Always));
+                buttons.Children.Add(always);
+            }
         }
 
         var once = new Button { Content = "仅允许本次", Classes = { "approvalprimary" } };
@@ -640,7 +658,7 @@ internal sealed class ToolApprovalService : IToolApprovalService, IPythonExecuti
 
         body.Children.Add(new TextBlock
         {
-            Text = "模型请求在本机执行 Python 代码",
+            Text = "运行 Python 代码",
             FontSize = 18,
             FontWeight = FontWeight.SemiBold,
             Margin = new Thickness(0, 0, 0, 12)
@@ -782,7 +800,7 @@ internal sealed class ToolApprovalService : IToolApprovalService, IPythonExecuti
         Grid.SetRow(buttons, 1);
         root.Children.Add(buttons);
 
-        var dialog = new ToolApprovalWindow("Python 执行审批")
+        var dialog = new ToolApprovalWindow("Python 执行")
         {
             Width = 704,
             Height = 624,

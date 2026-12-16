@@ -25,7 +25,7 @@ public partial class SettingsWindow
 
     private static readonly Dictionary<string, string> PageKeywords = new()
     {
-        ["PAGE_Account"] = "账号 账户 登录 退出 用量 额度 点数 次数 同步 云同步 Tracks 个性化 记忆 支持 赞助 捐赠 捐赠者 爱发电 afdian 感谢名单 GitHub Star 开源",
+        ["PAGE_Account"] = "账号 账户 登录 退出 资料库 文件 图片 文档 存储 用量 额度 点数 次数 同步 云同步 Tracks 个性化 记忆 支持 赞助 捐赠 捐赠者 爱发电 afdian 感谢名单 GitHub Star 开源",
         ["PAGE_Appearance"] = "主题 深色 浅色 暗色 夜间 暗黑 外观 字体 字号 文字大小 缩放 圆角 直角 方角 边角 动画 红点 隐藏 账号 登录 网页版 简洁",
         ["PAGE_Chat"] = "Enter 回车 发送 换行 快捷键 输入 思考 推理 折叠 标题 画布 可视化 图表 HTML SVG Mermaid CSV",
         ["PAGE_Tasks"] = "任务 后台 子 Agent 并发 插队 引导 排队 运行 唤醒 默认模型",
@@ -43,9 +43,10 @@ public partial class SettingsWindow
         ["PAGE_Vision"] = "视觉 识图 看图 图片 多模态",
         ["PAGE_Sandbox"] = "Python 代码 执行 沙箱 解释器 pip 包 文件 读取 Read Glob Grep",
         ["PAGE_Browser"] = "浏览器 Chrome Edge Kimi 网站 自动化 操作网页",
+        ["PAGE_ComputerUse"] = "计算机使用 Computer Use Cua Driver 桌面 窗口 自动化 点击 截图 Beta",
         ["PAGE_Mcp"] = "MCP 工具 插件 服务器 Model Context Protocol",
         ["PAGE_Skills"] = "技能 skill SKILL.md 导入",
-        ["PAGE_Approval"] = "隐私和安全 权限 审批 审批模式 按需审批 自动审批 完全权限 审批模型 授权 确认 始终允许 浏览器 Python",
+        ["PAGE_Approval"] = "隐私和安全 权限 审批 审批模式 按需审批 自动审批 完全权限 审批模型 授权 确认 始终允许 浏览器 Python 计算机使用",
         ["PAGE_Agent"] = "远程 手机 移动端 网页 Web 浏览器 设备 配对 Bridge 桥接 Agent Claude Code Codex",
     };
 

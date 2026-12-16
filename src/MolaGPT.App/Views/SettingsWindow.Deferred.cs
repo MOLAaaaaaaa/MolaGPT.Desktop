@@ -117,12 +117,20 @@ public partial class SettingsWindow
         PART_OpenApprovalSettings.Click += (_, _) => PART_Nav.SelectedItem = PART_ApprovalNav;
     }
 
+    private void InitializeComputerUsePage()
+    {
+        PART_ComputerUseCard.DataContext = _computerUseStatus;
+        PART_ComputerUseToggleCard.IsEnabled = _computerUseStatus?.CanToggleEnabled ?? false;
+        PART_ComputerUseOpenApproval.Click += (_, _) => PART_Nav.SelectedItem = PART_ApprovalNav;
+    }
+
     private void InitializeApprovalPage()
     {
         BuildPermissionChoices();
         PART_RevokeAll.Click += (_, _) => _settings.RevokeAllToolGrants();
         PART_ApprovalSandboxSettings.Click += (_, _) => OpenSandboxPage();
         PART_ApprovalBrowserSettings.Click += (_, _) => OpenBrowserPage();
+        PART_ApprovalComputerUseSettings.Click += (_, _) => OpenComputerUsePage();
     }
 
     private void InitializeMcpPage()
@@ -150,12 +158,6 @@ public partial class SettingsWindow
 
     private void InitializeAppearancePage()
     {
-        PART_AccountEntryNewBadge.IsVisible = _accountEntryWasNew && _settings.ShowStatusDots;
-        PART_AccountEntryCard.EffectiveViewportChanged += (_, e) =>
-        {
-            _accountEntryViewport = e.EffectiveViewport;
-            MarkAccountEntrySeen();
-        };
         BuildThemeChoices();
         BuildCornerStyleChoices();
         BuildFontScaleChoices();
@@ -390,14 +392,21 @@ public partial class SettingsWindow
     private Button PART_OpenApprovalSettings => PagePart<Button>(PAGE_Browser, nameof(PART_OpenApprovalSettings));
     private TextBlock PART_BrowserActivityEmpty => PagePart<TextBlock>(PAGE_Browser, nameof(PART_BrowserActivityEmpty));
     private ItemsControl PART_BrowserActivity => PagePart<ItemsControl>(PAGE_Browser, nameof(PART_BrowserActivity));
+    private Border PART_ComputerUseCard => PagePart<Border>(PAGE_ComputerUse, nameof(PART_ComputerUseCard));
+    private Border PART_ComputerUseToggleCard => PagePart<Border>(PAGE_ComputerUse, nameof(PART_ComputerUseToggleCard));
+    private Button PART_ComputerUseOpenApproval => PagePart<Button>(PAGE_ComputerUse, nameof(PART_ComputerUseOpenApproval));
+    private TextBlock PART_ComputerUseActivityEmpty => PagePart<TextBlock>(PAGE_ComputerUse, nameof(PART_ComputerUseActivityEmpty));
+    private ItemsControl PART_ComputerUseActivity => PagePart<ItemsControl>(PAGE_ComputerUse, nameof(PART_ComputerUseActivity));
     private ComboBox PART_PythonPermission => PagePart<ComboBox>(PAGE_Approval, nameof(PART_PythonPermission));
     private ComboBox PART_McpPermission => PagePart<ComboBox>(PAGE_Approval, nameof(PART_McpPermission));
     private ComboBox PART_BrowserPermission => PagePart<ComboBox>(PAGE_Approval, nameof(PART_BrowserPermission));
+    private ComboBox PART_ComputerUsePermission => PagePart<ComboBox>(PAGE_Approval, nameof(PART_ComputerUsePermission));
     private ComboBox PART_ImagePermission => PagePart<ComboBox>(PAGE_Approval, nameof(PART_ImagePermission));
     private ComboBox PART_VisionPermission => PagePart<ComboBox>(PAGE_Approval, nameof(PART_VisionPermission));
     private Button PART_RevokeAll => PagePart<Button>(PAGE_Approval, nameof(PART_RevokeAll));
     private Button PART_ApprovalSandboxSettings => PagePart<Button>(PAGE_Approval, nameof(PART_ApprovalSandboxSettings));
     private Button PART_ApprovalBrowserSettings => PagePart<Button>(PAGE_Approval, nameof(PART_ApprovalBrowserSettings));
+    private Button PART_ApprovalComputerUseSettings => PagePart<Button>(PAGE_Approval, nameof(PART_ApprovalComputerUseSettings));
     private StackPanel PART_McpOverview => PagePart<StackPanel>(PAGE_Mcp, nameof(PART_McpOverview));
     private Button PART_AddMcp => PagePart<Button>(PAGE_Mcp, nameof(PART_AddMcp));
     private ItemsControl PART_McpServers => PagePart<ItemsControl>(PAGE_Mcp, nameof(PART_McpServers));
@@ -432,6 +441,8 @@ public partial class SettingsWindow
 
     private Button PART_AccountSecurity => PagePart<Button>(PAGE_Account, nameof(PART_AccountSecurity));
     private Button PART_AccountApiKeys => PagePart<Button>(PAGE_Account, nameof(PART_AccountApiKeys));
+    private Button PART_AccountLibrary => PagePart<Button>(PAGE_Account, nameof(PART_AccountLibrary));
+    private StackPanel PART_AccountIdentity => PagePart<StackPanel>(PAGE_Account, nameof(PART_AccountIdentity));
     private Border PART_AccountSecurityBanner => PagePart<Border>(PAGE_Account, nameof(PART_AccountSecurityBanner));
     private TextBlock PART_AccountSecurityMessage => PagePart<TextBlock>(PAGE_Account, nameof(PART_AccountSecurityMessage));
     private Button PART_AccountSecurityDetail => PagePart<Button>(PAGE_Account, nameof(PART_AccountSecurityDetail));
@@ -468,5 +479,4 @@ public partial class SettingsWindow
     private ComboBox PART_FontScale => PagePart<ComboBox>(PAGE_Appearance, nameof(PART_FontScale));
     private ComboBox PART_CornerStyle => PagePart<ComboBox>(PAGE_Appearance, nameof(PART_CornerStyle));
     private Border PART_AccountEntryCard => PagePart<Border>(PAGE_Appearance, nameof(PART_AccountEntryCard));
-    private Border PART_AccountEntryNewBadge => PagePart<Border>(PAGE_Appearance, nameof(PART_AccountEntryNewBadge));
 }

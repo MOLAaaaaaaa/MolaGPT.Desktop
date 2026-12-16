@@ -171,6 +171,14 @@ public sealed partial class RemoteControlHost
             return;
         }
 
+        // The phone reads the directory as soon as it receives pair2_finish.
+        // The initial connection may have skipped publication before the first grant.
+        var directoryReady = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        lock (_gate) room.DirectoryReady = directoryReady;
+        ScheduleList(TimeSpan.Zero);
+        try { await directoryReady.Task.WaitAsync(TimeSpan.FromSeconds(8)).ConfigureAwait(false); }
+        catch (TimeoutException) { Log("anon pairing: directory refresh still pending"); }
+
         bool cancelled;
         lock (_gate)
         {
@@ -670,6 +678,7 @@ public sealed partial class RemoteControlHost
         public int HandshakesStarted;
         public AnonPairingHandshake? Active;
         public AnonymousConfirmRequest? Confirm;
+        public TaskCompletionSource? DirectoryReady;
         public bool Expired => DateTimeOffset.UtcNow >= ExpiresAt;
     }
 

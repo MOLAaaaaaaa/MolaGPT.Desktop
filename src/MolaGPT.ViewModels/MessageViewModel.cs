@@ -7,6 +7,7 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using MolaGPT.Core.Chat;
 using MolaGPT.Core.Chat.Tools;
+using MolaGPT.Core.Chat.Tools.ComputerUse;
 using MolaGPT.Core.Chat.Tasks;
 using MolaGPT.Core.Memory;
 using MolaGPT.Core.Models;
@@ -1586,14 +1587,12 @@ public sealed partial class MessageViewModel : ObservableObject, IDisposable
 
                 var url = string.IsNullOrWhiteSpace(sourceRef.Url)
                     ? "#"
-                    : sourceRef.Url.Replace(")", "%29", StringComparison.Ordinal);
-                var packed = sourceRef.Pack()
-                    .Replace("\\", "\\\\", StringComparison.Ordinal)
-                    .Replace("\"", "\\\"", StringComparison.Ordinal);
+                    : sourceRef.Url.Replace(")", "%29", StringComparison.Ordinal)
+                        .Replace("|", "%7C", StringComparison.Ordinal);
                 // Link text is the bare number, which is what a reader looking at
                 // the raw markdown sees; the renderer replaces it with the source
                 // pill and reads the rest out of the link title.
-                links.Add($"[{id}]({url} \"{packed}\")");
+                links.Add($"[{id}]({url} \"{sourceRef.Pack()}\")");
             }
 
             // Concatenated, with nothing between them: one <ref> naming three
@@ -1829,7 +1828,7 @@ public sealed partial class ToolGroupViewModel : ObservableObject
         "grep_files" => $"{Count} 次搜索",
         "web_search" => $"{Count} 次搜索",
         "web_fetch" => $"{Count} 个网页",
-        "browser" => $"{Count} 步操作",
+        "browser" or ToolCallViewModel.ComputerUseKey => $"{Count} 步操作",
         MemoryTools.RecallToolName => $"{Count} 次检索",
         MemoryTools.WriteToolName => $"{Count} 次更新",
         _ => $"{Count} 次"
@@ -2007,6 +2006,7 @@ public sealed partial class ToolCallViewModel : ObservableObject
     /// ones, so the group card needs no special case.
     /// </summary>
     public const string SkillLoadKey = "load_skill";
+    public const string ComputerUseKey = "computer_use";
 
     /// <summary>
     /// The skill this call is opening, or null when it is an ordinary read.
@@ -2025,8 +2025,9 @@ public sealed partial class ToolCallViewModel : ObservableObject
     /// are a code blob, and guessing at its intent would mislabel more than it
     /// catches.
     /// </summary>
+    private bool _partialSkillRead;
     public string? SkillName =>
-        Name.Equals("read_file", StringComparison.OrdinalIgnoreCase)
+        !_partialSkillRead && Name.Equals("read_file", StringComparison.OrdinalIgnoreCase)
         && ArgsView.IsPathPrimary
         && SkillManager.TryGetSkillFromPath(ArgsView.PrimaryArg!.Value, out var skill)
             ? skill
@@ -2101,6 +2102,7 @@ public sealed partial class ToolCallViewModel : ObservableObject
         // A browser task is navigate → snapshot → click → snapshot …: a dozen
         // calls that are one errand. They group like the file reads do.
         "browser" => "browser",
+        _ when ComputerUseOptions.TryStripPrefix(name, out _) => ComputerUseKey,
         SubagentTool.ToolName => SubagentTool.ToolName,
         MemoryTools.RecallToolName => MemoryTools.RecallToolName,
         MemoryTools.WriteToolName => MemoryTools.WriteToolName,
@@ -2126,6 +2128,7 @@ public sealed partial class ToolCallViewModel : ObservableObject
 
     private string BuildHeaderArgPreview()
     {
+        if (ComputerUseOptions.TryStripPrefix(Name, out _)) return string.Empty;
         var view = ArgsView;
 
         // "加载技能 · browser-use" beats the absolute path it came from: the path
@@ -2184,6 +2187,7 @@ public sealed partial class ToolCallViewModel : ObservableObject
         "search_web" or "web_search" => "\uE721",
         "web_fetch" or "steel_browser" => "\uE774",
         "browser" => "\uE774",
+        _ when ComputerUseOptions.TryStripPrefix(name, out _) => "\uE770",
         "execute_python_code" => "\uE943",
         "read_file" => "\uE8A5",
         "glob_files" => "\uE8B7",
@@ -2280,6 +2284,17 @@ public sealed partial class ToolCallViewModel : ObservableObject
             using var doc = JsonDocument.Parse(resultJson);
             var root = doc.RootElement;
             if (root.ValueKind != JsonValueKind.Object) return;
+            if (Name == "read_file")
+            {
+                var partial = root.TryGetProperty("truncated", out var truncated) && truncated.ValueKind == JsonValueKind.True
+                    || root.TryGetProperty("offset", out var offset) && offset.ValueKind == JsonValueKind.Number
+                        && offset.TryGetInt32(out var firstLine) && firstLine > 1;
+                if (_partialSkillRead != partial)
+                {
+                    _partialSkillRead = partial;
+                    RefreshArgDerived();
+                }
+            }
             _resultFailed = root.TryGetProperty("success", out var success)
                             && success.ValueKind == JsonValueKind.False;
             _cardResultLabel = CardString(root, "label");
@@ -2486,6 +2501,8 @@ public sealed partial class ToolCallViewModel : ObservableObject
         "search_web" or "web_search" => "联网搜索",
         "web_fetch" or "steel_browser" => "网页阅读",
         "browser" => "浏览器",
+        ComputerUseKey => "计算机使用",
+        _ when ComputerUseOptions.TryStripPrefix(name, out var action) => ComputerUseGuard.DisplayNameFor(action, null),
         "execute_python_code" => "Python",
         "read_file" => "读取文件",
         "glob_files" => "查找文件",

@@ -138,7 +138,7 @@ public partial class MainWindow : MolaWindow
         ApplyFontScale(_settings.FontScale);
         StreamTailFade.Configure(_settings.StreamFadeEnabled);
         _settings.PropertyChanged += OnSettingsPropertyChanged;
-        PART_TitleBar.SetSettingsNoticeVisible(_settings.AccountEntryIsNew);
+        PART_TitleBar.SetSettingsNoticeVisible(_settings.HasSettingsNotice);
         PART_TitleBar.SetRemotePhoneConnected(_remoteWork.PhoneConnected);
         _remoteWork.PropertyChanged += OnRemoteWorkPropertyChanged;
 
@@ -443,8 +443,8 @@ public partial class MainWindow : MolaWindow
             StreamTailFade.Configure(_settings.StreamFadeEnabled);
         if (e.PropertyName == nameof(SettingsViewModel.ShowAccountFeatures))
             ApplyAccountFeatureVisibility();
-        if (e.PropertyName == nameof(SettingsViewModel.AccountEntryIsNew))
-            PART_TitleBar.SetSettingsNoticeVisible(_settings.AccountEntryIsNew);
+        if (e.PropertyName == nameof(SettingsViewModel.HasSettingsNotice))
+            PART_TitleBar.SetSettingsNoticeVisible(_settings.HasSettingsNotice);
         PART_TitleBar.SetRemotePhoneConnected(_remoteWork.PhoneConnected);
         _remoteWork.PropertyChanged += OnRemoteWorkPropertyChanged;
         if (e.PropertyName == nameof(SettingsViewModel.AccountSessionGeneration))
@@ -721,7 +721,7 @@ public partial class MainWindow : MolaWindow
         OpenSettings(window => window.OpenAccountPage());
     }
 
-    private async Task<bool> OpenLoginAsync(Window owner, bool force = false)
+    internal async Task<bool> OpenLoginAsync(Window owner, bool force = false)
     {
         if (!force && !string.IsNullOrEmpty(_auth.CurrentJwt)) return true;
 
@@ -739,7 +739,7 @@ public partial class MainWindow : MolaWindow
         _ = SyncAfterLoginAsync();
     }
 
-    private async Task OpenMembershipAsync(Window owner, string? productKey = null)
+    internal async Task OpenMembershipAsync(Window owner, string? productKey = null)
     {
         if (_openingMembership) return;
         _openingMembership = true;
@@ -799,6 +799,8 @@ public partial class MainWindow : MolaWindow
     internal void OpenProviderSettings() => OpenSettings(window => window.OpenProvidersPage());
 
     private void OpenSearchSettings() => OpenSettings(window => window.OpenSearchPage());
+
+    internal void OpenVoiceSettings() => OpenSettings(window => window.OpenVoicePage());
 
     private void OpenProviderToolsSettings(string? providerId) =>
         OpenSettings(window => window.OpenProviderTools(providerId));

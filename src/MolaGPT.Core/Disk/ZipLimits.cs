@@ -34,11 +34,15 @@ public static class ZipLimits
             throw new InvalidDataException($"压缩包条目过多（超过 {maxEntries} 个）。");
 
         var root = Path.GetFullPath(destination);
+        var rootWithSep = root.EndsWith(Path.DirectorySeparatorChar) ? root : root + Path.DirectorySeparatorChar;
         var remaining = maxTotalBytes;
         foreach (var entry in archive.Entries)
         {
+            if (IsLinkEntry(entry) || Path.IsPathRooted(entry.FullName))
+                throw new InvalidOperationException("压缩包包含非法路径或链接。");
+
             var target = Path.GetFullPath(Path.Combine(root, entry.FullName));
-            if (!target.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
+            if (!target.StartsWith(rootWithSep, StringComparison.OrdinalIgnoreCase)
                 && !string.Equals(target, root, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("压缩包包含非法路径。");
 
@@ -54,6 +58,14 @@ public static class ZipLimits
             using var output = new FileStream(target, FileMode.Create, FileAccess.Write, FileShare.None);
             remaining -= Copy(input, output, remaining, entry.FullName);
         }
+    }
+
+    private static bool IsLinkEntry(ZipArchiveEntry entry)
+    {
+        var unixMode = (entry.ExternalAttributes >> 16) & 0xF000;
+        if (unixMode == 0xA000) return true; // S_IFLNK
+        var dosAttrs = entry.ExternalAttributes & 0xFFFF;
+        return (dosAttrs & (int)FileAttributes.ReparsePoint) != 0;
     }
 
     private static long Copy(Stream input, Stream output, long budget, string name)

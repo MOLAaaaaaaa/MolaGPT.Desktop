@@ -17,7 +17,7 @@ public sealed class ToolRow : TranscriptRow, INotifyPropertyChanged, IDisposable
 
     private sealed record HeaderState(string Label, string Preview, string Count, string Status,
         bool Successful, bool Error, bool Background, bool Stop, string Glyph, bool Group, string ErrorDetail,
-        bool Shimmer, bool Spinner, string ApprovalNote);
+        bool Shimmer, bool Spinner);
 
     public ToolRow(MessageViewModel message, ToolCallViewModel tool, int segment)
         : base(message, $"{message.RowKey()}:tool:{tool.Id}")
@@ -62,11 +62,13 @@ public sealed class ToolRow : TranscriptRow, INotifyPropertyChanged, IDisposable
     public int CallCount => _tools.Count;
     internal IEnumerable<string> ToolIds => _tools.Select(tool => tool.Id);
     public bool IsGroup => _tools.Count > 1;
-    public string DisplayLabel => Tool.DisplayLabel;
+    private bool IsComputerGroup => IsGroup && Tool.GroupKey == ToolCallViewModel.ComputerUseKey;
+    public string DisplayLabel => IsComputerGroup
+        ? ToolCallViewModel.LabelFor(ToolCallViewModel.ComputerUseKey) : Tool.DisplayLabel;
     public string HeaderArgPreview => _markup?.Unit.Metadata
         ?? _markup?.Unit.SearchChips?.FirstOrDefault()?.Text ?? Tool.HeaderArgPreview;
     public bool HasHeaderArgPreview => !string.IsNullOrEmpty(HeaderArgPreview);
-    public string CountText => IsGroup ? $"+{_tools.Count - 1}" : string.Empty;
+    public string CountText => IsGroup && !IsComputerGroup ? $"+{_tools.Count - 1}" : string.Empty;
     public string IconGlyph => _markup is { } markup
         ? MolaGptMarkupBlockView.ToolIcon(markup.Unit,
             Tool.Name == "generate_image" ? "\uEB9F" : Tool.DisplayIconGlyph) : Tool.DisplayIconGlyph;
@@ -92,16 +94,13 @@ public sealed class ToolRow : TranscriptRow, INotifyPropertyChanged, IDisposable
     {
         get
         {
-            var failed = _tools.FirstOrDefault(IsToolError);
-            var detail = failed?.TaskCardOutput ?? failed?.Detail;
+            if (IsGroup || !IsToolError(Tool)) return string.Empty;
+            var detail = Tool.TaskCardOutput ?? Tool.Detail;
             if (string.IsNullOrWhiteSpace(detail)) return string.Empty;
             return detail[..Math.Min(detail.Length, 200)].Replace('\r', ' ').Replace('\n', ' ').Trim();
         }
     }
     public bool HasErrorDetail => IsError && ErrorDetail.Length > 0;
-    public string ApprovalNote => string.Join("\n", _tools.Where(tool => tool.HasApprovalNote)
-        .Select(tool => tool.ApprovalNote).Distinct());
-    public bool HasApprovalNote => _tools.Any(tool => tool.HasApprovalNote);
     public ObservableCollection<ToolRow> GroupItems { get; } = new();
     public Action? OnUserExpanded { get; set; }
     public bool AnimateEntrance { get; set; }
@@ -110,6 +109,7 @@ public sealed class ToolRow : TranscriptRow, INotifyPropertyChanged, IDisposable
     {
         get
         {
+            if (IsComputerGroup && IsError) return $"{_tools.Count(IsToolError)} 步失败";
             if (IsError) return IsGroup ? $"{_tools.Count(IsToolError)} 失败" : "失败";
             if (IsBackgroundRunning) return "后台运行";
             if (IsSuccessful) return IsGroup ? $"{CallCount} 步完成" : Tool.StatusText;
@@ -235,7 +235,7 @@ public sealed class ToolRow : TranscriptRow, INotifyPropertyChanged, IDisposable
     {
         var next = new HeaderState(DisplayLabel, HeaderArgPreview, CountText, StatusText,
             IsSuccessful, IsError, IsBackgroundRunning, CanStop, IconGlyph, IsGroup, ErrorDetail,
-            IsShimmering, ShowsSpinner, ApprovalNote);
+            IsShimmering, ShowsSpinner);
         if (next == _header) return;
         if (_header is { } previous && (previous.Shimmer || previous.Spinner) && next.Successful)
         {
@@ -247,7 +247,7 @@ public sealed class ToolRow : TranscriptRow, INotifyPropertyChanged, IDisposable
                      nameof(CountText), nameof(StatusText), nameof(IsSuccessful), nameof(IsError),
                      nameof(IsBackgroundRunning), nameof(CanStop), nameof(IconGlyph),
                      nameof(IsGroup), nameof(CallCount), nameof(ErrorDetail), nameof(HasErrorDetail),
-                     nameof(IsShimmering), nameof(ShowsSpinner), nameof(ApprovalNote), nameof(HasApprovalNote) })
+                     nameof(IsShimmering), nameof(ShowsSpinner) })
             Notify(name);
     }
 

@@ -140,6 +140,64 @@
         </Grid>
       </Border>
 
+      <StackPanel Orientation="Horizontal" Spacing="7" Margin="2,22,2,8">
+        <TextBlock Classes="section" Text="语音输入" Margin="0" VerticalAlignment="Center" />
+        <Border Name="PART_VoiceNewBadge" Classes="newbadge" IsVisible="False"><TextBlock Text="新增" /></Border>
+      </StackPanel>
+      <Border Name="PART_VoiceSection" Classes="settingscard">
+        <StackPanel>
+          <StackPanel Classes="fieldrow">
+            <TextBlock Classes="rowtitle" Text="识别服务" Margin="0,0,0,6" />
+            <RadioButton Content="MolaGPT 官方服务" GroupName="voiceRoute"
+                         IsChecked="{Binding IsVoiceOfficial, Mode=TwoWay}" Margin="0,4" />
+            <RadioButton Content="自备豆包 API Key" GroupName="voiceRoute"
+                         IsChecked="{Binding IsVoiceCustom, Mode=TwoWay}" Margin="0,4" />
+          </StackPanel>
+          <Border Classes="divider" />
+          <Grid Classes="settingrow" ColumnDefinitions="*,Auto" IsVisible="{Binding IsVoiceOfficial}">
+            <StackPanel Grid.Column="0" Margin="0,0,20,0">
+              <TextBlock Classes="rowtitle" Text="官方服务额度" />
+              <TextBlock Classes="hint" Text="{Binding VoiceAllowanceText}" />
+            </StackPanel>
+            <Button Grid.Column="1" Classes="outline danger" Content="撤回授权" Padding="12,7"
+                    VerticalAlignment="Center" Command="{Binding RevokeVoiceConsentCommand}"
+                    IsVisible="{Binding VoiceOfficialConsent}" />
+          </Grid>
+          <StackPanel Classes="fieldrow" IsVisible="{Binding IsVoiceCustom}">
+            <StackPanel Orientation="Horizontal" Spacing="7">
+              <TextBlock Classes="rowtitle" Text="豆包 API Key" VerticalAlignment="Center" />
+              <Ellipse Classes="noticedot" IsVisible="{Binding VoiceNeedsKey}" />
+            </StackPanel>
+            <TextBlock Classes="hint" TextWrapping="Wrap"
+                       Text="在火山引擎控制台创建 API Key，所在项目需开通「流式语音识别 2.0」。" />
+            <StackPanel Orientation="Horizontal" Spacing="16" Margin="0,4,0,0">
+              <Button Classes="textlink" Content="火山引擎控制台" Click="OnOpenVoiceConsole" />
+              <Button Classes="textlink" Content="API Key 管理" Click="OnOpenVoiceApiKeys" />
+            </StackPanel>
+            <Grid ColumnDefinitions="*,Auto,Auto" Margin="0,10,0,0">
+              <TextBox Grid.Column="0" Classes="settingsinput" PasswordChar="•"
+                       Text="{Binding VoiceKeyInput, Mode=TwoWay}"
+                       PlaceholderText="{Binding VoiceKeyPlaceholder}" />
+              <Button Grid.Column="1" Classes="outline" Content="验证并保存" Padding="12,7" Margin="8,0,0,0"
+                      Command="{Binding VerifyVoiceKeyCommand}" />
+              <Button Grid.Column="2" Classes="outline danger" Content="删除" Padding="12,7" Margin="8,0,0,0"
+                      Command="{Binding RemoveVoiceKeyCommand}" IsVisible="{Binding HasVoiceKey}" />
+            </Grid>
+            <TextBlock Classes="hint" Classes.error="{Binding IsVoiceKeyStatusError}" Margin="0,6,0,0"
+                       Text="{Binding VoiceKeyStatus}"
+                       IsVisible="{Binding VoiceKeyStatus, Converter={x:Static ObjectConverters.IsNotNull}}" />
+          </StackPanel>
+          <Border Classes="divider" />
+          <Grid Classes="settingrow">
+            <TextBlock Classes="hint" TextWrapping="Wrap" Text="{Binding VoicePrivacyText}" />
+          </Grid>
+          <StackPanel Orientation="Horizontal" Spacing="12" Margin="10,2">
+            <Button Classes="textlink" Content="火山引擎隐私政策" Click="OnVoicePrivacy" />
+            <Button Classes="textlink" Content="服务条款" Click="OnVoiceTerms" />
+          </StackPanel>
+        </StackPanel>
+      </Border>
+
       <TextBlock Classes="section" Text="回答" />
       <Border Classes="settingscard">
         <Grid Classes="settingrow" ColumnDefinitions="*,Auto">
@@ -554,7 +612,10 @@
           <StackPanel>
             <Grid Classes="settingrow" ColumnDefinitions="*,300">
               <StackPanel Margin="0,0,20,0" VerticalAlignment="Center">
-                <TextBlock Classes="rowtitle" Text="划词模型" />
+                <StackPanel Orientation="Horizontal" Spacing="7">
+                  <TextBlock Classes="rowtitle" Text="划词模型" VerticalAlignment="Center" />
+                  <Ellipse Classes="noticedot" IsVisible="{Binding SelectionNeedsModel}" />
+                </StackPanel>
                 <TextBlock Classes="hint" Text="选择划词助手各功能默认使用的模型。" />
               </StackPanel>
               <ComboBox Grid.Column="1" Classes="settingsinput" HorizontalAlignment="Stretch" VerticalAlignment="Center" ItemsSource="{Binding SelectionModels}" SelectedItem="{Binding SelectedSelectionModel, Mode=TwoWay}" PlaceholderText="选择模型" AutomationProperties.Name="划词模型">
@@ -599,7 +660,10 @@
       <StackPanel>
       <Grid ColumnDefinitions="*,Auto">
         <StackPanel Grid.Column="0">
-          <TextBlock Classes="pagetitle" Text="远程控制" />
+          <StackPanel Orientation="Horizontal" Spacing="7">
+            <TextBlock Classes="pagetitle" Text="远程控制" VerticalAlignment="Center" />
+            <Border Name="PART_RemoteControlNewBadge" Classes="newbadge" IsVisible="False"><TextBlock Text="新增" /></Border>
+          </StackPanel>
           <TextBlock Classes="pagesubtitle" Text="在手机或网页端继续本机的 MolaGPT 对话。" />
         </StackPanel>
         <Button Grid.Column="1"
@@ -2024,8 +2088,7 @@
                     <StackPanel Orientation="Horizontal" Spacing="7">
                       <TextBlock Classes="rowtitle" Text="称呼" />
                       <!-- 同 整理模型 那一颗：这一格空着，「沿用个人资料」就没东西可用。 -->
-                      <Ellipse Width="7" Height="7" Fill="{DynamicResource Brush.Error}"
-                               VerticalAlignment="Center" IsVisible="{Binding ProfileNeedsName}" />
+                      <Ellipse Classes="noticedot" IsVisible="{Binding ProfileNeedsName}" />
                     </StackPanel>
                     <TextBlock Classes="hint" Text="模型如何称呼你；可在氛围模式中使用该称呼。" />
                   </StackPanel>
@@ -2267,8 +2330,7 @@
                 <StackPanel Orientation="Horizontal" Spacing="7">
                   <TextBlock Classes="rowtitle" Text="整理模型" />
                   <!-- 未选模型 = 自动整理压根不会运行。这个点就是那句话的全部提示。 -->
-                  <Ellipse Width="7" Height="7" Fill="{DynamicResource Brush.Error}"
-                           VerticalAlignment="Center" IsVisible="{Binding MemoryNeedsModel}" />
+                  <Ellipse Classes="noticedot" IsVisible="{Binding MemoryNeedsModel}" />
                 </StackPanel>
                 <TextBlock Classes="hint" Text="需单独选择，不随当前对话切换。未选择时不会自动整理。" />
               </StackPanel>
@@ -2539,7 +2601,10 @@
           <StackPanel Classes="fieldrow" Spacing="14">
             <Grid ColumnDefinitions="*,Auto">
               <StackPanel Grid.Column="0" Margin="0,0,10,0">
-                <TextBlock Classes="label" Text="图像服务 / 模型" />
+                <StackPanel Orientation="Horizontal" Spacing="7" Margin="0,0,0,6">
+                  <TextBlock Classes="label" Text="图像服务 / 模型" Margin="0" VerticalAlignment="Center" />
+                  <Ellipse Classes="noticedot" IsVisible="{Binding ImageGenerationNeedsSetup}" />
+                </StackPanel>
                 <ComboBox Name="PART_ImageGenerationModel" Classes="settingsinput"
                           SelectionChanged="OnImageGenerationModelChanged">
                   <ComboBox.ItemTemplate>
@@ -2600,7 +2665,10 @@
           <StackPanel Classes="fieldrow" Spacing="8">
             <Grid ColumnDefinitions="*,Auto">
               <StackPanel Grid.Column="0" Margin="0,0,10,0">
-                <TextBlock Classes="label" Text="选择模型" />
+                <StackPanel Orientation="Horizontal" Spacing="7" Margin="0,0,0,6">
+                  <TextBlock Classes="label" Text="选择模型" Margin="0" VerticalAlignment="Center" />
+                  <Ellipse Classes="noticedot" IsVisible="{Binding VisionNeedsModel}" />
+                </StackPanel>
                 <ComboBox Name="PART_VisionModel" Classes="settingsinput"
                           SelectionChanged="OnVisionModelChanged">
                   <ComboBox.ItemTemplate>
@@ -2862,40 +2930,43 @@
               <TextBox Classes="settingsinput" AcceptsReturn="True" MinHeight="58"
                        Text="{Binding BrowserSensitiveHosts, Mode=TwoWay}"
                        Watermark="例如网银、邮箱" />
+              <TextBlock Classes="hint" Margin="0,8,0,0"
+                         Text="逗号分隔，含子域名。禁止优先于允许；「每次询问」不受「始终允许」影响。" />
             </StackPanel>
-            <TextBlock Classes="hint" Margin="16,0,16,14" TextWrapping="Wrap"
-                       Text="逗号分隔，含子域名。禁止优先于允许；「每次询问」不受「始终允许」影响。" />
           </StackPanel>
         </Border>
 
-        <TextBlock Classes="section" Text="操作记录" />
-        <Border Classes="settingscard">
-          <StackPanel>
-            <Grid Classes="settingrow" ColumnDefinitions="*,Auto">
-              <TextBlock Grid.Column="0" Classes="hint" TextWrapping="Wrap" Margin="0,0,20,0"
-                         Text="浏览器操作记录，含 URL 等基本信息。" />
-              <Button Grid.Column="1" Name="PART_ClearBrowserActivity" Classes="outline"
-                      Content="清空" Padding="14,7" VerticalAlignment="Center"
-                      Click="OnClearBrowserActivity" />
-            </Grid>
-            <TextBlock Name="PART_BrowserActivityEmpty" Classes="hint" Margin="16,0,16,14"
-                       Text="暂无记录。" />
-            <ItemsControl Name="PART_BrowserActivity" Margin="16,0,16,14">
-              <ItemsControl.ItemTemplate>
-                <DataTemplate x:DataType="v:BrowserActivityRow">
-                  <Grid ColumnDefinitions="76,Auto,*" Margin="0,3">
-                    <TextBlock Classes="muted" FontSize="12" Text="{Binding Time}" />
-                    <TextBlock Grid.Column="1" FontSize="12" Margin="0,0,10,0"
-                               Text="{Binding Action}"
-                               Foreground="{Binding Tone}" />
-                    <TextBlock Grid.Column="2" Classes="muted" FontSize="12"
-                               TextTrimming="CharacterEllipsis" Text="{Binding Detail}" />
-                  </Grid>
-                </DataTemplate>
-              </ItemsControl.ItemTemplate>
-            </ItemsControl>
-          </StackPanel>
-        </Border>
+        <Expander Classes="settingssection" Header="操作记录" Margin="0,18,0,0" IsExpanded="False">
+          <Border Classes="settingscard" Margin="0,8,0,0">
+            <StackPanel>
+              <Grid Classes="settingrow" ColumnDefinitions="*,Auto">
+                <TextBlock Grid.Column="0" Classes="hint" TextWrapping="Wrap" Margin="0,0,20,0"
+                           Text="浏览器操作记录，含 URL 等基本信息。" />
+                <Button Grid.Column="1" Name="PART_ClearBrowserActivity" Classes="outline"
+                        Content="清空" Padding="14,7" VerticalAlignment="Center"
+                        Click="OnClearBrowserActivity" />
+              </Grid>
+              <Grid Margin="16,0,16,14">
+                <TextBlock Name="PART_BrowserActivityEmpty" Classes="muted" FontSize="{DynamicResource Font.Size.Small}"
+                           Text="暂无记录" />
+                <ItemsControl Name="PART_BrowserActivity">
+                  <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="v:BrowserActivityRow">
+                      <Grid ColumnDefinitions="76,Auto,*" Margin="0,3">
+                        <TextBlock Classes="muted" FontSize="12" Text="{Binding Time}" />
+                        <TextBlock Grid.Column="1" FontSize="12" Margin="0,0,10,0"
+                                   Text="{Binding Action}"
+                                   Foreground="{Binding Tone}" />
+                        <TextBlock Grid.Column="2" Classes="muted" FontSize="12"
+                                   TextTrimming="CharacterEllipsis" Text="{Binding Detail}" />
+                      </Grid>
+                    </DataTemplate>
+                  </ItemsControl.ItemTemplate>
+                </ItemsControl>
+              </Grid>
+            </StackPanel>
+          </Border>
+        </Expander>
 
         <TextBlock Classes="section" Text="说明" />
         <Border Classes="settingscard">
@@ -2904,6 +2975,142 @@
                        Text="本地服务由本机所有 Agent 共用，以上名单仅约束 MolaGPT 发出的操作。" />
             <TextBlock Classes="hint" TextWrapping="Wrap"
                        Text="浏览器使用在当前浏览器配置文件中进行，使用已登录的账号；浏览器中的任务标签归入 MolaGPT 标签组，可随时手动关闭。" />
+          </StackPanel>
+        </Border>
+      </StackPanel>
+    </ControlTemplate>
+
+    <ControlTemplate x:Key="PAGE_ComputerUse.Content" x:DataType="vm:SettingsViewModel">
+      <StackPanel>
+        <StackPanel Orientation="Horizontal" Spacing="7">
+          <TextBlock Classes="pagetitle" Text="计算机使用（Beta）" VerticalAlignment="Center" />
+          <Border Name="PART_ComputerUseNewBadge" Classes="newbadge" IsVisible="False"><TextBlock Text="新增" /></Border>
+        </StackPanel>
+        <TextBlock Classes="pagesubtitle"
+                   Text="让模型查看并操作本机的 Windows 应用窗口。" />
+
+        <TextBlock Classes="section" Text="驱动组件" Margin="2,4,2,8" />
+        <Border Name="PART_ComputerUseCard" Classes="settingscard"
+                x:DataType="v:ComputerUseStatusViewModel">
+          <Border.Styles>
+            <Style Selector="Ellipse.statusdot">
+              <Setter Property="Width" Value="8" />
+              <Setter Property="Height" Value="8" />
+              <Setter Property="Fill" Value="{DynamicResource Brush.Text.Tertiary}" />
+            </Style>
+            <Style Selector="Ellipse.statusdot.ok">
+              <Setter Property="Fill" Value="{DynamicResource Brush.Success}" />
+            </Style>
+            <Style Selector="Ellipse.statusdot.warn">
+              <Setter Property="Fill" Value="{DynamicResource Brush.Warning}" />
+            </Style>
+            <Style Selector="Ellipse.statusdot.err">
+              <Setter Property="Fill" Value="{DynamicResource Brush.Error}" />
+            </Style>
+          </Border.Styles>
+          <StackPanel>
+            <Grid Classes="settingrow" ColumnDefinitions="*,Auto">
+              <StackPanel Grid.Column="0" Margin="0,0,20,0" VerticalAlignment="Center">
+                <StackPanel Orientation="Horizontal" Spacing="7">
+                  <Ellipse Classes="statusdot" IsVisible="{Binding !CanInstall}"
+                           Classes.ok="{Binding IsOk}"
+                           Classes.warn="{Binding IsWarn}"
+                           Classes.err="{Binding IsError}"
+                           VerticalAlignment="Center" />
+                  <TextBlock Classes="rowtitle" Text="{Binding StatusTitle}" />
+                  <TextBlock Classes="muted" FontSize="12" VerticalAlignment="Center"
+                             Text="{Binding LastCheckedText}" />
+                </StackPanel>
+                <TextBlock Classes="hint" TextWrapping="Wrap"
+                           Text="{Binding StatusDetail}" />
+              </StackPanel>
+              <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8"
+                          VerticalAlignment="Center">
+                <Button Classes="primary" Content="下载并启用" Padding="14,7"
+                        IsVisible="{Binding CanInstall}"
+                        Command="{Binding InstallAndEnableCommand}" />
+                <Button Classes="outline" Content="取消" Padding="14,7"
+                        IsVisible="{Binding IsInstalling}"
+                        Command="{Binding CancelInstallCommand}" />
+                <Button Classes="primary" Content="检测" Padding="14,7"
+                        IsVisible="{Binding CanProbe}"
+                        Command="{Binding ProbeCommand}" />
+                <Button Classes="outline danger" Content="卸载" Padding="14,7"
+                        IsVisible="{Binding CanUninstall}"
+                        Command="{Binding UninstallCommand}" />
+              </StackPanel>
+            </Grid>
+            <ProgressBar IsVisible="{Binding IsInstalling}" Margin="16,0,16,14"
+                         Minimum="0" Maximum="1" Height="4" Value="{Binding ProgressFraction}" />
+          </StackPanel>
+        </Border>
+
+        <Border Name="PART_ComputerUseToggleCard" Classes="settingscard">
+          <Grid Classes="settingrow" ColumnDefinitions="*,Auto">
+            <StackPanel Grid.Column="0" Margin="0,0,20,0">
+              <TextBlock Classes="rowtitle" Text="启用计算机使用" />
+              <TextBlock Classes="hint" TextWrapping="Wrap"
+                         Text="开启后，支持工具调用的 Work 和 BYOK 对话可直接使用。关闭会中止正在进行的操作。" />
+            </StackPanel>
+            <ToggleButton Grid.Column="1" Name="PART_ComputerUseEnabled"
+                          Classes="settingtoggle"
+                          IsChecked="{Binding ComputerUseEnabled, Mode=TwoWay}"
+                          VerticalAlignment="Center" />
+          </Grid>
+        </Border>
+
+        <TextBlock Classes="section" Text="安全与审批" />
+        <Border Classes="settingscard">
+          <Grid Classes="settingrow" ColumnDefinitions="*,Auto">
+            <StackPanel Margin="0,0,20,0">
+              <TextBlock Classes="rowtitle" Text="操作权限" />
+              <TextBlock Classes="hint" TextWrapping="Wrap"
+                         Text="默认跟随对话的审批模式。开启完全权限后，识别到敏感操作时仍需确认。" />
+            </StackPanel>
+            <Button Grid.Column="1" Name="PART_ComputerUseOpenApproval" Classes="outline"
+                    Content="审批设置" VerticalAlignment="Center" />
+          </Grid>
+        </Border>
+
+        <Expander Classes="settingssection" Header="操作记录" Margin="0,18,0,0" IsExpanded="False">
+          <Border Classes="settingscard" Margin="0,8,0,0">
+            <StackPanel>
+              <Grid Classes="settingrow" ColumnDefinitions="*,Auto">
+                <TextBlock Grid.Column="0" Classes="hint" TextWrapping="Wrap" Margin="0,0,20,0"
+                           Text="记录操作时间、应用和操作结果。" />
+                <Button Grid.Column="1" Name="PART_ClearComputerUseActivity" Classes="outline"
+                        Content="清空" Padding="14,7" VerticalAlignment="Center"
+                        Click="OnClearComputerUseActivity" />
+              </Grid>
+              <Grid Margin="16,0,16,14">
+                <TextBlock Name="PART_ComputerUseActivityEmpty" Classes="muted" FontSize="{DynamicResource Font.Size.Small}"
+                           Text="暂无记录" />
+                <ItemsControl Name="PART_ComputerUseActivity">
+                  <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="v:ComputerUseActivityRow">
+                      <Grid ColumnDefinitions="76,Auto,*" Margin="0,3">
+                        <TextBlock Classes="muted" FontSize="12" Text="{Binding Time}" />
+                        <TextBlock Grid.Column="1" FontSize="12" Margin="0,0,10,0"
+                                   Text="{Binding Action}"
+                                   Foreground="{Binding Tone}" />
+                        <TextBlock Grid.Column="2" Classes="muted" FontSize="12"
+                                   TextTrimming="CharacterEllipsis" Text="{Binding Detail}" />
+                      </Grid>
+                    </DataTemplate>
+                  </ItemsControl.ItemTemplate>
+                </ItemsControl>
+              </Grid>
+            </StackPanel>
+          </Border>
+        </Expander>
+
+        <TextBlock Classes="section" Text="使用范围与隐私" />
+        <Border Classes="settingscard">
+          <StackPanel Margin="16,12,16,14" Spacing="7">
+            <TextBlock Classes="hint" TextWrapping="Wrap"
+                       Text="模型优先在后台操作应用，无法访问 MolaGPT 窗口、审批弹窗或系统安全提示。" />
+            <TextBlock Classes="hint" TextWrapping="Wrap"
+                       Text="窗口截图仅供模型在本轮对话中使用，不会保存到聊天记录或工作区。" />
           </StackPanel>
         </Border>
       </StackPanel>
@@ -2920,7 +3127,10 @@
           <StackPanel>
             <Grid Classes="settingrow" ColumnDefinitions="160,*">
               <StackPanel Grid.Column="0" Margin="0,0,20,0" VerticalAlignment="Center">
-                <TextBlock Classes="rowtitle" Text="审批模型" />
+                <StackPanel Orientation="Horizontal" Spacing="7">
+                  <TextBlock Classes="rowtitle" Text="审批模型" VerticalAlignment="Center" />
+                  <Ellipse Classes="noticedot" IsVisible="{Binding ApprovalNeedsModel}" />
+                </StackPanel>
                 <TextBlock Classes="hint" Text="自动审批使用，独立于对话模型" />
               </StackPanel>
               <ComboBox Grid.Column="1" Classes="settingsinput"
@@ -2966,6 +3176,12 @@
               <TextBlock Classes="rowtitle" Text="浏览器操作" VerticalAlignment="Center" />
               <ComboBox Grid.Column="1" Name="PART_BrowserPermission" Classes="settingsinput"
                         AutomationProperties.Name="浏览器操作权限" />
+            </Grid>
+            <Border Classes="divider" />
+            <Grid Classes="settingrow" ColumnDefinitions="*,180">
+              <TextBlock Classes="rowtitle" Text="计算机使用（Beta）" VerticalAlignment="Center" />
+              <ComboBox Grid.Column="1" Name="PART_ComputerUsePermission" Classes="settingsinput"
+                        AutomationProperties.Name="计算机使用权限" />
             </Grid>
             <Border Classes="divider" />
             <Grid Classes="settingrow" ColumnDefinitions="*,180">
@@ -3019,6 +3235,7 @@
         <StackPanel Orientation="Horizontal" Spacing="20" Margin="4,4,0,0">
           <Button Name="PART_ApprovalSandboxSettings" Classes="textlink" Content="代码与文件" />
           <Button Name="PART_ApprovalBrowserSettings" Classes="textlink" Content="浏览器使用" />
+          <Button Name="PART_ApprovalComputerUseSettings" Classes="textlink" Content="计算机使用" />
         </StackPanel>
       </StackPanel>
     </ControlTemplate>
@@ -3266,39 +3483,57 @@
             <TextBlock Classes="icon" Text="&#xE77B;" FontSize="20" Foreground="White"
                        HorizontalAlignment="Center" VerticalAlignment="Center" />
           </Border>
-          <StackPanel Grid.Column="1" Margin="14,0,20,0" VerticalAlignment="Center">
-            <TextBlock Name="PART_AccountStatus" Classes="pagetitle" Text="MolaGPT 账号"
-                       TextTrimming="CharacterEllipsis" />
-            <StackPanel Orientation="Horizontal" Spacing="6" Margin="0,4,0,0">
-              <Ellipse Name="PART_AccountBadgeDot" Width="6" Height="6" IsVisible="False"
-                       Fill="{DynamicResource Brush.Success}" VerticalAlignment="Center" />
-              <TextBlock Name="PART_AccountDetail" Classes="hint" Margin="0" TextWrapping="Wrap"
-                         Text="登录后可在桌面端使用 MolaGPT 的模型、对话同步与个性化记忆。" />
+          <!-- Name first: it keeps its width and the link buttons wrap into more rows instead. -->
+          <DockPanel Grid.Column="1" Margin="14,0,0,0" VerticalAlignment="Center">
+            <StackPanel Name="PART_AccountIdentity" DockPanel.Dock="Left" Margin="0,0,12,0"
+                        VerticalAlignment="Center">
+              <TextBlock Name="PART_AccountStatus" Classes="pagetitle" Text="MolaGPT 账号"
+                         TextTrimming="CharacterEllipsis" />
+              <StackPanel Orientation="Horizontal" Spacing="6" Margin="0,4,0,0">
+                <Ellipse Name="PART_AccountBadgeDot" Width="6" Height="6" IsVisible="False"
+                         Fill="{DynamicResource Brush.Success}" VerticalAlignment="Center" />
+                <TextBlock Name="PART_AccountDetail" Classes="hint" Margin="0" TextWrapping="Wrap"
+                           Text="登录后可在桌面端使用 MolaGPT 的模型、对话同步与个性化记忆。" />
+              </StackPanel>
             </StackPanel>
-          </StackPanel>
-          <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+            <WrapPanel ItemsAlignment="End" VerticalAlignment="Center">
+              <Button Name="PART_AccountSecurity" Classes="outline"
+                      Padding="12,6" Margin="8,4,0,4" VerticalAlignment="Center" IsVisible="False"
+                      ToolTip.Tip="在浏览器中打开账户安全中心">
+                <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                  <TextBlock Classes="icon" Text="&#xE72E;" FontSize="12"
+                             Foreground="{DynamicResource Brush.Text.Secondary}"
+                             VerticalAlignment="Center" />
+                  <TextBlock Text="账户与安全" VerticalAlignment="Center" />
+                </StackPanel>
+              </Button>
+              <Button Name="PART_AccountApiKeys" Classes="outline"
+                      Padding="12,6" Margin="8,4,0,4" VerticalAlignment="Center" IsVisible="False"
+                      ToolTip.Tip="在浏览器中管理 API 密钥">
+                <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                  <TextBlock Classes="icon" Text="&#xE8D7;" FontSize="12"
+                             Foreground="{DynamicResource Brush.Text.Secondary}"
+                             VerticalAlignment="Center" />
+                  <TextBlock Text="API 密钥" VerticalAlignment="Center" />
+                </StackPanel>
+              </Button>
+              <Button Name="PART_AccountLibrary" Classes="outline"
+                      Padding="12,6" Margin="8,4,0,4" VerticalAlignment="Center" IsVisible="False"
+                      ToolTip.Tip="在浏览器中打开资料库">
+                <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                  <TextBlock Classes="icon" Text="&#xE8B7;" FontSize="12"
+                             Foreground="{DynamicResource Brush.Text.Secondary}"
+                             VerticalAlignment="Center" />
+                  <TextBlock Text="资料库" VerticalAlignment="Center" />
+                  <Border Name="PART_LibraryNewBadge" Classes="newbadge" IsVisible="False"><TextBlock Text="新增" /></Border>
+                </StackPanel>
+              </Button>
+            </WrapPanel>
+          </DockPanel>
+          <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" Margin="8,0,0,0"
+                      VerticalAlignment="Center">
             <Button Name="PART_AccountAction" Classes="pillprimary"
                     Content="登录" Padding="18,8" VerticalAlignment="Center" />
-            <Button Name="PART_AccountSecurity" Classes="outline"
-                    Padding="12,6" VerticalAlignment="Center" IsVisible="False"
-                    ToolTip.Tip="在浏览器中打开账户安全中心">
-              <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                <TextBlock Classes="icon" Text="&#xE72E;" FontSize="12"
-                           Foreground="{DynamicResource Brush.Text.Secondary}"
-                           VerticalAlignment="Center" />
-                <TextBlock Text="账户与安全" VerticalAlignment="Center" />
-              </StackPanel>
-            </Button>
-            <Button Name="PART_AccountApiKeys" Classes="outline"
-                    Padding="12,6" VerticalAlignment="Center" IsVisible="False"
-                    ToolTip.Tip="在浏览器中管理 API 密钥">
-              <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                <TextBlock Classes="icon" Text="&#xE8D7;" FontSize="12"
-                           Foreground="{DynamicResource Brush.Text.Secondary}"
-                           VerticalAlignment="Center" />
-                <TextBlock Text="API 密钥" VerticalAlignment="Center" />
-              </StackPanel>
-            </Button>
             <Button Name="PART_Logout" Classes="outline danger" Content="退出登录"
                     Padding="12,6" VerticalAlignment="Center" IsVisible="False" />
           </StackPanel>
@@ -3629,11 +3864,7 @@
             <StackPanel Grid.Column="0" Margin="0,0,20,0">
               <StackPanel Orientation="Horizontal" Spacing="8">
                 <TextBlock Classes="rowtitle" Text="显示 MolaGPT 账号入口" />
-                <Border Name="PART_AccountEntryNewBadge" IsVisible="False" Padding="5,1"
-                        CornerRadius="{DynamicResource Radius.Sm}"
-                        Background="{DynamicResource Brush.Primary.Soft}" VerticalAlignment="Center">
-                  <TextBlock Text="新增" FontSize="10" Foreground="{DynamicResource Brush.Primary}" />
-                </Border>
+                <Border Name="PART_AccountEntryNewBadge" Classes="newbadge" IsVisible="False"><TextBlock Text="新增" /></Border>
               </StackPanel>
               <TextBlock Classes="hint" Text="在主界面显示网页版对话、账号模型和登录入口。" />
             </StackPanel>
@@ -3705,7 +3936,8 @@
                 <!-- 账号单独放在最上面：它是云端的身份，下面各组都是这台电脑上的设置。 -->
                 <ListBoxItem Name="PART_AccountNav" Classes="navaccount" Tag="PAGE_Account"
                              AutomationProperties.Name="MolaGPT 账号">
-                  <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
+                  <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
+                    <Ellipse Grid.Column="2" Classes="noticedot" IsVisible="{Binding LibraryIsNew}" />
                     <Border Width="30" Height="30" CornerRadius="{DynamicResource Radius.Pill}"
                             Background="{DynamicResource Brush.Primary}" VerticalAlignment="Center">
                       <TextBlock Classes="icon" Text="&#xE77B;" FontSize="13" Foreground="White"
@@ -3721,21 +3953,40 @@
                 </ListBoxItem>
                 <ListBoxItem Classes="navgroup" IsEnabled="False" Content="常规" />
                 <!-- 紧跟账号：同账号远控入口。 -->
-                <ListBoxItem Name="PART_AgentNav" Content="远程控制" Tag="PAGE_Agent" />
+                <ListBoxItem Name="PART_AgentNav" Tag="PAGE_Agent" AutomationProperties.Name="远程控制">
+                  <StackPanel Orientation="Horizontal" Spacing="7">
+                    <TextBlock Text="远程控制" VerticalAlignment="Center" />
+                    <Ellipse Classes="noticedot" IsVisible="{Binding RemoteControlIsNew}" />
+                  </StackPanel>
+                </ListBoxItem>
                 <ListBoxItem Name="PART_AppearanceNav" Tag="PAGE_Appearance" AutomationProperties.Name="外观">
                   <StackPanel Orientation="Horizontal" Spacing="7">
                     <TextBlock Text="外观" VerticalAlignment="Center" />
-                    <Ellipse Width="7" Height="7" Fill="{DynamicResource Brush.Error}"
-                             VerticalAlignment="Center" IsVisible="{Binding AccountEntryIsNew}" />
+                    <Ellipse Classes="noticedot" IsVisible="{Binding AccountEntryIsNew}" />
                   </StackPanel>
                 </ListBoxItem>
-                <ListBoxItem Content="对话" Tag="PAGE_Chat" />
+                <ListBoxItem Name="PART_ChatNav" Tag="PAGE_Chat" AutomationProperties.Name="对话">
+                  <StackPanel Orientation="Horizontal" Spacing="7">
+                    <TextBlock Text="对话" VerticalAlignment="Center" />
+                    <Ellipse Classes="noticedot" IsVisible="{Binding ChatNeedsAttention}" />
+                  </StackPanel>
+                </ListBoxItem>
                 <ListBoxItem Content="任务与子 Agent" Tag="PAGE_Tasks" />
                 <ListBoxItem Content="通知与托盘" Tag="PAGE_System" />
-                <ListBoxItem Name="PART_SelectionNav" Content="划词助手" Tag="PAGE_Selection" />
+                <ListBoxItem Name="PART_SelectionNav" Tag="PAGE_Selection" AutomationProperties.Name="划词助手">
+                  <StackPanel Orientation="Horizontal" Spacing="7">
+                    <TextBlock Text="划词助手" VerticalAlignment="Center" />
+                    <Ellipse Classes="noticedot" IsVisible="{Binding SelectionNeedsModel}" />
+                  </StackPanel>
+                </ListBoxItem>
                 <ListBoxItem Content="网络代理" Tag="PAGE_Network" />
                 <ListBoxItem Classes="navgroup" IsEnabled="False" Content="隐私和安全" />
-                <ListBoxItem Name="PART_ApprovalNav" Content="权限与审批" Tag="PAGE_Approval" />
+                <ListBoxItem Name="PART_ApprovalNav" Tag="PAGE_Approval" AutomationProperties.Name="权限与审批">
+                  <StackPanel Orientation="Horizontal" Spacing="7">
+                    <TextBlock Text="权限与审批" VerticalAlignment="Center" />
+                    <Ellipse Classes="noticedot" IsVisible="{Binding ApprovalNeedsModel}" />
+                  </StackPanel>
+                </ListBoxItem>
                 <ListBoxItem Content="个人数据管理" Tag="PAGE_PersonalData" />
                 <ListBoxItem Content="存储空间管理" Tag="PAGE_Storage" />
                 <ListBoxItem Classes="navgroup" IsEnabled="False" Content="个性化" />
@@ -3745,19 +3996,34 @@
                     <TextBlock Text="记忆" VerticalAlignment="Center" />
                     <!-- 自动整理开着但没选模型：它不会运行，这个点是唯一的提示。
                          持续状态属于设置页行内，不发通知横幅。 -->
-                    <Ellipse Width="7" Height="7" Fill="{DynamicResource Brush.Error}"
-                             VerticalAlignment="Center" IsVisible="{Binding MemoryNeedsModel}" />
+                    <Ellipse Classes="noticedot" IsVisible="{Binding MemoryNeedsModel}" />
                   </StackPanel>
                 </ListBoxItem>
                 <ListBoxItem Name="PART_PostProcessingNav" Content="文本替换" Tag="PAGE_PostProcessing" />
                 <ListBoxItem Classes="navgroup" IsEnabled="False" Content="模型" />
                 <ListBoxItem Name="PART_ProvidersNav" Content="模型服务" Tag="PAGE_Providers" />
                 <ListBoxItem Name="PART_SearchNav" Content="联网搜索" Tag="PAGE_Search" />
-                <ListBoxItem Content="图像生成" Tag="PAGE_ImageGeneration" />
-                <ListBoxItem Content="视觉理解" Tag="PAGE_Vision" />
+                <ListBoxItem Tag="PAGE_ImageGeneration" AutomationProperties.Name="图像生成">
+                  <StackPanel Orientation="Horizontal" Spacing="7">
+                    <TextBlock Text="图像生成" VerticalAlignment="Center" />
+                    <Ellipse Classes="noticedot" IsVisible="{Binding ImageGenerationNeedsSetup}" />
+                  </StackPanel>
+                </ListBoxItem>
+                <ListBoxItem Tag="PAGE_Vision" AutomationProperties.Name="视觉理解">
+                  <StackPanel Orientation="Horizontal" Spacing="7">
+                    <TextBlock Text="视觉理解" VerticalAlignment="Center" />
+                    <Ellipse Classes="noticedot" IsVisible="{Binding VisionNeedsModel}" />
+                  </StackPanel>
+                </ListBoxItem>
                 <ListBoxItem Classes="navgroup" IsEnabled="False" Content="工具" />
                 <ListBoxItem Name="PART_SandboxNav" Content="代码与文件" Tag="PAGE_Sandbox" />
                 <ListBoxItem Name="PART_BrowserNav" Content="浏览器使用" Tag="PAGE_Browser" />
+                <ListBoxItem Name="PART_ComputerUseNav" Tag="PAGE_ComputerUse" AutomationProperties.Name="计算机使用">
+                  <StackPanel Orientation="Horizontal" Spacing="7">
+                    <TextBlock Text="计算机使用" VerticalAlignment="Center" />
+                    <Ellipse Classes="noticedot" IsVisible="{Binding ComputerUseIsNew}" />
+                  </StackPanel>
+                </ListBoxItem>
                 <ListBoxItem Content="MCP 服务器" Tag="PAGE_Mcp" />
                 <ListBoxItem Name="PART_SkillsNav" Content="技能" Tag="PAGE_Skills" />
               </ListBox>
@@ -3810,6 +4076,8 @@
 
               <StackPanel Name="PAGE_Browser" IsVisible="False" />
 
+              <StackPanel Name="PAGE_ComputerUse" IsVisible="False" />
+
               <StackPanel Name="PAGE_Selection" IsVisible="False" />
 
               <StackPanel Name="PAGE_Approval" IsVisible="False" />
@@ -3851,6 +4119,22 @@
       </Style.Animations>
     </Style>
 
+    <Style Selector="Ellipse.noticedot">
+      <Setter Property="Width" Value="7" />
+      <Setter Property="Height" Value="7" />
+      <Setter Property="Fill" Value="{DynamicResource Brush.Error}" />
+      <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
+    <Style Selector="Border.newbadge">
+      <Setter Property="Padding" Value="5,1" />
+      <Setter Property="CornerRadius" Value="{DynamicResource Radius.Sm}" />
+      <Setter Property="Background" Value="{DynamicResource Brush.Primary.Soft}" />
+      <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
+    <Style Selector="Border.newbadge > TextBlock">
+      <Setter Property="FontSize" Value="10" />
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary}" />
+    </Style>
     <Style Selector="TextBlock.pagetitle">
       <Setter Property="FontSize" Value="{DynamicResource Font.Size.Title}" />
       <Setter Property="FontWeight" Value="Bold" />
@@ -3998,6 +4282,9 @@
       <Setter Property="Foreground" Value="{DynamicResource Brush.Warning}" />
     </Style>
     <Style Selector="StackPanel#PAGE_Account TextBlock.error">
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Error}" />
+    </Style>
+    <Style Selector="StackPanel#PAGE_Chat TextBlock.hint.error">
       <Setter Property="Foreground" Value="{DynamicResource Brush.Error}" />
     </Style>
     <Style Selector="Button.outline.danger">

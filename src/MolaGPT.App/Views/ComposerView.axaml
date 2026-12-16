@@ -539,8 +539,8 @@
 
       <!-- Row 3: textarea. ComposerTextBox — MinHeight 56, MaxHeight 240,
            Padding 6,4, Font.Cjk at Font.Size.BodyLg. -->
-      <TextBox Grid.Row="3"
-               Name="PART_Input"
+      <Panel Grid.Row="3">
+      <TextBox Name="PART_Input"
                Text="{Binding Text, Mode=TwoWay}"
                PlaceholderText="{Binding ComposerPlaceholder}"
                AcceptsReturn="True"
@@ -552,6 +552,16 @@
                FontSize="{DynamicResource Font.Size.BodyLg}"
                ScrollViewer.VerticalScrollBarVisibility="Auto"
                ScrollViewer.HorizontalScrollBarVisibility="Disabled" />
+      <!-- Voice transcript in place of the input box, frozen at its height while a take runs. -->
+      <Border Name="PART_VoicePanel" Classes="voicepanel" Focusable="True"
+              IsVisible="{Binding Voice.IsActive, FallbackValue=False}">
+        <ScrollViewer Name="PART_VoiceScroll" VerticalScrollBarVisibility="Auto"
+                      HorizontalScrollBarVisibility="Disabled">
+          <TextBlock Classes="voicetext"><Run Text="{Binding Voice.Transcript}" /><Run Text="{Binding Voice.PanelStatus}"
+              Foreground="{DynamicResource Brush.Text.Muted}" /></TextBlock>
+        </ScrollViewer>
+      </Border>
+      </Panel>
 
       <!-- Row 4: hint on the left, context gauge and send/stop on the right -->
       <Grid Grid.Row="4" ColumnDefinitions="Auto,*,Auto,Auto,Auto" Margin="0,6,0,0">
@@ -644,7 +654,23 @@
             </Flyout>
           </Button.Flyout>
         </Button>
-        <Panel Grid.Column="1" VerticalAlignment="Center">
+        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center"
+                    IsVisible="{Binding Voice.IsActive, FallbackValue=False}">
+          <Border Classes="voicecapsule" IsVisible="{Binding Voice.IsRecording, FallbackValue=False}">
+            <StackPanel Orientation="Horizontal" Spacing="8">
+              <Ellipse Classes="voicedot" Classes.live="{Binding Voice.IsRecording, FallbackValue=False}" />
+              <TextBlock Classes="voicetimer" Text="{Binding Voice.TimerText}" />
+              <views:VoiceWaveformView Waveform="{Binding Voice.Waveform}" Fill="{DynamicResource Brush.Primary}"
+                                       Width="88" Height="16" VerticalAlignment="Center" />
+            </StackPanel>
+          </Border>
+          <TextBlock Classes="voicestatus remaining" Text="{Binding Voice.RemainingText}"
+                     IsVisible="{Binding Voice.RemainingText, Converter={x:Static ObjectConverters.IsNotNull}}" />
+          <TextBlock Classes="voicestatus error" Text="{Binding Voice.FailureText}"
+                     IsVisible="{Binding Voice.IsFailed, FallbackValue=False}" />
+        </StackPanel>
+        <Panel Grid.Column="1" VerticalAlignment="Center"
+               IsVisible="{Binding !Voice.IsActive, FallbackValue=True}">
           <Panel IsVisible="{Binding !IsInjectAvailable}">
             <TextBlock Name="PART_Hint" Classes="muted"
                        FontSize="{DynamicResource Font.Size.XSmall}"
@@ -851,9 +877,95 @@
         <!-- Running-turn send sits beside 停止 rather than replacing it: both are live while the
              turn runs, and neither should move under the cursor. -->
         <StackPanel Grid.Column="4" Orientation="Horizontal" Spacing="6">
+        <Button Name="PART_Mic"
+                Classes="voiceicon"
+                ToolTip.Tip="语音输入"
+                AutomationProperties.Name="语音输入"
+                IsEnabled="{Binding Voice.CanStart, FallbackValue=False}">
+          <Button.IsVisible>
+            <MultiBinding Converter="{x:Static BoolConverters.And}">
+              <Binding Path="Voice.IsMicVisible" FallbackValue="False" />
+              <Binding Path="!Voice.IsActive" FallbackValue="False" />
+            </MultiBinding>
+          </Button.IsVisible>
+          <Grid>
+            <TextBlock Classes="icon" Text="&#xE720;" FontSize="15" />
+            <Ellipse Width="6" Height="6" Fill="{DynamicResource Brush.Error}" IsHitTestVisible="False"
+                     HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,-2,-2,0"
+                     IsVisible="{Binding Voice.IsNew, FallbackValue=False}" />
+          </Grid>
+        </Button>
+        <Popup Name="PART_VoiceSetup" PlacementTarget="{Binding #PART_Mic}" Placement="TopEdgeAlignedRight"
+               HorizontalOffset="20" VerticalOffset="20"
+               IsLightDismissEnabled="True" IsOpen="{Binding Voice.IsSetupOpen, Mode=TwoWay, FallbackValue=False}">
+          <Border Classes="flyoutsurface" Width="320" Padding="6" Margin="20">
+            <StackPanel>
+              <TextBlock Text="选择语音识别服务" Classes="muted" FontSize="12" FontWeight="SemiBold" Margin="10,4,10,6" />
+              <Grid ColumnDefinitions="*,Auto">
+                <Button Classes="modeoption" Command="{Binding Voice.AcceptOfficialCommand}"
+                        IsEnabled="{Binding Voice.CanChooseOfficial, FallbackValue=False}">
+                  <StackPanel Spacing="2">
+                    <TextBlock Text="MolaGPT 官方服务" FontWeight="SemiBold" />
+                    <TextBlock Classes="muted" FontSize="{DynamicResource Font.Size.XSmall}"
+                               Text="{Binding Voice.SetupAllowanceText}" />
+                    <TextBlock Classes="muted" FontSize="{DynamicResource Font.Size.XSmall}" TextWrapping="Wrap"
+                               Text="{Binding Voice.OfficialPrivacy}" />
+                  </StackPanel>
+                </Button>
+                <Button Grid.Column="1" VerticalAlignment="Center" Classes="textlink" Content="登录" Margin="0,0,10,0"
+                        IsVisible="{Binding Voice.NeedsLogin, FallbackValue=False}" Command="{Binding Voice.OpenAccountActionCommand}" />
+                <Button Grid.Column="1" VerticalAlignment="Center" Classes="textlink" Content="成为支持者" Margin="0,0,10,0"
+                        IsVisible="{Binding Voice.NeedsSupport, FallbackValue=False}" Command="{Binding Voice.OpenAccountActionCommand}" />
+              </Grid>
+              <StackPanel Orientation="Horizontal" Spacing="12" Margin="10,2">
+                <Button Classes="textlink" Content="火山引擎隐私政策" Click="OnVoicePrivacy" />
+                <Button Classes="textlink" Content="服务条款" Click="OnVoiceTerms" />
+              </StackPanel>
+              <Button Classes="modeoption" Command="{Binding Voice.UseCustomCommand}">
+                <StackPanel Spacing="2">
+                  <TextBlock Text="自备豆包 API Key" FontWeight="SemiBold" />
+                  <TextBlock Classes="muted" FontSize="{DynamicResource Font.Size.XSmall}" TextWrapping="Wrap"
+                             Text="使用已保存的 Key，录音直接发送到火山引擎"
+                             IsVisible="{Binding Voice.HasVoiceKey, FallbackValue=False}" />
+                  <TextBlock Classes="muted" FontSize="{DynamicResource Font.Size.XSmall}" TextWrapping="Wrap"
+                             Text="前往设置填写 Key"
+                             IsVisible="{Binding !Voice.HasVoiceKey, FallbackValue=False}" />
+                </StackPanel>
+              </Button>
+            </StackPanel>
+          </Border>
+        </Popup>
+        <Button Name="PART_VoiceCancel"
+                Classes="voiceicon"
+                ToolTip.Tip="取消 (Esc)"
+                AutomationProperties.Name="取消语音输入"
+                Command="{Binding Voice.CancelCommand}">
+          <Button.IsVisible>
+            <MultiBinding Converter="{x:Static BoolConverters.Or}">
+              <Binding Path="Voice.IsRecording" FallbackValue="False" />
+              <Binding Path="Voice.IsRecognizing" FallbackValue="False" />
+            </MultiBinding>
+          </Button.IsVisible>
+          <TextBlock Classes="icon" Text="&#xE711;" FontSize="13" />
+        </Button>
+        <Button Classes="voicechip"
+                Content="舍弃"
+                Command="{Binding Voice.CancelCommand}"
+                IsVisible="{Binding Voice.IsFailed, FallbackValue=False}" />
+        <Button Classes="voicechip accent"
+                Content="保留文字"
+                Command="{Binding Voice.KeepCommand}"
+                IsVisible="{Binding Voice.IsFailed, FallbackValue=False}" />
+        <Button Name="PART_VoiceDone"
+                Classes="voicechip accent"
+                Content="完成"
+                ToolTip.Tip="结束录音并填入"
+                Command="{Binding Voice.FinishCommand}"
+                IsVisible="{Binding Voice.IsRecording, FallbackValue=False}" />
         <Button Name="PART_Inject"
                 Classes="inject"
                  Command="{Binding SendDuringTaskCommand}"
+                 IsEnabled="{Binding !Voice.IsActive, FallbackValue=True}"
                  IsVisible="{Binding IsInjectAvailable}"
                  ToolTip.Tip="{Binding DefaultInjectionTooltip}">
           <TextBlock Classes="icon" Text="&#xE724;" FontSize="14" />
@@ -862,8 +974,21 @@
           <Button Name="PART_Send"
                   Classes="send"
                   Command="{Binding SendCommand}"
-                  IsVisible="{Binding !IsSending}"
                    ToolTip.Tip="发送 (Ctrl+Enter)">
+            <Button.IsVisible>
+              <MultiBinding Converter="{x:Static BoolConverters.And}">
+                <Binding Path="!IsSending" />
+                <Binding Path="!Voice.IsActive" FallbackValue="True" />
+              </MultiBinding>
+            </Button.IsVisible>
+            <TextBlock Classes="icon" Text="&#xE724;" FontSize="14"
+                       Foreground="{DynamicResource Brush.Text.OnPrimary}" />
+          </Button>
+          <Button Name="PART_VoiceSend"
+                  Classes="send"
+                  Command="{Binding Voice.SendNowCommand}"
+                  IsVisible="{Binding Voice.CanSendNow, FallbackValue=False}"
+                  ToolTip.Tip="结束录音并发送">
             <TextBlock Classes="icon" Text="&#xE724;" FontSize="14"
                        Foreground="{DynamicResource Brush.Text.OnPrimary}" />
           </Button>
@@ -1048,6 +1173,109 @@
 
     <!-- Running-turn send: the square in its secondary form, beside 停止. No fade-in, unlike
          Button.send: an Opacity animation can freeze short of 1 on this swap chain. -->
+    <!-- Voice input. The capsule wears the checked toolchip's tint, so a take in progress reads
+         as a mode of the composer rather than a separate widget. -->
+    <Style Selector="Button.voiceicon">
+      <Setter Property="Width" Value="{DynamicResource Size.SendButton}" />
+      <Setter Property="Height" Value="{DynamicResource Size.SendButton}" />
+      <Setter Property="Padding" Value="0" />
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="CornerRadius" Value="{DynamicResource Radius.Sm}" />
+      <Setter Property="HorizontalContentAlignment" Value="Center" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+    </Style>
+    <Style Selector="Button.voiceicon TextBlock">
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Secondary}" />
+    </Style>
+    <Style Selector="Button.voiceicon:pointerover /template/ Border#PART_Root">
+      <Setter Property="Background" Value="{DynamicResource Brush.Bg.HoverOverlay}" />
+    </Style>
+    <Style Selector="Button.voiceicon:pointerover TextBlock">
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Primary}" />
+    </Style>
+    <Style Selector="Button.voiceicon:disabled TextBlock">
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Muted}" />
+    </Style>
+    <Style Selector="Button.voicechip">
+      <Setter Property="Height" Value="{DynamicResource Size.SendButton}" />
+      <Setter Property="Padding" Value="14,0" />
+      <Setter Property="CornerRadius" Value="{DynamicResource Radius.Md}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="BorderBrush" Value="Transparent" />
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Secondary}" />
+      <Setter Property="FontFamily" Value="{DynamicResource Font.Cjk}" />
+      <Setter Property="FontSize" Value="13" />
+      <Setter Property="FontWeight" Value="Medium" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+    </Style>
+    <Style Selector="Button.voicechip:pointerover /template/ Border#PART_Root">
+      <Setter Property="Background" Value="{DynamicResource Brush.Bg.HoverOverlay}" />
+    </Style>
+    <Style Selector="Button.voicechip.accent /template/ Border#PART_Root">
+      <Setter Property="Background" Value="{DynamicResource Brush.Primary.Tint}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource Brush.Primary.Border}" />
+    </Style>
+    <Style Selector="Button.voicechip.accent">
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Hover}" />
+    </Style>
+    <Style Selector="Button.voicechip.accent:pointerover /template/ Border#PART_Root">
+      <Setter Property="Background" Value="{DynamicResource Brush.Primary.Soft}" />
+    </Style>
+    <Style Selector="Border.voicecapsule">
+      <Setter Property="Height" Value="30" />
+      <Setter Property="Padding" Value="10,0,12,0" />
+      <Setter Property="CornerRadius" Value="{DynamicResource Radius.Md}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="Background" Value="{DynamicResource Brush.Primary.Tint}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource Brush.Primary.Border}" />
+    </Style>
+    <Style Selector="Ellipse.voicedot">
+      <Setter Property="Width" Value="7" />
+      <Setter Property="Height" Value="7" />
+      <Setter Property="VerticalAlignment" Value="Center" />
+      <Setter Property="Fill" Value="{DynamicResource Brush.Primary}" />
+    </Style>
+    <Style Selector="Ellipse.voicedot.live">
+      <Style.Animations>
+        <Animation Duration="0:0:0.9" IterationCount="Infinite" PlaybackDirection="Alternate" Easing="SineEaseInOut">
+          <KeyFrame Cue="0%"><Setter Property="Opacity" Value="1" /></KeyFrame>
+          <KeyFrame Cue="100%"><Setter Property="Opacity" Value="0.3" /></KeyFrame>
+        </Animation>
+      </Style.Animations>
+    </Style>
+    <Style Selector="TextBlock.voicetimer">
+      <Setter Property="MinWidth" Value="30" />
+      <Setter Property="VerticalAlignment" Value="Center" />
+      <Setter Property="FontSize" Value="12" />
+      <Setter Property="FontWeight" Value="Medium" />
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Hover}" />
+    </Style>
+    <Style Selector="TextBlock.voicestatus">
+      <Setter Property="VerticalAlignment" Value="Center" />
+      <Setter Property="FontSize" Value="{DynamicResource Font.Size.Small}" />
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Muted}" />
+      <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+    </Style>
+    <Style Selector="TextBlock.voicestatus.remaining">
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Warning.Foreground}" />
+    </Style>
+    <Style Selector="TextBlock.voicestatus.error">
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Error}" />
+    </Style>
+    <!-- Same box as PART_Input (padding 6,4, BodyLg), so the words sit where typing would. -->
+    <Style Selector="Border.voicepanel">
+      <Setter Property="Background" Value="Transparent" />
+    </Style>
+    <Style Selector="TextBlock.voicetext">
+      <Setter Property="Margin" Value="6,4" />
+      <Setter Property="TextWrapping" Value="Wrap" />
+      <Setter Property="FontFamily" Value="{DynamicResource Font.Cjk}" />
+      <Setter Property="FontSize" Value="{DynamicResource Font.Size.BodyLg}" />
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Primary}" />
+    </Style>
+
     <Style Selector="Button.inject">
       <Setter Property="Width" Value="{DynamicResource Size.SendButton}" />
       <Setter Property="Height" Value="{DynamicResource Size.SendButton}" />

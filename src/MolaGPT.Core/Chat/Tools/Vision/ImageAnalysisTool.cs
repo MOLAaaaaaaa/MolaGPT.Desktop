@@ -58,7 +58,7 @@ public sealed class ImageAnalysisTool
     /// </summary>
     public static bool IsAvailable(LocalToolOptions? options) =>
         options?.Vision?.Enabled == true
-        && (options.Python?.Enabled == true || options.FileTools);
+        && (options.Python?.Enabled == true || options.FileTools || options.ComputerUse?.Enabled == true);
 
     /// <summary>
     /// The file this call will read, for the permission layer to check against the

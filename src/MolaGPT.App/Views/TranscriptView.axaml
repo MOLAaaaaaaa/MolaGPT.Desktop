@@ -354,13 +354,18 @@
 
     <DataTemplate DataType="r:ToolRow">
       <Border Classes="toolrow" r:CompletionFlash.Since="{Binding CompletedAt}">
-        <StackPanel>
         <Expander Classes="toolbody" Theme="{StaticResource ToolExpanderTheme}"
                   IsExpanded="{Binding IsExpanded, Mode=TwoWay}">
           <Expander.Resources>
             <DataTemplate x:Key="ToolBodyTemplate" x:DataType="r:ToolRow">
               <StackPanel Margin="24,0,4,8">
-              <Grid IsVisible="{Binding !IsGroup}">
+              <StackPanel IsVisible="{Binding !IsGroup}">
+                <TextBlock Text="{Binding ErrorDetail}" IsVisible="{Binding HasErrorDetail}"
+                           FontSize="11" Margin="0,4,0,0" TextWrapping="Wrap"
+                           Foreground="{DynamicResource Brush.Error}" />
+                <TextBlock Text="{Binding Tool.ApprovalNote}" IsVisible="{Binding Tool.HasApprovalNote}"
+                           FontSize="11" Margin="0,4,0,0" TextWrapping="Wrap"
+                           Foreground="{DynamicResource Brush.Text.Secondary}" />
               <Grid IsVisible="{Binding ShowStandardBody}">
               <StackPanel Spacing="8" Margin="0,10,0,0" IsVisible="{Binding !Tool.IsTaskCard}">
                 <!-- search_web: one chip per query -->
@@ -472,7 +477,7 @@
               </Grid>
               <r:MolaGptMarkupBlockView Block="{Binding Markup}" Message="{Binding Message}"
                                         DetailsOnly="True" IsVisible="{Binding HasMarkup}" />
-              </Grid>
+              </StackPanel>
               <ItemsControl ItemsSource="{Binding GroupItems}" IsVisible="{Binding IsGroup}"
                             Margin="0,4,0,0" />
               </StackPanel>
@@ -524,18 +529,6 @@
           <ContentControl Content="{Binding BodyContent}"
                           ContentTemplate="{StaticResource ToolBodyTemplate}" />
         </Expander>
-        <r:ToolRevealPresenter IsOpen="{Binding HasErrorDetail}">
-          <TextBlock Text="{Binding ErrorDetail}" FontSize="11" Margin="24,0,4,4"
-                     Foreground="{DynamicResource Brush.Error}"
-                     TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
-        </r:ToolRevealPresenter>
-        <r:ToolRevealPresenter IsOpen="{Binding HasApprovalNote}">
-          <TextBlock Text="{Binding ApprovalNote}" FontSize="11" Margin="24,0,4,4"
-                     Foreground="{DynamicResource Brush.Text.Secondary}"
-                     ToolTip.Tip="{Binding ApprovalNote}"
-                     TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
-        </r:ToolRevealPresenter>
-        </StackPanel>
       </Border>
     </DataTemplate>
 

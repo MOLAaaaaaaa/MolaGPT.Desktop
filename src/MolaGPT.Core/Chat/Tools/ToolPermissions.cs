@@ -75,7 +75,8 @@ public sealed record ToolApprovalRequest(
     bool AlwaysAsk = false,
     string? ResolvedPath = null,
     bool HumanOnly = false,
-    string? ReviewNote = null);
+    string? ReviewNote = null,
+    bool SessionOnlyGrant = false);
 
 public enum ToolApprovalDecision
 {
@@ -112,8 +113,14 @@ public interface IToolGrantStore
 {
     bool IsGranted(string toolName);
 
+    /// <summary>True only when granted in memory for the current session (ignores persisted grants).</summary>
+    bool IsSessionGranted(string toolName) => IsGranted(toolName);
+
     /// <summary>Record a grant. <see cref="ToolGrantScope.Once"/> stores nothing.</summary>
     void Grant(string toolName, ToolGrantScope scope);
+
+    /// <summary>Drops in-memory session grants whose key starts with <paramref name="prefix"/>.</summary>
+    void RevokeSessionGrantsByPrefix(string prefix) { }
 
     /// <summary>
     /// True when an earlier "记住" covers <paramref name="fullPath"/>.
@@ -188,6 +195,7 @@ public static class ToolApprovalPolicy
 {
     public static bool NeedsDecision(ToolApprovalRequest request, ToolPermissionMode mode) =>
         request.AlwaysAsk
+        || (request.SessionOnlyGrant && mode == ToolPermissionMode.Approval)
         || request.Capabilities.HasFlag(ToolCapability.Destructive)
         || (mode != ToolPermissionMode.FullAccess
             && (request.Capabilities.HasFlag(ToolCapability.Write)
@@ -216,7 +224,10 @@ public static class ToolApprovalPolicy
             && request.ResolvedPath is { Length: > 0 } path
             && grants.IsPathGranted(path, ForWriting(request)))
             return true;
-        return !request.AlwaysAsk && !outside && grants.IsGranted(request.ToolName);
+        if (request.AlwaysAsk || outside) return false;
+        return request.SessionOnlyGrant
+            ? grants.IsSessionGranted(request.ToolName)
+            : grants.IsGranted(request.ToolName);
     }
 
     public static ToolPermissionMode Combine(ToolPermissionMode session, ToolPermissionMode perTool) =>

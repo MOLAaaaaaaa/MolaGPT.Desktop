@@ -125,11 +125,13 @@ public sealed partial class SettingsViewModel
         }
         finally { _loadingSettings = loading; }
         OnPropertyChanged(nameof(SelectionModelMissing));
+        OnPropertyChanged(nameof(SelectionNeedsModel));
     }
 
     partial void OnSelectedSelectionModelChanged(TitleProviderModelOption? value)
     {
         OnPropertyChanged(nameof(SelectionModelMissing));
+        OnPropertyChanged(nameof(SelectionNeedsModel));
         if (_loadingSettings || value is null) return;
         _selectionProviderId = value.ProviderId;
         _selectionModelId = value.ModelId;
@@ -139,6 +141,7 @@ public sealed partial class SettingsViewModel
 
     partial void OnSelectionEnabledChanged(bool value)
     {
+        OnPropertyChanged(nameof(SelectionNeedsModel));
         if (value && !_loadingSettings) RefreshSelectionModels();
     }
 }

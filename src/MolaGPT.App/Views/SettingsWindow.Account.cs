@@ -37,6 +37,7 @@ public partial class SettingsWindow
         PART_AccountSecurity.Click += async (_, _) => await OpenAccountSecurityAsync();
         PART_AccountSecurityDetail.Click += async (_, _) => await OpenAccountSecurityAsync();
         PART_AccountApiKeys.Click += async (_, _) => await OpenApiKeysAsync();
+        PART_AccountLibrary.Click += async (_, _) => await OpenLibraryAsync();
         PART_RefreshUsage.Click += (_, _) => _ = RefreshUsageAsync(force: true);
         PART_OpenSupport.Click += (_, _) => SupportRequested?.Invoke(this, EventArgs.Empty);
         _creditsRefreshTimer.Tick += (_, _) => UpdateCreditsRefresh();
@@ -84,6 +85,9 @@ public partial class SettingsWindow
         PART_AccountAction.IsVisible = !loggedIn;
         PART_AccountSecurity.IsVisible = loggedIn;
         PART_AccountApiKeys.IsVisible = loggedIn && _apiKeysEntryVisible;
+        PART_AccountLibrary.IsVisible = loggedIn && _auth is not null;
+        // Signed out there are no link buttons, so the long hint may use the whole row.
+        PART_AccountIdentity.MaxWidth = loggedIn ? 260 : double.PositiveInfinity;
         PART_AccountBadgeDot.IsVisible = loggedIn;
         PART_UsageSection.IsVisible = loggedIn && _settings.CanReadAccountStatus;
         PART_Logout.IsVisible = loggedIn && _auth is not null;
@@ -343,6 +347,35 @@ public partial class SettingsWindow
         // normal web sign-in, so it is the fallback rather than an error.
         try { CommunityLinks.TryOpenBrowser(await _auth.CreateApiKeysLinkAsync()); }
         catch (Exception) { CommunityLinks.TryOpenBrowser(MolaGptAuthService.ApiKeysUrl); }
+    }
+
+    private async Task OpenLibraryAsync()
+    {
+        if (_auth is null) return;
+        var generation = _settings.AccountSessionGeneration;
+        PART_AccountLibrary.IsEnabled = false;
+        try
+        {
+            var link = await _auth.CreateLibraryLinkAsync();
+            // A link minted for the previous account must not open after a switch.
+            if (generation != _settings.AccountSessionGeneration) return;
+            if (!CommunityLinks.TryOpenBrowser(link))
+                PART_AccountDetail.Text = "无法打开浏览器，请稍后重试。";
+        }
+        catch (MolaGptAuthExpiredException)
+        {
+            if (generation == _settings.AccountSessionGeneration)
+                PART_AccountDetail.Text = "登录已过期，请重新登录后再打开资料库。";
+        }
+        catch (Exception)
+        {
+            if (generation == _settings.AccountSessionGeneration)
+                PART_AccountDetail.Text = "暂时无法打开资料库，请稍后重试。";
+        }
+        finally
+        {
+            PART_AccountLibrary.IsEnabled = true;
+        }
     }
 
     private void UpdateAccountSecurityBanner(string? securityStatus)

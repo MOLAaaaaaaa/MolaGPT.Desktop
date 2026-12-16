@@ -910,6 +910,9 @@ public sealed partial class BrowserControlTool
         return text;
     }
 
+    internal static bool IsDiscovery(string argumentsJson) =>
+        NormalizeAction(ParseArgs(argumentsJson).Action) is "status" or "list_tabs";
+
     private static BrowserToolArgs ParseArgs(string argumentsJson)
     {
         if (string.IsNullOrWhiteSpace(argumentsJson))

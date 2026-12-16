@@ -27,6 +27,14 @@ public sealed class PiWorkToolBridge : IDisposable
     /// Returns the tool result string (same contract as IChatToolHost.ExecuteAsync).</summary>
     public delegate Task<string> ToolDispatcher(string toolName, string argumentsJson, CancellationToken ct);
 
+    /// <summary>Executes a tool call and optionally returns ephemeral visual
+    /// observations (contract v13) alongside text output and activity updates.</summary>
+    public delegate Task<ToolExecutionResult> RichToolDispatcher(
+        string toolName,
+        string argumentsJson,
+        Action<string>? reportActivity,
+        CancellationToken ct);
+
     /// <summary>Returns the JSON array of OpenAI-format tool definitions the sidecar
     /// should register — MolaGPT's real, live tool set (respecting the composer
     /// toggles and configured MCP servers). Supplied per turn by the provider so the
@@ -46,7 +54,8 @@ public sealed class PiWorkToolBridge : IDisposable
         SystemPrompt SystemPrompt,
         RolePromptPlan? RolePlan = null,
         Action<string>? PromptError = null,
-        Func<string, string, Action<string>, CancellationToken, Task<string>>? ProgressDispatcher = null);
+        Func<string, string, Action<string>, CancellationToken, Task<string>>? ProgressDispatcher = null,
+        RichToolDispatcher? RichDispatcher = null);
 
     /// <summary>A binding and the signal that its turn is over. Tool calls run
     /// against <see cref="Ended"/>, so whatever a turn still has in flight when it
@@ -246,12 +255,34 @@ public sealed class PiWorkToolBridge : IDisposable
         string json;
         try
         {
-            var output = progressEnabled && bound.Binding.ProgressDispatcher is { } dispatch
-                ? await dispatch(name, argsJson, activity => updates.Writer.TryWrite(activity), call.Token).ConfigureAwait(false)
-                : await bound.Binding.Dispatcher(name, argsJson, call.Token).ConfigureAwait(false);
+            ToolExecutionResult result;
+            if (bound.Binding.RichDispatcher is { } rich)
+            {
+                result = await rich(
+                    name,
+                    argsJson,
+                    progressEnabled ? activity => updates.Writer.TryWrite(activity) : null,
+                    call.Token).ConfigureAwait(false);
+            }
+            else
+            {
+                var plainOutput = progressEnabled && bound.Binding.ProgressDispatcher is { } dispatch
+                    ? await dispatch(name, argsJson, activity => updates.Writer.TryWrite(activity), call.Token).ConfigureAwait(false)
+                    : await bound.Binding.Dispatcher(name, argsJson, call.Token).ConfigureAwait(false);
+                result = new ToolExecutionResult(plainOutput);
+            }
+
+            var output = result.Output;
             var failed = ToolDeltaBuilder.IsToolError(output);
             outcome = failed ? "failed" : "completed";
-            json = JsonSerializer.Serialize(new { output, failed });
+            json = result.Images is { Count: > 0 } imgs
+                ? JsonSerializer.Serialize(new
+                {
+                    output,
+                    failed,
+                    images = imgs.Select(i => new { mimeType = i.MimeType, data = i.Base64Data }).ToArray()
+                })
+                : JsonSerializer.Serialize(new { output, failed });
         }
         // The dispatcher may be cancelled through its own turn's token before this
         // call's is, so either counts.

@@ -1,3 +1,4 @@
+using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
@@ -117,7 +118,12 @@ public partial class ComposerView : UserControl
             if (observed is not null) observed.FocusRequested -= OnFocusRequested;
             observed = DataContext as ComposerViewModel;
             if (observed is not null) observed.FocusRequested += OnFocusRequested;
+            ObserveVoice(observed?.Voice);
         };
+
+        PART_Mic.Click += (_, _) => _voice?.Toggle(PART_Input.SelectionStart, PART_Input.SelectionEnd);
+        // PART_Input is hidden while a take runs, so its own key handler never sees these.
+        AddHandler(KeyDownEvent, OnVoiceKeyDown, RoutingStrategies.Tunnel);
     }
 
     public event EventHandler? ApprovalSettingsRequested;
@@ -544,6 +550,85 @@ public partial class ComposerView : UserControl
         if (TopLevel.GetTopLevel(this) is not Window owner) return;
 
         _ = ImagePreviewWindow.ShowAsync(owner, bytes, attachment.FileName);
+        e.Handled = true;
+    }
+
+    private VoiceInputViewModel? _voice;
+    private bool _voiceShown;
+
+    private void ObserveVoice(VoiceInputViewModel? voice)
+    {
+        if (_voice is not null)
+        {
+            _voice.PropertyChanged -= OnVoiceChanged;
+            _voice.CaretRequested -= OnVoiceCaret;
+        }
+        _voice = voice;
+        if (voice is null) return;
+        voice.PropertyChanged += OnVoiceChanged;
+        voice.CaretRequested += OnVoiceCaret;
+    }
+
+    private void OnVoiceChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (_voice is not { } voice) return;
+        if (e.PropertyName is nameof(VoiceInputViewModel.Transcript) or nameof(VoiceInputViewModel.PanelStatus))
+        {
+            Dispatcher.UIThread.Post(() => PART_VoiceScroll.ScrollToEnd(), DispatcherPriority.Background);
+            return;
+        }
+        if (e.PropertyName != nameof(VoiceInputViewModel.IsActive) || voice.IsActive == _voiceShown) return;
+        _voiceShown = voice.IsActive;
+        if (_voiceShown)
+        {
+            // Same height as the box it covers: the composer must not jump while words arrive.
+            PART_VoicePanel.Height = Math.Max(PART_Input.MinHeight, PART_Input.Bounds.Height);
+            PART_Input.Opacity = 0;
+            PART_Input.IsHitTestVisible = false;
+            PART_Input.Focusable = false;
+            Dispatcher.UIThread.Post(() => PART_VoicePanel.Focus(), DispatcherPriority.Input);
+            return;
+        }
+        PART_VoicePanel.Height = double.NaN;
+        PART_Input.Opacity = 1;
+        PART_Input.IsHitTestVisible = true;
+        PART_Input.Focusable = true;
+        // Back to the box when the take ended from inside the composer (panel, 取消, 舍弃),
+        // whose controls are hiding; focus elsewhere in the window stays where it is.
+        var focused = TopLevel.GetTopLevel(this)?.FocusManager?.GetFocusedElement() as Visual;
+        if (focused is null || this.IsVisualAncestorOf(focused)) PART_Input.Focus();
+    }
+
+    /// <summary>Puts the caret right after the inserted words, not at the end the way FocusRequested does.</summary>
+    private void OnVoiceCaret(int caret) => Dispatcher.UIThread.Post(() =>
+    {
+        PART_Input.Focus();
+        var index = Math.Min(caret, PART_Input.Text?.Length ?? 0);
+        PART_Input.SelectionStart = index;
+        PART_Input.SelectionEnd = index;
+        PART_Input.CaretIndex = index;
+    }, DispatcherPriority.Input);
+
+    private void OnVoicePrivacy(object? sender, RoutedEventArgs e) => MolaGPT.App.Rendering.LinkLauncher.Open(MolaGPT.Core.Voice.VoiceLinks.VolcPrivacy);
+    private void OnVoiceTerms(object? sender, RoutedEventArgs e) => MolaGPT.App.Rendering.LinkLauncher.Open(MolaGPT.Core.Voice.VoiceLinks.VolcTerms);
+
+    private void OnVoiceKeyDown(object? sender, KeyEventArgs e)
+    {
+        // Only from the transcript panel: Enter on a focused button or in another box keeps its own meaning.
+        if (_voice is not { IsActive: true } voice || e.Source is not Visual source) return;
+        if (source != PART_VoicePanel && (!PART_VoicePanel.IsVisualAncestorOf(source)
+            || source.GetSelfAndVisualAncestors().Any(v => v is Button or TextBox))) return;
+        if (e.Key == Key.Escape)
+        {
+            voice.Cancel();
+            e.Handled = true;
+            return;
+        }
+        if (e.Key != Key.Enter || !voice.IsRecording || DataContext is not ComposerViewModel vm) return;
+        var send = e.KeyModifiers == KeyModifiers.Control || (vm.EnterToSend && e.KeyModifiers == KeyModifiers.None);
+        if (!send) return;
+        if (voice.CanSendNow) voice.SendNowCommand.Execute(null);
+        else voice.FinishCommand.Execute(null);
         e.Handled = true;
     }
 }

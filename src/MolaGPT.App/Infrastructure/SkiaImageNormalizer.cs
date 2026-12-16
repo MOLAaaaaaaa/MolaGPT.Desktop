@@ -95,6 +95,44 @@ internal static class SkiaImageNormalizer
         }
     }
 
+    /// <summary>
+    /// Re-encodes a Computer Use screenshot at its exact original pixel dimensions
+    /// (zero resizing, preserving 1:1 driver coordinate mapping) to stay within
+    /// <paramref name="maxBytes"/>.
+    /// </summary>
+    public static (byte[] Bytes, string MimeType, int Width, int Height)? ReencodeEqualDimension(
+        byte[] rawBytes,
+        string detectedMime,
+        int maxBytes)
+    {
+        if (rawBytes.Length == 0) return null;
+        using var probe = new MemoryStream(rawBytes, writable: false);
+        using var codec = SKCodec.Create(probe);
+        if (codec is null || !ImageSourceLoader.ValidSize(codec.Info.Width, codec.Info.Height))
+            return null;
+
+        SKBitmap? bitmap;
+        try { bitmap = SKBitmap.Decode(codec); }
+        catch { return null; }
+        if (bitmap is null) return null;
+
+        using (bitmap)
+        {
+            var width = bitmap.Width;
+            var height = bitmap.Height;
+            using var image = SKImage.FromBitmap(bitmap);
+            foreach (var quality in new[] { 82, 70, 55, 42 })
+            {
+                using var encoded = image.Encode(SKEncodedImageFormat.Jpeg, quality);
+                if (encoded is null) continue;
+                var candidate = encoded.ToArray();
+                if (candidate.Length <= maxBytes)
+                    return (candidate, "image/jpeg", width, height);
+            }
+            return null;
+        }
+    }
+
     private static byte[]? Encode(SKBitmap bitmap, bool png)
     {
         using var image = SKImage.FromBitmap(bitmap);

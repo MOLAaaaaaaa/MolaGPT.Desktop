@@ -2,6 +2,7 @@ using System.Text.Json;
 using MolaGPT.Core.Chat.LocalTools;
 using MolaGPT.Core.Chat.Tasks;
 using MolaGPT.Core.Chat.Tools.Browser;
+using MolaGPT.Core.Chat.Tools.ComputerUse;
 using MolaGPT.Core.Chat.Tools.ImageGeneration;
 using MolaGPT.Core.Chat.Tools.Mcp;
 using MolaGPT.Core.Chat.Tools.PythonExecution;
@@ -105,6 +106,14 @@ public static class ToolDeltaBuilder
                 return ReadString(root, "url") ?? "等待网页地址";
             if (name == BrowserControlTool.ToolName)
                 return BrowserControlTool.DisplayNameFor(ReadString(root, "action"));
+            if (ComputerUseOptions.TryStripPrefix(name, out var computerTool))
+            {
+                var target = ReadString(root, "app")
+                    ?? ReadString(root, "path")
+                    ?? ReadString(root, "name")
+                    ?? (ReadInt(root, "pid") is { } pid ? $"PID {pid}" : null);
+                return ComputerUseGuard.DisplayNameFor(computerTool, target);
+            }
             if (name == VisionProxyTool.ToolName)
                 return ReadString(root, "query") ?? "查看图片";
             if (name == ImageAnalysisTool.ToolName)
@@ -168,6 +177,8 @@ public static class ToolDeltaBuilder
         }
         if (name == BrowserControlTool.ToolName)
             return "在本机 Chrome/Edge 中操作网页";
+        if (ComputerUseOptions.TryStripPrefix(name, out _))
+            return "通过本机桌面驱动操作应用窗口";
         if (name == VisionProxyTool.ToolName)
             return "通过视觉模型读取图片";
         if (name == ImageAnalysisTool.ToolName)
@@ -330,30 +341,35 @@ public static class ToolDeltaBuilder
                     _ => "DuckDuckGo"
                 };
 
-    private static string LocalToolPendingLabel(string toolName) => toolName switch
+    private static string LocalToolPendingLabel(string toolName)
     {
-        "search_web" => "联网搜索",
-        "web_fetch" => "网页读取",
-        "read_file" => "读取文件",
-        "glob_files" => "查找文件",
-        "grep_files" => "搜索内容",
-        BrowserControlTool.ToolName => "浏览器",
-        PythonExecutionTool.ToolName => "执行 Python",
-        VisionProxyTool.ToolName => "查看图片",
-        ImageAnalysisTool.ToolName => "图片分析",
-        ImageGenerationTool.ToolName => "生成图片",
-        MemoryTools.RecallToolName => "检索记忆",
-        MemoryTools.WriteToolName => "更新记忆",
-        SubagentTool.ToolName => "派发子 Agent",
-        SubagentTool.SendToolName => "发送消息",
-        SubagentTool.FollowupToolName => "继续派活",
-        SubagentTool.WaitToolName => "等待子 Agent",
-        TaskTools.StatusToolName => "查看任务",
-        TaskTools.StopToolName => "停止任务",
-        CodemodeToolName => "执行脚本",
-        ToolSearchToolName => "查找工具",
-        _ => "调用工具"
-    };
+        if (ComputerUseOptions.TryStripPrefix(toolName, out var computerTool))
+            return ComputerUseGuard.DisplayNameFor(computerTool, null);
+        return toolName switch
+        {
+            "search_web" => "联网搜索",
+            "web_fetch" => "网页读取",
+            "read_file" => "读取文件",
+            "glob_files" => "查找文件",
+            "grep_files" => "搜索内容",
+            BrowserControlTool.ToolName => "浏览器",
+            PythonExecutionTool.ToolName => "执行 Python",
+            VisionProxyTool.ToolName => "查看图片",
+            ImageAnalysisTool.ToolName => "图片分析",
+            ImageGenerationTool.ToolName => "生成图片",
+            MemoryTools.RecallToolName => "检索记忆",
+            MemoryTools.WriteToolName => "更新记忆",
+            SubagentTool.ToolName => "派发子 Agent",
+            SubagentTool.SendToolName => "发送消息",
+            SubagentTool.FollowupToolName => "继续派活",
+            SubagentTool.WaitToolName => "等待子 Agent",
+            TaskTools.StatusToolName => "查看任务",
+            TaskTools.StopToolName => "停止任务",
+            CodemodeToolName => "执行脚本",
+            ToolSearchToolName => "查找工具",
+            _ => "调用工具"
+        };
+    }
 
     /// <summary>Pi's built-in orchestration tools (see PiSidecarSession).</summary>
     private const string CodemodeToolName = "codemode";

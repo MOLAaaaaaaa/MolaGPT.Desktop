@@ -28,7 +28,12 @@ public sealed record SourceReference(int Id, string Title, string Url, string? P
     /// <summary>Everything the renderer needs about this source, as one string
     /// it can carry through markdown. The URL is not in here — it is the link's
     /// own destination.</summary>
-    public string Pack() => $"{CitationTitlePrefix}{PublishedDate}{PackSeparator}{Title}";
+    public string Pack()
+    {
+        // A search title may contain whole paragraphs, pipes and Markdown syntax.
+        var bytes = System.Text.Encoding.UTF8.GetBytes($"{PublishedDate}{PackSeparator}{Title}");
+        return CitationTitlePrefix + "b64:" + Convert.ToBase64String(bytes);
+    }
 
     /// <summary>Reads back what <see cref="Pack"/> wrote. Returns false for an
     /// ordinary link title.</summary>
@@ -40,6 +45,17 @@ public sealed record SourceReference(int Id, string Title, string Url, string? P
             return false;
 
         var body = packed[CitationTitlePrefix.Length..];
+        if (body.StartsWith("b64:", StringComparison.Ordinal) && !body.Contains(PackSeparator))
+        {
+            try
+            {
+                body = System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(body[4..]));
+            }
+            catch (FormatException)
+            {
+                return false;
+            }
+        }
         var cut = body.IndexOf(PackSeparator);
         if (cut < 0)
         {

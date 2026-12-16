@@ -1938,6 +1938,8 @@ public sealed partial class RemoteControlHost : IRemoteApprovalChannel, IAsyncDi
         var account = AccountRunning;
         var anonymous = AnonymousRunning && _phones.AnonymousAny();
         if (!account && !anonymous) return;
+        TaskCompletionSource? directoryReady;
+        lock (_gate) directoryReady = _anonRoom?.DirectoryReady;
         var rows = await Task.Run(() => _conversations.ListActive(), ct).ConfigureAwait(false);
         var conversations = new JsonArray();
         var listed = new HashSet<string>(StringComparer.Ordinal);
@@ -1968,7 +1970,11 @@ public sealed partial class RemoteControlHost : IRemoteApprovalChannel, IAsyncDi
 
         if (anonymous)
         {
-            try { await PublishAnonymousDirectoryAsync(conversations, ct).ConfigureAwait(false); }
+            try
+            {
+                await PublishAnonymousDirectoryAsync(conversations, ct).ConfigureAwait(false);
+                directoryReady?.TrySetResult();
+            }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
             catch (Exception ex)
             {

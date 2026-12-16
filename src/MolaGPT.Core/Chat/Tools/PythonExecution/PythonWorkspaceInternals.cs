@@ -13,6 +13,8 @@ internal static class PythonWorkspaceInternals
         ".localappdata",
         // Per-run runners, logs and sandbox reports.
         ".tasks",
+        // Ephemeral Computer Use observation screenshots (text-only fallback).
+        ".cua-obs",
         "__pycache__"
     };
 

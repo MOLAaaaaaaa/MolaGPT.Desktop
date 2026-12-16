@@ -24,6 +24,7 @@ internal sealed class McpStdioProcess : IAsyncDisposable
     private readonly Process _process;
     private readonly WindowsJobObject? _job;
     private readonly Queue<string> _stderr = new();
+    private int _disposed;
 
     private McpStdioProcess(Process process, WindowsJobObject? job)
     {
@@ -31,11 +32,23 @@ internal sealed class McpStdioProcess : IAsyncDisposable
         _job = job;
     }
 
+    public int ProcessId => _process.Id;
+    public bool HasExited
+    {
+        get
+        {
+            try { return _process.HasExited; }
+            catch { return true; }
+        }
+    }
     public Stream Input => _process.StandardInput.BaseStream;
     public Stream Output => _process.StandardOutput.BaseStream;
 
     public static McpStdioProcess Start(
-        McpServerOptions server, Action<string>? log, IReadOnlyDictionary<string, string>? baseEnvironment = null)
+        McpServerOptions server,
+        Action<string>? log,
+        IReadOnlyDictionary<string, string>? baseEnvironment = null,
+        IEnumerable<string>? removeEnvironment = null)
     {
         var command = server.Command?.Trim();
         if (string.IsNullOrEmpty(command)) throw new InvalidOperationException("未设置启动命令。");
@@ -69,6 +82,20 @@ internal sealed class McpStdioProcess : IAsyncDisposable
             psi.FileName = command;
         }
         foreach (var argument in server.Arguments ?? []) psi.ArgumentList.Add(argument);
+        if (removeEnvironment is not null)
+        {
+            var patterns = removeEnvironment.ToArray();
+            var existingKeys = psi.Environment.Keys.ToArray();
+            foreach (var key in existingKeys)
+            {
+                if (patterns.Any(p => p.EndsWith('*')
+                        ? key.StartsWith(p[..^1], StringComparison.OrdinalIgnoreCase)
+                        : string.Equals(key, p, StringComparison.OrdinalIgnoreCase)))
+                {
+                    psi.Environment.Remove(key);
+                }
+            }
+        }
         foreach (var (key, value) in baseEnvironment ?? new Dictionary<string, string>())
             psi.Environment[key] = value;
         foreach (var (key, value) in server.Environment ?? new Dictionary<string, string>())
@@ -185,28 +212,63 @@ internal sealed class McpStdioProcess : IAsyncDisposable
             .Any(directory => File.Exists(Path.Combine(directory.Trim(), command + ".exe")));
     }
 
-    public async ValueTask DisposeAsync()
+    public ValueTask DisposeAsync() => DisposeAsync(ExitGrace);
+
+    /// <summary>
+    /// Closes stdin, waits up to <paramref name="grace"/>, then tears down the
+    /// job object / process tree. Safe to call more than once (e.g. fast abort
+    /// on cancellation before the SDK client itself finishes disposing).
+    /// </summary>
+    public async ValueTask DisposeAsync(TimeSpan grace)
     {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+
         // Closing stdin is the MCP way to ask a stdio server to stop.
         try { _process.StandardInput.Close(); }
-        catch (IOException) { /* already gone */ }
+        catch (Exception ex) when (ex is IOException or ObjectDisposedException or InvalidOperationException) { /* already gone */ }
+
+        if (grace > TimeSpan.Zero)
+        {
+            try
+            {
+                using var wait = new CancellationTokenSource(grace);
+                await _process.WaitForExitAsync(wait.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                // Ended below with the rest of the tree.
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or ObjectDisposedException)
+            {
+                // Exited meanwhile.
+            }
+        }
+
+        if (_job is not null && OperatingSystem.IsWindows())
+        {
+            _job.Dispose();
+        }
 
         try
         {
-            using var grace = new CancellationTokenSource(ExitGrace);
-            await _process.WaitForExitAsync(grace.Token).ConfigureAwait(false);
+            if (!_process.HasExited)
+                _process.Kill(entireProcessTree: true);
         }
-        catch (OperationCanceledException)
+        catch (Exception ex) when (ex is InvalidOperationException or ObjectDisposedException or System.ComponentModel.Win32Exception)
         {
-            // Ended below with the rest of the tree.
+            // Exited meanwhile.
         }
 
-        if (_job is not null && OperatingSystem.IsWindows()) _job.Dispose();
-        else
+        try
         {
-            try { if (!_process.HasExited) _process.Kill(entireProcessTree: true); }
-            catch (InvalidOperationException) { /* exited meanwhile */ }
+            using var finalWait = new CancellationTokenSource(TimeSpan.FromMilliseconds(500));
+            await _process.WaitForExitAsync(finalWait.Token).ConfigureAwait(false);
         }
+        catch
+        {
+            // Best-effort wait after kill.
+        }
+
         _process.Dispose();
     }
 }

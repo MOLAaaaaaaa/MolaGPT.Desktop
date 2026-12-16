@@ -24,6 +24,7 @@ public sealed partial class SettingsViewModel
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsReviewModelMissing))]
+    [NotifyPropertyChangedFor(nameof(ApprovalNeedsModel))]
     private TitleProviderModelOption? _selectedReviewProviderModel;
 
     public bool IsReviewModelMissing => SelectedReviewProviderModel is not { } selected
@@ -76,6 +77,7 @@ public sealed partial class SettingsViewModel
         // Whether the saved model resolves depends on the registry, not only on which
         // option is selected, so an unchanged selection can still flip.
         OnPropertyChanged(nameof(IsReviewModelMissing));
+        OnPropertyChanged(nameof(ApprovalNeedsModel));
     }
 
     partial void OnSelectedReviewProviderModelChanged(TitleProviderModelOption? value)

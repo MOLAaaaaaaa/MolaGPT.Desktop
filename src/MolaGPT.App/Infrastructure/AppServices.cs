@@ -14,6 +14,7 @@ using MolaGPT.Core.Chat.Providers;
 using MolaGPT.Core.Chat.Tasks;
 using MolaGPT.Core.Chat.Tools;
 using MolaGPT.Core.Chat.Tools.Browser;
+using MolaGPT.Core.Chat.Tools.ComputerUse;
 using MolaGPT.Core.Chat.Tools.ImageGeneration;
 using MolaGPT.Core.Chat.Tools.Mcp;
 using MolaGPT.Core.Chat.Tools.PythonExecution;
@@ -42,6 +43,7 @@ internal static class AppServices
 {
     private const string AuthHttpClientName = "molagpt-auth";
     private const string BrowserActivityStorageKey = "browser_tool_activity";
+    private const string ComputerUseActivityStorageKey = "computer_use_activity_log";
 
     public static ServiceProvider Build()
     {
@@ -409,6 +411,21 @@ internal static class AppServices
                 load: () => settings.Get(BrowserActivityStorageKey),
                 save: json => settings.Set(BrowserActivityStorageKey, json));
         });
+        services.AddSingleton(sp => new ComputerUseRuntimeManager(
+            sp.GetRequiredKeyedService<HttpClient>(HttpClientNames.Byok),
+            Environment.GetEnvironmentVariable("MOLAGPT_COMPUTER_USE_DOWNLOAD_URL")));
+        services.AddSingleton<ComputerUseGuard>();
+        services.AddSingleton(sp =>
+        {
+            var settings = sp.GetRequiredService<SettingsRepository>();
+            return new ComputerUseActivityLog(
+                load: () => settings.Get(ComputerUseActivityStorageKey),
+                save: json => settings.Set(ComputerUseActivityStorageKey, json));
+        });
+        services.AddSingleton(sp => new ComputerUseRuntime(
+            sp.GetRequiredService<ComputerUseGuard>(),
+            SkiaImageNormalizer.ReencodeEqualDimension,
+            line => DiagnosticLog.Write("computer-use", line)));
         // Local memory. The files are the source of truth and the index beside
         // them is rebuildable, so the store is constructed without touching the
         // database and the repository never becomes something the user can lose.
@@ -432,7 +449,26 @@ internal static class AppServices
         services.AddSingleton(sp => new MolaAccountSearchClient(
             sp.GetRequiredKeyedService<HttpClient>(HttpClientNames.MolaGpt),
             sp.GetRequiredService<MolaGptAuthService>()));
-        services.AddSingleton<IChatToolHost, ChatToolHost>();
+        services.AddSingleton<IChatToolHost>(sp => new ChatToolHost(
+            sp.GetRequiredService<McpClientManager>(),
+            sp.GetRequiredService<VisionProxyTool>(),
+            sp.GetRequiredService<ImageAnalysisTool>(),
+            sp.GetRequiredService<ImageGenerationTool>(),
+            sp.GetRequiredService<PythonExecutionTool>(),
+            sp.GetRequiredService<BrowserControlTool>(),
+            sp.GetService<IToolApprovalService>(),
+            sp.GetService<BrowserActivityLog>(),
+            sp.GetService<IMemoryToolBackend>(),
+            sp.GetService<AgentTaskRegistry>(),
+            sp.GetService<ISubagentRunner>(),
+            sp.GetService<IApprovalModeSource>(),
+            sp.GetService<IToolGrantStore>(),
+            sp.GetService<IToolAutoReviewer>(),
+            sp.GetService<MolaAccountSearchClient>(),
+            sp.GetRequiredService<ComputerUseRuntime>(),
+            sp.GetRequiredService<ComputerUseGuard>(),
+            sp.GetRequiredService<ComputerUseActivityLog>(),
+            () => sp.GetRequiredService<SettingsViewModel>().ComputerUseEnabled));
 
         // ---- view models ---------------------------------------------------
         services.AddSingleton(sp =>
@@ -497,7 +533,8 @@ internal static class AppServices
             sp.GetRequiredService<CredentialStore>(),
             sp.GetRequiredService<SettingsRepository>(),
             sp.GetRequiredService<ProviderRegistry>(),
-            sp.GetRequiredService<MolaGptProxyProvider>())
+            sp.GetRequiredService<MolaGptProxyProvider>(),
+            sp.GetRequiredService<ApprovalModeState>())
         {
             NetworkProxy = sp.GetRequiredService<NetworkProxyViewModel>()
         });
@@ -532,7 +569,19 @@ internal static class AppServices
             sp.GetRequiredService<IActivityTracker>(),
             slidesLog: message => DiagnosticLog.Write("slides", message))
         {
-            StreamRunRepo = sp.GetRequiredService<StreamRunRepository>()
+            StreamRunRepo = sp.GetRequiredService<StreamRunRepository>(),
+            ResolveComputerUseRuntime = () =>
+            {
+                var manager = sp.GetRequiredService<ComputerUseRuntimeManager>();
+                return manager.GetInstalled() is { } installed
+                    ? (installed.DriverExecutablePath, manager.IsolatedHomeDirectory)
+                    : null;
+            },
+            DisableComputerUse = () =>
+            {
+                _ = sp.GetRequiredService<ComputerUseRuntime>().StopAsync();
+                sp.GetRequiredService<IToolGrantStore>().RevokeSessionGrantsByPrefix(ComputerUseOptions.GrantPrefix);
+            }
         });
         services.AddSingleton(sp => new MainViewModel(
             sp.GetRequiredService<ConversationListViewModel>(),
@@ -575,6 +624,12 @@ internal static class AppServices
             sp.GetRequiredService<IActivityTracker>(),
             message => DiagnosticLog.Write("images", message)));
         services.AddSingleton<StorageService>();
+        services.AddSingleton(sp => new ComputerUseStatusViewModel(
+            sp.GetRequiredService<ComputerUseRuntimeManager>(),
+            sp.GetRequiredService<ComputerUseRuntime>(),
+            sp.GetRequiredService<SettingsViewModel>(),
+            sp.GetRequiredService<NotificationCenter>(),
+            sp.GetRequiredService<IToolGrantStore>()));
         services.AddTransient<LoginWindow>();
         services.AddTransient(sp => new SettingsWindow(
             sp.GetRequiredService<SettingsViewModel>(),
@@ -603,7 +658,9 @@ internal static class AppServices
             sp.GetRequiredService<PersonalDataService>(),
             sp.GetRequiredService<MolaAccountSearchClient>(),
             sp.GetRequiredService<RemoteWorkSettingsViewModel>(),
-            sp.GetRequiredService<StorageService>()));
+            sp.GetRequiredService<StorageService>(),
+            sp.GetRequiredService<ComputerUseActivityLog>(),
+            sp.GetRequiredService<ComputerUseStatusViewModel>()));
         services.AddSingleton(sp => new SponsorsService(
             sp.GetRequiredKeyedService<HttpClient>(HttpClientNames.MolaGpt)));
         services.AddSingleton(sp => new MembershipService(
