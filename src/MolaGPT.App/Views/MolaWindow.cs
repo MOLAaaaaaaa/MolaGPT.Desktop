@@ -98,6 +98,8 @@ public class MolaWindow : Window
     private static (uint style, uint exStyle) PreserveNativeTransitionStyles(uint style, uint exStyle)
         => (style | WsCaption | WsSysMenu, exStyle);
 
+    internal event Action<uint, IntPtr>? NativeMessageReceived;
+
     private IntPtr HandleWindowMessage(
         IntPtr hwnd,
         uint message,
@@ -105,6 +107,8 @@ public class MolaWindow : Window
         IntPtr lParam,
         ref bool handled)
     {
+        NativeMessageReceived?.Invoke(message, wParam);
+
         // Windows 10 has no DWM frame renderer of its own: the border and the drop
         // shadow are whatever DefWindowProc paints in response to WM_NCPAINT, and the
         // focused/unfocused shadow depth comes from WM_NCACTIVATE. Avalonia swallows

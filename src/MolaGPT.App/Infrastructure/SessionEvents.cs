@@ -1,5 +1,5 @@
 using System.Runtime.InteropServices;
-using Avalonia.Controls;
+using MolaGPT.App.Views;
 
 namespace MolaGPT.App.Infrastructure;
 
@@ -16,9 +16,9 @@ internal static class SessionEvents
     private const int PbtApmSuspend = 0x4;
     private const int NotifyForThisSession = 0;
 
-    public static void Attach(Window window, Action<bool> lockChanged, Action suspending, Action resumed)
+    public static void Attach(MainWindow window, Action<bool> lockChanged, Action suspending, Action resumed)
     {
-        IntPtr Hook(IntPtr hwnd, uint message, IntPtr wParam, IntPtr lParam, ref bool handled)
+        void OnMessage(uint message, IntPtr wParam)
         {
             if (message == WmWtsSessionChange)
             {
@@ -34,10 +34,9 @@ internal static class SessionEvents
             {
                 resumed();
             }
-            return IntPtr.Zero;
         }
 
-        Win32Properties.AddWndProcHookCallback(window, Hook);
+        window.NativeMessageReceived += OnMessage;
         var registered = IntPtr.Zero;
         window.Opened += (_, _) =>
         {
