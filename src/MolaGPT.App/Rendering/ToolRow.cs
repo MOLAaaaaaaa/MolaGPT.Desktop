@@ -109,11 +109,17 @@ public sealed class ToolRow : TranscriptRow, INotifyPropertyChanged, IDisposable
     {
         get
         {
-            if (IsComputerGroup && IsError) return $"{_tools.Count(IsToolError)} 步失败";
+            if (IsComputerGroup && !_tools.Any(t => t.IsInFlight))
+                return ToolGroupViewModel.ComputerGroupStatus(_tools);
             if (IsError) return IsGroup ? $"{_tools.Count(IsToolError)} 失败" : "失败";
             if (IsBackgroundRunning) return "后台运行";
             if (IsSuccessful) return IsGroup ? $"{CallCount} 步完成" : Tool.StatusText;
             if (_tools.FirstOrDefault(tool => tool.IsReviewing) is { } reviewing) return reviewing.StatusText;
+            if (IsComputerGroup && _tools.Any(t => t.ComputerStatus is not null))
+            {
+                var finished = _tools.Count(t => t.IsCompleted || t.ComputerStatus is not null);
+                return $"{finished}/{CallCount}";
+            }
             if (IsGroup) return $"{_tools.Count(IsToolSuccessful)}/{CallCount}";
             if (Tool.BackgroundTaskId is not null) return Tool.TaskState switch
             {

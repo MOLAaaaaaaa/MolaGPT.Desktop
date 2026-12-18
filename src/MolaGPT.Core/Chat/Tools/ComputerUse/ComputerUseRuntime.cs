@@ -64,6 +64,7 @@ public sealed class ComputerUseRuntime : IAsyncDisposable
     // Serializes all desktop execution across conversations so two turns never
     // compete for the same desktop windows/focus.
     private readonly SemaphoreSlim _desktopGate = new(1, 1);
+    private readonly ComputerUseDelivery _delivery = new();
     // A lost response may outlive the turn that dispatched it.
     private readonly ConcurrentDictionary<(string? Conversation, int? Pid, long? Window), byte> _needsRead = new();
 
@@ -88,6 +89,70 @@ public sealed class ComputerUseRuntime : IAsyncDisposable
     public Func<ComputerUseOperation, bool>? IsForegroundBusy { get; set; }
     public Func<ComputerUseOperation, Task>? BeforeOperationAsync { get; set; }
     public Action<ComputerUseOperation, (int X, int Y)?, bool>? AfterOperation { get; set; }
+
+    public Func<string, string, ComputerUseTurn, RestoredWindow?>? RestoreWindow { get; set; }
+
+    public Func<ToolResultImage, int, int, byte[]?>? FullPreview { get; init; }
+    public Func<ToolResultImage, int, int, byte[]?>? ClickPreview { get; init; }
+    public Func<int, long, (long Window, string Title)?>? BlockingDialog { get; init; }
+    public Func<ToolResultImage, ToolResultImage, int, int, bool, bool>? SameClickTarget { get; init; }
+    public (int Width, int Height) DragThreshold { get; set; }
+
+    internal ComputerUseGuard.ApprovalPlan CheckPointer(ComputerUseGuard.ApprovalPlan plan, ComputerUseTurn? turn)
+    {
+        var args = JsonNode.Parse(plan.SanitizedArgumentsJson)!.AsObject();
+        var frame = turn?.LastFrame;
+        if (frame?.Pid != plan.TargetPid || frame?.Window != plan.TargetWindow || frame?.PauseVersion != turn?.PauseVersion)
+            frame = null;
+        if (!plan.PointClick && !plan.ReviewPoint)
+        {
+            // Distances are in screenshot pixels. A gesture inside the system drag
+            // rectangle can fire a click instead. Never turn it into a click here.
+            if (args["from_zoom"]?.GetValueKind() != JsonValueKind.True
+                && args["from_x"] is JsonValue x1 && x1.TryGetValue<double>(out var left)
+                && args["from_y"] is JsonValue y1 && y1.TryGetValue<double>(out var top)
+                && args["to_x"] is JsonValue x2 && x2.TryGetValue<double>(out var right)
+                && args["to_y"] is JsonValue y2 && y2.TryGetValue<double>(out var bottom))
+            {
+                var scale = frame?.Scale ?? 1;
+                if (Math.Abs(left - right) * 2 < DragThreshold.Width * scale
+                    && Math.Abs(top - bottom) * 2 < DragThreshold.Height * scale)
+                    return plan with { Refusal = "未执行。起点和终点过近，可能触发单击。请重新查看窗口，勿用微小拖动模拟点击或长按。" };
+            }
+            return plan;
+        }
+        if (frame is null || ClickPreview is null)
+            return plan;
+        if (args["capture_id"] is { } capture && capture.ToString() != frame.CaptureId)
+            return plan with { Refusal = "未执行。截图已更新，请重新查看窗口。" };
+        if (args["x"] is not JsonValue x || !x.TryGetValue<int>(out var px)
+            || args["y"] is not JsonValue y || !y.TryGetValue<int>(out var py))
+            return plan;
+        if (plan.ReviewPoint && args["from_zoom"]?.GetValueKind() == JsonValueKind.True)
+        {
+            // Review and deliver the very same window pixel. A recheck takes a fresh
+            // full capture and can invalidate the driver's previous zoom transform.
+            if (turn?.Zoom is not { } z || (uint)px >= z.Width || (uint)py >= z.Height)
+                return plan with { Refusal = "放大图已失效，请重新读取窗口截图并使用整窗坐标。" };
+            px = z.Left + (int)((long)px * (z.Right - z.Left) / z.Width);
+            py = z.Top + (int)((long)py * (z.Bottom - z.Top) / z.Height);
+            args.Remove("from_zoom");
+            args["x"] = px;
+            args["y"] = py;
+            plan = plan with
+            {
+                SanitizedArgumentsJson = args.ToJsonString(ResultJson),
+                Facts = plan.Facts?.Select(f => f.Label == "位置" ? new ComputerFact("位置", $"({px}, {py})") : f).ToArray()
+            };
+        }
+        if (plan.PointClick && SameClickTarget is not null && turn?.RepeatedClick(frame, px, py, SameClickTarget) is { } reason)
+            return plan with { Refusal = reason };
+        if (!plan.ReviewPoint)
+            return plan with { ReviewedFrame = frame, Point = (px, py) };
+        var preview = ClickPreview(frame.Image, px, py);
+        if (preview is null) return plan with { Refusal = "未执行。点击位置超出截图，请重新查看窗口。" };
+        return plan with { ReviewedFrame = frame, Point = (px, py), Preview = preview };
+    }
 
     public int? CurrentDriverPid => _session?.Process.HasExited == false ? _session.Process.ProcessId : null;
 
@@ -191,14 +256,18 @@ public sealed class ComputerUseRuntime : IAsyncDisposable
             {
                 ["session"] = ComputerUseOptions.BuildSessionId(conversationId),
             };
-            if (filterPid is > 0) args["pid"] = filterPid.Value;
+            if (filterPid is > 0)
+            {
+                args["pid"] = filterPid.Value;
+                args["on_screen_only"] = false;
+            }
 
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
             timeout.CancelAfter(TimeSpan.FromSeconds(10));
             var result = await CallWithAbortAsync(session, "list_windows", args, conversationId, timeout.Token)
                 .ConfigureAwait(false);
-            var text = ExtractText(result);
-            _guard.ObserveDriverOutput(conversationId, "list_windows", result.StructuredContent, text);
+            if (result.IsError != true)
+                _guard.ObserveDriverOutput(conversationId, "list_windows", result.StructuredContent, ExtractText(result), filterPid);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -214,12 +283,49 @@ public sealed class ComputerUseRuntime : IAsyncDisposable
         }
     }
 
+    private void InvalidateWindow(string? conversationId, int pid, long window)
+    {
+        _guard.InvalidateWindow(conversationId, pid, window);
+        _needsRead.TryRemove((conversationId, pid, window), out _);
+        _delivery.ClearWindow(conversationId, pid, window);
+    }
+
+    private async Task<bool> VerifyRestoredWindowAsync(ManagedSession session, string? conversationId,
+        RestoredWindow restored, CancellationToken ct)
+    {
+        var list = new Dictionary<string, object?> { ["session"] = ComputerUseOptions.BuildSessionId(conversationId),
+            ["pid"] = restored.Pid, ["on_screen_only"] = false };
+        // ShowWindowAsync queues the change on the owner thread. Only the driver can validate the HWND.
+        for (var attempt = 0; attempt < 10; attempt++)
+        {
+            if (attempt > 0) await Task.Delay(100, ct).ConfigureAwait(false);
+            var result = await CallWithAbortAsync(session, "list_windows", list, conversationId, ct).ConfigureAwait(false);
+            if (result.IsError == true) return false;
+            if (result.StructuredContent is { ValueKind: JsonValueKind.Object } data
+                && data.TryGetProperty("windows", out var windows) && windows.ValueKind == JsonValueKind.Array
+                && windows.EnumerateArray().Any(w => w.TryGetProperty("window_id", out var id) && id.ToString() == restored.Window.ToString()
+                    && w.TryGetProperty("pid", out var owner) && owner.ToString() == restored.Pid.ToString()
+                    && w.TryGetProperty("minimized", out var min) && min.ValueKind == JsonValueKind.False))
+            {
+                _guard.ObserveDriverOutput(conversationId, "list_windows", data, null, restored.Pid);
+                _needsRead[(conversationId, restored.Pid, restored.Window)] = 0;
+                return true;
+            }
+        }
+        return false;
+    }
+
     /// <summary>
     /// Executes a validated, already-approved Computer Use tool call under the
     /// global desktop serialization lock with true process-tree cancellation.
     /// </summary>
     private static bool IsWriteTool(string driverTool) =>
         driverTool is not ("list_apps" or "list_windows" or "get_window_state" or "verify_state" or "zoom");
+
+    public void ReleaseForeground(ComputerUseTurn turn) => _delivery.ClearConversation(turn.ConversationId, turn);
+
+    public string? CheckForeground(ComputerUseTurn? turn, string driverTool, int? pid, long? windowId) =>
+        _delivery.CheckForeground(turn, driverTool, pid, windowId);
 
     public string? CheckFreshReadRequired(
         string driverTool,
@@ -250,7 +356,7 @@ public sealed class ComputerUseRuntime : IAsyncDisposable
         var callTimeout = TimeSpan.FromSeconds(Math.Clamp(options.CallTimeoutSeconds, 10, 120));
         var turn = context.DesktopTurn;
         var operation = turn is not null && plan is not null
-            ? new ComputerUseOperation(turn, driverTool, plan.TargetPid, plan.TargetWindow,
+            ? new ComputerUseOperation(turn, plan.RestorePath is null ? driverTool : "restore_window", plan.TargetPid, plan.TargetWindow,
                 plan.AppLabel, plan.Foreground, convCts.Token, plan.ElementOffset) : null;
         var pauseVersion = turn?.PauseVersion;
         var target = (conversationId, plan?.TargetPid, plan?.TargetWindow);
@@ -263,11 +369,11 @@ public sealed class ComputerUseRuntime : IAsyncDisposable
         while (true)
         {
             if (turn is not null) await turn.WaitAsync(linked.Token).ConfigureAwait(false);
-            if (operation is { Foreground: true } && WaitForForegroundAsync is { } wait)
+            if (operation is { Foreground: true })
             {
-                if (operation.Turn.Delivery.CheckForeground(operation.Tool, operation.Pid, operation.WindowId) is { } refusal)
+                if (plan?.RestorePath is null && _delivery.CheckForeground(turn, operation.Tool, operation.Pid, operation.WindowId) is { } refusal)
                     return new ToolExecutionResult(FormatFailure(driverTool, refusal));
-                if (!await wait(operation, linked.Token).ConfigureAwait(false))
+                if (WaitForForegroundAsync is { } wait && !await wait(operation, linked.Token).ConfigureAwait(false))
                     return Interrupted(operation);
             }
             await _desktopGate.WaitAsync(linked.Token).ConfigureAwait(false);
@@ -306,6 +412,11 @@ public sealed class ComputerUseRuntime : IAsyncDisposable
             string rawText;
             (int X, int Y)? clickPoint = null;
             var succeeded = false;
+            var autoScreenshot = false;
+            var previousFrame = turn?.LastFrame;
+            (long Window, string Title)? dialog = null;
+            CallToolResult? initialEmptyRead = null;
+            string? initialEmptyRawText = null;
             try
             {
                 if (operation is not null && BeforeOperationAsync is { } before)
@@ -315,21 +426,93 @@ public sealed class ComputerUseRuntime : IAsyncDisposable
                     return new ToolExecutionResult(FormatFailure(driverTool, "计算机使用已暂停，本次操作未执行。"));
                 if (operation is { Foreground: true } && (operation.Turn.PauseVersion != pauseVersion || IsForegroundBusy?.Invoke(operation) == true))
                     return Interrupted(operation);
+                if (plan?.ReviewedFrame is { } frame && (!ReferenceEquals(turn?.LastFrame, frame)
+                    || frame.PauseVersion != pauseVersion
+                    || (plan.Preview is not null && !await RecheckPointAsync(session, args, options, conversationId, frame, plan.Point, driverTool, linked.Token).ConfigureAwait(false))
+                    || turn?.PauseVersion != pauseVersion))
+                {
+                    if (turn is not null) turn.LastFrame = null;
+                    _needsRead[target] = 0;
+                    return new ToolExecutionResult(FormatFailure(driverTool, "未执行。点击位置已变化或无法复核，请重新查看窗口。"));
+                }
+                if (plan?.ReviewedFrame is { } reviewed && BlockingDialog?.Invoke(reviewed.Pid, reviewed.Window) is { } popup)
+                    return new ToolExecutionResult(FormatFailure(driverTool, $"未执行。窗口已被对话框阻挡，请读取 window_id={popup.Window}。"));
+                if (turn is not null && driverTool is not ("list_apps" or "list_windows"))
+                {
+                    // Zoom reads the existing capture. Even a failed crop only invalidates the zoom mapping.
+                    if (driverTool != "zoom") turn.LastFrame = null;
+                    turn.Zoom = null;
+                }
                 try
                 {
+                    if (driverTool == "launch_app" && plan?.RestorePath is { } path)
+                    {
+                        if (turn is null || RestoreWindow?.Invoke(path, plan.AppLabel!, turn) is not { } restored)
+                            return new ToolExecutionResult(FormatFailure(driverTool, "未找到唯一可恢复的主窗口，未启动新进程。请核对窗口列表。"));
+                        var verified = await VerifyRestoredWindowAsync(session, conversationId, restored, linked.Token).ConfigureAwait(false);
+                        if (verified && restored.Method != "visible")
+                        {
+                            turn.Ended.Register(() => InvalidateWindow(conversationId, restored.Pid, restored.Window));
+                        }
+                        succeeded = verified;
+                        return new ToolExecutionResult(verified
+                            ? JsonSerializer.Serialize(new ComputerUseCallResult(true, "computer_launch_app",
+                                restored.Method == "shown" ? "已在后台显示窗口，请重新读取窗口状态并核对画面。"
+                                    : "已找到窗口，请重新读取窗口状态。", null,
+                                JsonSerializer.SerializeToElement(new { pid = restored.Pid, window_id = restored.Window, restored_by = restored.Method }), null, null), ResultJson)
+                            : FormatFailure(driverTool, "未能验证窗口恢复结果，请重新列出窗口。"));
+                    }
                     result = await CallWithAbortAsync(session, driverTool, args, conversationId, linked.Token)
                         .ConfigureAwait(false);
                 }
                 catch
                 {
-                    if (writes) _needsRead[target] = 0;
+                    if (writes && plan?.RestorePath is null)
+                    {
+                        _needsRead[target] = 0;
+                    }
                     throw;
                 }
-                if (operation is not null) operation.Turn.Delivery.Observe(operation, result);
+                if (operation is not null && operation.Turn.PauseVersion == pauseVersion)
+                    _delivery.Observe(conversationId, operation, result);
                 var uncertain = HasUncertainEffect(result);
                 if (writes && uncertain) _needsRead[target] = 0;
                 rawText = ExtractText(result);
                 succeeded = result.IsError != true && !uncertain;
+                if (result.IsError == true && plan is { TargetPid: int lostPid, TargetWindow: long lostWindow }
+                    && rawText.StartsWith($"No window with window_id {lostWindow} exists", StringComparison.OrdinalIgnoreCase))
+                {
+                    InvalidateWindow(conversationId, lostPid, lostWindow);
+                    rawText = "目标窗口已不可用。请用 computer_list_windows 核对当前窗口和弹窗，勿重复上一步操作。";
+                }
+                if (uncertain && result.IsError != true && driverTool is "click" or "double_click" or "right_click"
+                    && plan?.ReviewedFrame is { } clicked && turn is not null
+                    && result.StructuredContent is { } details && details.GetProperty("effect").GetString() == "unverifiable")
+                {
+                    if (BlockingDialog is not null)
+                    {
+                        // PostMessage can return before the app has created its dialog.
+                        dialog = BlockingDialog(clicked.Pid, clicked.Window);
+                        if (dialog is null)
+                        {
+                            await Task.Delay(180, linked.Token).ConfigureAwait(false);
+                            dialog = BlockingDialog(clicked.Pid, clicked.Window);
+                        }
+                    }
+                    turn.RememberClick(clicked, plan.Point, dialog is not null);
+                }
+                if (succeeded && driverTool == "get_window_state"
+                    && plan?.MayCapture == true && context.ModelSupportsVision
+                    && ShouldAutoCaptureScreenshot(args, result)
+                    && await TryAutoCaptureScreenshotAsync(session, args, options, conversationId, linked.Token)
+                        .ConfigureAwait(false) is { } shot)
+                {
+                    initialEmptyRead = result;
+                    initialEmptyRawText = rawText;
+                    result = shot;
+                    rawText = ExtractText(shot);
+                    autoScreenshot = true;
+                }
                 if (operation is not null && succeeded && driverTool is "click" or "double_click" or "right_click")
                     clickPoint = ReadClickPoint(rawText);
             }
@@ -339,14 +522,89 @@ public sealed class ComputerUseRuntime : IAsyncDisposable
             }
 
             var driverPid = session.Process.HasExited ? (int?)null : session.Process.ProcessId;
-            if (succeeded) _guard.ObserveDriverOutput(conversationId, driverTool, result.StructuredContent, rawText);
+            if (succeeded)
+            {
+                if (initialEmptyRead is not null)
+                    _guard.ObserveDriverOutput(conversationId, driverTool, initialEmptyRead.StructuredContent, initialEmptyRawText);
+                var fullPid = driverTool == "list_windows" && !args.ContainsKey("app")
+                    && args.GetValueOrDefault("on_screen_only") is JsonElement { ValueKind: JsonValueKind.False }
+                    && int.TryParse(args.GetValueOrDefault("pid")?.ToString(), out var listedPid) ? listedPid : (int?)null;
+                _guard.ObserveDriverOutput(conversationId, driverTool, result.StructuredContent, rawText, fullPid);
+            }
 
+            if (writes && driverTool != "bring_to_front" && plan is { TargetPid: int pid, TargetWindow: long window })
+                turn?.ClearRefusals(pid, window);
+
+            if (dialog is { } opened && plan?.TargetPid is int ownerPid)
+            {
+                // Report only the observed transition, not completion of the user's task.
+                return new ToolExecutionResult(JsonSerializer.Serialize(new ComputerUseCallResult(
+                    true, ComputerUseOptions.BuildToolName(driverTool), "目标窗口已被新对话框阻挡。请读取对话框并继续当前步骤，勿重复点击原窗口。", null,
+                    JsonSerializer.SerializeToElement(new
+                    {
+                        effect = "dialog_opened", dialog_title = opened.Title,
+                        next_call = new { tool = "computer_get_window_state", arguments = new { pid = ownerPid, window_id = opened.Window } }
+                    }), null, null), ResultJson));
+            }
             var response = FormatResult(driverTool, result, rawText, driverPid, options, context, localOptions,
-                waitedMs, query, offset, overlayFrames, out var hasImage);
+                waitedMs, query, offset, overlayFrames && !autoScreenshot, autoScreenshot, out var hasImage, plan?.Messaging == true);
+            if (succeeded && driverTool == "zoom" && turn is not null && previousFrame is { } source
+                && source.Pid == plan?.TargetPid && source.Window == plan.TargetWindow && source.PauseVersion == turn.PauseVersion
+                && result.StructuredContent is { } zoom && zoom.TryGetProperty("width", out var zw) && zoom.TryGetProperty("height", out var zh)
+                && zw.TryGetInt32(out var width) && zh.TryGetInt32(out var height) && width > 0 && height > 0
+                && int.TryParse(args.GetValueOrDefault("x1")?.ToString(), out var left)
+                && int.TryParse(args.GetValueOrDefault("y1")?.ToString(), out var top)
+                && int.TryParse(args.GetValueOrDefault("x2")?.ToString(), out var right)
+                && int.TryParse(args.GetValueOrDefault("y2")?.ToString(), out var bottom)
+                && left >= 0 && top >= 0 && right > left && bottom > top)
+            {
+                turn.Zoom = new ZoomRegion(left, top, right, bottom, width, height);
+            }
             if (succeeded && driverTool is ("list_apps" or "list_windows"))
                 _needsRead.TryRemove((conversationId, null, null), out _);
             if (succeeded && driverTool == "get_window_state" && (hasImage || HasFreshTree(result)))
+            {
+                if (turn is not null && !turn.Paused && turn.PauseVersion == pauseVersion)
+                {
+                    turn.LastFrame = ReadFrame(result, response, plan, turn.PauseVersion,
+                        int.TryParse(args.GetValueOrDefault("max_image_dimension")?.ToString(), out var dim) ? dim : null);
+                }
                 _needsRead.TryRemove(target, out _);
+            }
+            // Only continue an existing visual observation of this exact window. A read
+            // without an image (including explicit opt-out and wait) leaves no frame.
+            if (writes && result.IsError != true && HasUncertainEffect(result) && context.ModelSupportsVision
+                && turn is { Paused: false } && previousFrame is { } prior && prior.PauseVersion == turn.PauseVersion
+                && prior.Pid == plan?.TargetPid && prior.Window == plan.TargetWindow
+                && response.Images is not { Count: > 0 })
+            {
+                if (prior.Dimension is { } limit) options = options with { MaxImageDimension = Math.Min(limit, options.MaxImageDimension) };
+                await Task.Delay(320, linked.Token).ConfigureAwait(false);
+                if (turn.PauseVersion == pauseVersion && !turn.Ended.IsCancellationRequested
+                    && await TryAutoCaptureScreenshotAsync(session, args, options, conversationId, linked.Token).ConfigureAwait(false) is { } after
+                    && after.StructuredContent is { ValueKind: JsonValueKind.Object } state
+                    && turn.PauseVersion == pauseVersion && !turn.Ended.IsCancellationRequested)
+                {
+                    var afterText = ExtractText(after);
+                    var observation = FormatResult("get_window_state", after, afterText, driverPid,
+                        options, context, localOptions, null, null, 0, false, false, out _);
+                    if (ReadFrame(after, observation, plan, prior.PauseVersion, prior.Dimension) is { } next)
+                    {
+                        _guard.ObserveDriverOutput(conversationId, "get_window_state", state, null);
+                        turn.LastFrame = next;
+                        _needsRead.TryRemove(target, out _);
+                        var payload = JsonNode.Parse(response.Output)!.AsObject();
+                        if (payload["structuredContent"] is JsonObject details)
+                        {
+                            details.Remove("next_call");
+                            details.Remove("hint");
+                        }
+                        payload["after"] = JsonNode.Parse(observation.Output)!["structuredContent"]?.DeepClone();
+                        payload["notes"] = new JsonArray("请核对操作后画面。可重新观察或换用其他方法继续，输入前先确认目标可编辑且内容未写入。不要反复试点或重复提交，发送结果不明时只核对，不重发。");
+                        return new ToolExecutionResult(payload.ToJsonString(ResultJson), observation.Images);
+                    }
+                }
+            }
             return response;
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested || convCts.IsCancellationRequested)
@@ -391,6 +649,7 @@ public sealed class ComputerUseRuntime : IAsyncDisposable
         if (!string.IsNullOrWhiteSpace(conversationId))
         {
             _guard.ClearConversation(conversationId);
+            _delivery.ClearConversation(conversationId);
             foreach (var key in _needsRead.Keys)
                 if (key.Conversation == conversationId) _needsRead.TryRemove(key, out _);
             if (_conversationCancels.TryRemove(conversationId, out var oldCts))
@@ -414,6 +673,7 @@ public sealed class ComputerUseRuntime : IAsyncDisposable
     public async Task StopAsync()
     {
         _guard.ClearAll();
+        _delivery.ClearAll();
         _needsRead.Clear();
         foreach (var kv in _conversationCancels.ToArray())
         {
@@ -528,6 +788,7 @@ public sealed class ComputerUseRuntime : IAsyncDisposable
             if (stale is not null)
             {
                 _guard.InvalidateDriverState();
+                _delivery.ClearAll();
                 await stale.ForceDisposeAsync(FastAbortGrace).ConfigureAwait(false);
             }
 
@@ -562,6 +823,7 @@ public sealed class ComputerUseRuntime : IAsyncDisposable
             {
                 _session = null;
                 _guard.InvalidateDriverState();
+                _delivery.ClearAll();
             }
         }
         finally
@@ -682,12 +944,14 @@ public sealed class ComputerUseRuntime : IAsyncDisposable
             }
             Describe("pid", "Target process ID from list_windows or list_apps.");
             Describe("capture_id", "Optional single-use ID of the screenshot used for x,y.");
-            Describe("delivery_mode", "Use background first. Foreground requires background_unavailable for this operation on the same window.");
+            Describe("delivery_mode", "Use background first. Foreground is allowed after background_unavailable, suspected_noop or an explicit foreground escalation for this window during this turn.");
             Describe("ui_tree_revision", "Revision from get_window_state. A later read showing changes causes stale_revision before input.");
             Describe("element_token", tool.Name == "type_text"
                 ? "Latest snapshot_id:N. Writes at the selection/caret, may append if unavailable. Re-read before retrying an unverified write."
                 : "Latest get_window_state snapshot_id:N for row [N].");
 
+            if (tool.Name == "launch_app")
+                props["restore_only"] = new JsonObject { ["type"] = "boolean", ["description"] = "Use with path from list_apps for a running desktop app. Restore an existing hidden or minimized window without starting a process. No arguments." };
             if (tool.Name == "list_apps")
             {
                 props["query"] = new JsonObject { ["type"] = "string", ["description"] = "App name, executable or aliases separated by commas. Omit for running apps, * for all." };
@@ -703,8 +967,8 @@ public sealed class ComputerUseRuntime : IAsyncDisposable
                 Describe("tree_format", "Prefer markdown (default). elements includes frames and read-only observations. both duplicates the tree.");
                 if (props["include_screenshot"] is JsonObject ssProp)
                 {
-                    ssProp["default"] = false;
-                    ssProp["description"] = "Default false in MolaGPT (UIA tree first). Set true only when visual layout, canvas, or sparse UIA requires a screenshot.";
+                    ssProp.Remove("default");
+                    ssProp["description"] = "Omit for UIA first with screenshot fallback on an empty tree for vision models. False forbids screenshots. True requests one.";
                 }
                 if (props["max_image_dimension"] is JsonObject dimProp)
                 {
@@ -762,19 +1026,19 @@ public sealed class ComputerUseRuntime : IAsyncDisposable
     {
         "list_apps" => "Find installed and running apps by query before launching. Without query returns running apps only. A process without a visible window may be in the tray.",
         "list_windows" => "List top-level Windows application windows with window_id (HWND), pid, app_name, title, bounds, and minimized status. Filter by app or pid when possible.",
-        "launch_app" => "Launch a Windows application in the background (without stealing focus). Prefer path (e.g. notepad.exe, calc.exe) or launch_path/aumid from list_apps.",
-        "get_window_state" => "Inspect one window (pid, window_id). Prefer query (case-insensitive substring, | for alternatives), bound large trees with max_elements/max_depth. Re-read with since:'latest' and the same filters. Use snapshot_id:N for UIA row [N]. timeout_ms limits the walk. include_screenshot defaults to false; enable for visual checks (1280px long edge). For image only disable include_accessibility_tree. Click in screenshot_frame pixels, not screen frame. Use computer_wait for delayed reads.",
+        "launch_app" => "Use restore_only=true with path from list_apps to recover an existing minimized or hidden window. Otherwise launch a stopped application in the background. Prefer path (e.g. notepad.exe, calc.exe) or launch_path/aumid from list_apps.",
+        "get_window_state" => "Inspect one window (pid, window_id). Prefer query (case-insensitive substring, | for alternatives), bound large trees with max_elements/max_depth. Re-read with since:'latest' and the same filters. Use snapshot_id:N for UIA row [N]. timeout_ms limits the walk. Omit include_screenshot for UIA first with empty-tree fallback, false for no screenshot, true for visual checks (1280px long edge). For image only disable include_accessibility_tree. Click in screenshot_frame pixels, not screen frame. Use computer_wait for delayed reads.",
         "verify_state" => "Check known window or trusted UIA conditions (timeout_ms up to 10000). Web content may return unknown; use computer_wait to observe asynchronous changes.",
         "zoom" => "Crop and magnify a rectangular region (x1, y1, x2, y2) of the last window screenshot in screenshot pixel coordinates. Subsequent click/double_click/drag with from_zoom=true maps zoomed coords back to window space.",
-        "click" => "Click a control in a target window. Prefer element_token from the latest get_window_state; use screenshot-local (x, y) only for canvas/custom controls. Defaults to delivery_mode=\"background\"; only try \"foreground\" after background_unavailable.",
+        "click" => "Click a control in a target window. Prefer element_token from the latest get_window_state; use screenshot-local (x, y) only for canvas/custom controls. Defaults to delivery_mode=\"background\"; only try \"foreground\" after background_unavailable, suspected_noop or an explicit foreground escalation for this window during this turn.",
         "double_click" => "Double-click a control in a target window via element_token or screenshot-local (x, y). Defaults to delivery_mode=\"background\".",
         "right_click" => "Right-click a control in a target window via element_token or screenshot-local (x, y). Defaults to delivery_mode=\"background\".",
         "type_text" => "Type text into a target window or element_token. Defaults to delivery_mode=\"background\". Never enter passwords, verification codes, payment cards, or ID numbers.",
         "set_value" => "Set a UIA ValuePattern value directly on an element_token (e.g. text input or slider) in the background.",
         "press_key" => "Send a single key press (with optional modifiers) to a target window or element_token. Defaults to delivery_mode=\"background\".",
-        "hotkey" => "Send a keyboard shortcut chord (e.g. [\"ctrl\", \"s\"]) to a target window. Defaults to delivery_mode=\"background\"; only escalate to \"foreground\" if background_unavailable.",
+        "hotkey" => "Send a keyboard shortcut chord (e.g. [\"ctrl\", \"s\"]) to a target window. Defaults to delivery_mode=\"background\"; only escalate to \"foreground\" after background_unavailable, suspected_noop or an explicit foreground escalation for this window during this turn.",
         "scroll" => "Scroll up/down/left/right inside a target window or element_token. Defaults to delivery_mode=\"background\".",
-        "drag" => "Drag from (from_x, from_y) to (to_x, to_y) in screenshot-local window pixels. Defaults to delivery_mode=\"background\".",
+        "drag" => "Drag between distinct points in screenshot-local window pixels. Never emulate a click or long press with a tiny drag. Defaults to delivery_mode=\"background\".",
         "invoke_menu" => "Invoke an application menu item by path (e.g. [\"File\", \"Save As...\"]).",
         "set_window_frame" => "Move or resize a target window to (x, y, width, height).",
         "bring_to_front" => "Activate and bring a target window to the foreground. Only use when background mode cannot complete the task.",
@@ -782,6 +1046,134 @@ public sealed class ComputerUseRuntime : IAsyncDisposable
     };
 
     // ---- Result & screenshot budget handling -------------------------------
+
+    private static bool ShouldAutoCaptureScreenshot(
+        IReadOnlyDictionary<string, object?> args,
+        CallToolResult result)
+    {
+        if (args.TryGetValue("query", out var queryValue)
+            && queryValue is not null
+            && !string.IsNullOrWhiteSpace(queryValue.ToString()))
+            return false;
+        if (result.Content.Any(x => x is ImageContentBlock)) return false;
+        if (result.StructuredContent is not { ValueKind: JsonValueKind.Object } data) return false;
+        if (data.TryGetProperty("since_status", out var status)
+            && status.ValueKind == JsonValueKind.String
+            && status.GetString() is "no_change" or "diff")
+            return false;
+        return data.TryGetProperty("element_count", out var count)
+            && count.ValueKind == JsonValueKind.Number
+            && count.TryGetInt32(out var n) && n == 0;
+    }
+
+    internal async Task<byte[]?> ConfirmationPreviewAsync(ComputerUseGuard.ApprovalPlan plan,
+        ChatToolContext context, ComputerUseOptions options, CancellationToken ct)
+    {
+        if (context.DesktopTurn is not { Paused: false } turn || turn.Ended.IsCancellationRequested
+            || plan is not { TargetPid: int pid, TargetWindow: long window }) return null;
+        var version = turn.PauseVersion;
+        var args = ParseArguments(plan.SanitizedArgumentsJson);
+        // A new driver snapshot invalidates element_token. Use the observation that supplied it.
+        if (args.ContainsKey("element_token"))
+            return turn.LastFrame is { } current && current.Pid == pid && current.Window == window && current.PauseVersion == version
+                ? Convert.FromBase64String(current.Image.Base64Data) : null;
+
+        if (plan.ReviewedFrame is { } frame)
+            return FullPreview?.Invoke(frame.Image, plan.Point.X, plan.Point.Y);
+
+        await _desktopGate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            if (turn.PauseVersion != version || turn.Ended.IsCancellationRequested || !_guard.IsCurrent(plan)) return null;
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct, turn.Ended);
+            timeout.CancelAfter(TimeSpan.FromSeconds(5));
+            var session = await EnsureSessionAsync(options, timeout.Token).ConfigureAwait(false);
+            args["pid"] = pid;
+            args["window_id"] = window;
+            var shot = await TryAutoCaptureScreenshotAsync(session, args, options, context.Request.ConversationId, timeout.Token).ConfigureAwait(false);
+            if (shot?.StructuredContent is not { ValueKind: JsonValueKind.Object } data
+                || !data.TryGetProperty("pid", out var p) || p.ToString() != pid.ToString()
+                || !data.TryGetProperty("window_id", out var w) || w.ToString() != window.ToString()
+                || shot.Content.OfType<ImageContentBlock>().FirstOrDefault() is not { } block
+                || block.DecodedData.Length > RawScreenshotHardCapBytes) return null;
+            return block.DecodedData.ToArray();
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested && !turn.Ended.IsCancellationRequested)
+        {
+            return null;
+        }
+        finally { _desktopGate.Release(); }
+    }
+
+    private async Task<bool> RecheckPointAsync(ManagedSession session, Dictionary<string, object?> args,
+        ComputerUseOptions options, string? conversationId, WindowFrame frame, (int X, int Y) point, string driverTool, CancellationToken ct)
+    {
+        if (frame.Dimension is { } limit) options = options with { MaxImageDimension = Math.Min(limit, options.MaxImageDimension) };
+        var shot = await TryAutoCaptureScreenshotAsync(session, args, options, conversationId, ct).ConfigureAwait(false);
+        if (shot?.StructuredContent is not { ValueKind: JsonValueKind.Object } data
+            || !data.TryGetProperty("pid", out var pid) || pid.ToString() != frame.Pid.ToString()
+            || !data.TryGetProperty("window_id", out var window) || window.ToString() != frame.Window.ToString()
+            || (frame.Title is not null && (!data.TryGetProperty("window_title", out var title) || title.ToString() != frame.Title))
+            || !data.TryGetProperty("capture_id", out var id) || id.ValueKind != JsonValueKind.String
+            || shot.Content.OfType<ImageContentBlock>().FirstOrDefault() is not { } block) return false;
+        _guard.ObserveDriverOutput(conversationId, "get_window_state", data, null);
+        var bytes = block.DecodedData.ToArray();
+        if (bytes.Length > RawScreenshotHardCapBytes || AttachmentMime.SniffImageMime(bytes) is not { } mime) return false;
+        var now = PrepareVisionImage(bytes, mime, options.MaxImageBytes, out _, out _);
+        if (now is null || SameClickTarget?.Invoke(frame.Image, now, point.X, point.Y, false) != true
+            || ct.IsCancellationRequested) return false;
+        // type_text supports coordinates but not capture_id. Both operations were rechecked above.
+        if (driverTool == "click") args["capture_id"] = id.GetString();
+        return true;
+    }
+
+    private async Task<CallToolResult?> TryAutoCaptureScreenshotAsync(
+        ManagedSession session,
+        Dictionary<string, object?> originalArgs,
+        ComputerUseOptions options,
+        string? conversationId,
+        CancellationToken ct)
+    {
+        var shotArgs = new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["include_screenshot"] = true,
+            ["include_accessibility_tree"] = false,
+            ["max_image_dimension"] = Math.Clamp(options.MaxImageDimension, 320, 1600),
+        };
+        foreach (var key in new[] { "pid", "window_id", "target", "session" })
+            if (originalArgs.TryGetValue(key, out var value) && value is not null)
+                shotArgs[key] = value;
+
+        try
+        {
+            var shot = await CallWithAbortAsync(session, "get_window_state", shotArgs, conversationId, ct)
+                .ConfigureAwait(false);
+            return shot.IsError != true && shot.Content.Any(x => x is ImageContentBlock) ? shot : null;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _log?.Invoke($"[computer-use] 窗口截图失败：{ex.Message}");
+            return null;
+        }
+    }
+
+    private static WindowFrame? ReadFrame(CallToolResult result, ToolExecutionResult response,
+        ComputerUseGuard.ApprovalPlan? plan, long version, int? dimension)
+    {
+        if (response.Images is not [var image] || plan is not { TargetPid: int owner, TargetWindow: long hwnd }
+            || result.StructuredContent is not { ValueKind: JsonValueKind.Object } data
+            || !data.TryGetProperty("pid", out var p) || p.ToString() != owner.ToString()
+            || !data.TryGetProperty("window_id", out var w) || w.ToString() != hwnd.ToString()
+            || !data.TryGetProperty("capture_id", out var id) || id.GetString() is not { Length: > 0 } captureId)
+            return null;
+        return new WindowFrame(owner, hwnd, captureId, image, version,
+            data.TryGetProperty("window_title", out var title) ? title.ToString() : null, dimension,
+            data.TryGetProperty("frame_scale", out var ratio) && ratio.TryGetDouble(out var scale) && scale > 0 ? scale : 1);
+    }
 
     private static bool HasFreshTree(CallToolResult result) =>
         result.StructuredContent is { ValueKind: JsonValueKind.Object } read
@@ -872,7 +1264,7 @@ public sealed class ComputerUseRuntime : IAsyncDisposable
         var page = selected.Skip(offset).Take(pageSize).ToArray();
         if (terms.Length == 0) notes.Add("仅列出运行中的应用。用 query 搜索已安装应用，传 * 可分页查看全部。");
         else if (selected.Length == 0) notes.Add("没有匹配项，可改用本地名称、可执行文件名或 query=*。");
-        if (page.Any(x => x.process_only == true)) notes.Add("process_only 表示已检测到进程，尚未确认可操作窗口。请勿重复启动。");
+        if (page.Any(x => x.process_only == true)) notes.Add("process_only 表示进程存在。需要窗口时调用 computer_launch_app(path=launch_path, restore_only=true)，不要重复启动。");
         return JsonSerializer.SerializeToElement(new
         {
             apps = page, total = selected.Length,
@@ -914,11 +1306,13 @@ public sealed class ComputerUseRuntime : IAsyncDisposable
         ComputerUseOptions options,
         ChatToolContext context,
         LocalToolOptions localOptions,
-        long? waitedMs, string? query, int offset, bool overlayFrames, out bool hasImage)
+        long? waitedMs, string? query, int offset, bool overlayFrames, bool autoScreenshot, out bool hasImage, bool messaging = false)
     {
         var text = rawText;
         var structured = result.StructuredContent;
         var notes = new List<string>();
+        if (autoScreenshot)
+            notes.Add("控件树未返回可操作控件，已自动附带窗口截图。");
         if (driverTool is "list_apps" or "list_windows")
         {
             structured = ComputerUseGuard.FilterProtectedProcessesFromStructured(structured, driverPid);
@@ -995,7 +1389,7 @@ public sealed class ComputerUseRuntime : IAsyncDisposable
 
         var uncertain = HasUncertainEffect(result);
         var failed = result.IsError == true || uncertain;
-        if (uncertain) notes.Add("操作可能已部分完成。先重新读取目标窗口核对结果，不要重复执行。");
+        if (uncertain) notes.Add("先检查目标窗口和新出现的窗口。操作可能已生效，勿重复输入或提交。");
         if (failed && driverTool == "type_text"
             && rawText.Contains("foreground_unavailable: Windows did not confirm keyboard focus on exact UIA element", StringComparison.OrdinalIgnoreCase)
             && rawText.Contains("no keyboard input was sent", StringComparison.OrdinalIgnoreCase))
@@ -1008,7 +1402,8 @@ public sealed class ComputerUseRuntime : IAsyncDisposable
             Error: uncertain ? $"操作效果未确认。{text}" : failed ? (text.Length > 0 ? text : "Computer Use 驱动返回了错误。") : null,
             StructuredContent: structured,
             ObservationFile: observationFile,
-            Notes: notes.Count > 0 ? notes : null), ResultJson);
+            Notes: notes.Count > 0 ? notes : null,
+            SendConfirmation: messaging && driverTool == "get_window_state" && !failed ? "host" : null), ResultJson);
 
         hasImage = ephemeralImages is { Count: > 0 } || observationFile is not null;
         return new ToolExecutionResult(payload, ephemeralImages);
@@ -1139,7 +1534,7 @@ public sealed class ComputerUseRuntime : IAsyncDisposable
         return stdout.Length > 0 ? stdout : null;
     }
 
-    public static string FormatFailure(string driverTool, string message) =>
+    public static string FormatFailure(string driverTool, string message, string? code = null) =>
         JsonSerializer.Serialize(new ComputerUseCallResult(
             Success: false,
             Tool: ComputerUseOptions.BuildToolName(driverTool),
@@ -1147,7 +1542,7 @@ public sealed class ComputerUseRuntime : IAsyncDisposable
             Error: message,
             StructuredContent: null,
             ObservationFile: null,
-            Notes: null), ResultJson);
+            Notes: null, RefusalCode: code), ResultJson);
 
     private sealed record ComputerUseCallResult(
         bool Success,
@@ -1157,7 +1552,7 @@ public sealed class ComputerUseRuntime : IAsyncDisposable
         JsonElement? StructuredContent,
         string? ObservationFile,
         IReadOnlyList<string>? Notes,
-        long? WaitedMs = null)
+        long? WaitedMs = null, string? RefusalCode = null, string? SendConfirmation = null)
     {
         public DateTimeOffset ObservedAt { get; } = DateTimeOffset.UtcNow;
     }

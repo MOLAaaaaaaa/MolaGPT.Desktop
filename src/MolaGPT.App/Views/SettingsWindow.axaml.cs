@@ -405,10 +405,10 @@ public partial class SettingsWindow : MolaContentWindow
             .Select(entry => new ComputerUseActivityRow(
                 entry.At.ToString("MM-dd HH:mm"),
                 ComputerUseGuard.DisplayNameFor(entry.Action, null),
-                entry.Note is { Length: > 0 } note
+                (ComputerUseOutcome.StatusForError(entry.Note) ?? entry.Note) is { Length: > 0 } note
                     ? (entry.App is { Length: > 0 } app ? $"{app} · {note}" : note)
                     : entry.App ?? string.Empty,
-                entry.Success ? ok : bad))
+                entry.Success || ComputerUseOutcome.StatusForError(entry.Note) is not null ? ok : bad))
             .ToArray();
         PART_ComputerUseActivityEmpty.IsVisible = entries.Count == 0;
     }

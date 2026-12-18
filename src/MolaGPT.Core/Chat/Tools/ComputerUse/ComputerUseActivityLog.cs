@@ -80,3 +80,45 @@ public sealed record ComputerUseActivityEntry(
 {
     public static readonly ComputerUseActivityEntry Empty = new(default, string.Empty);
 }
+
+public static class ComputerUseOutcome
+{
+    public const string Unverified = "已投递，待核对";
+
+    // Older Pi histories stored every unverified delivery as a failed call.
+    public static string? Status(JsonElement result)
+    {
+        if (result.ValueKind != JsonValueKind.Object) return null;
+        if (result.TryGetProperty("structuredContent", out var data) && data.ValueKind == JsonValueKind.Object)
+        {
+            if (data.TryGetProperty("code", out var code) && code.ToString() == "background_unavailable")
+                return "后台操作不可用";
+            if (data.TryGetProperty("effect", out var effect))
+            {
+                switch (effect.ToString())
+                {
+                    case "unverifiable": return Unverified;
+                    case "partial": return "部分完成";
+                    case "suspected_noop": return "疑似未生效";
+                }
+            }
+        }
+        return result.TryGetProperty("error", out var error) ? StatusForError(error.ToString()) : null;
+    }
+
+    public static string? StatusForError(string? error) => error switch
+    {
+        "用户拒绝" or "已拒绝" => "已拒绝",
+        "已投递，效果未确认" or Unverified => Unverified,
+        "部分完成" or "疑似未生效" or "窗口不可用" or "后台操作不可用" or "需重新查看" => error,
+        _ when error?.StartsWith("Background delivery is not available") == true => "后台操作不可用",
+        null => null,
+        _ when error.StartsWith("工具调用已被权限策略拒绝") || error.StartsWith("已拒绝") => "已拒绝",
+        _ when error.StartsWith("上次操作结果未确认") || error.StartsWith("该 element_token")
+            || error.StartsWith("窗口观察已更新") || error.StartsWith("启动结果未确认") || error.StartsWith("驱动已重置") => "需重新查看",
+        _ when error.StartsWith("未执行") || error.StartsWith("用户正在操作")
+            || error.StartsWith("计算机使用已") => "未执行",
+        _ when error.StartsWith("操作效果未确认") => Unverified,
+        _ => null
+    };
+}

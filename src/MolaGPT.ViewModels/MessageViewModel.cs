@@ -1835,16 +1835,26 @@ public sealed partial class ToolGroupViewModel : ObservableObject
     };
     public bool HasCountText => CountText.Length > 0;
 
-    private int DoneCount => Items.Count(i => i.IsCompleted);
+    private int DoneCount => Items.Count(i => i.IsCompleted || i.ComputerStatus is not null);
     private int ErrorCount => Items.Count(i => i.IsError);
-    private int PendingCount => Items.Count(i => !i.IsCompleted && !i.IsError);
+    private int PendingCount => Items.Count(i => !i.IsCompleted && !i.IsError && i.ComputerStatus is null);
 
     public bool IsRunning => PendingCount > 0;
     public bool IsError => PendingCount == 0 && ErrorCount > 0;
-    public bool IsCompleted => PendingCount == 0 && ErrorCount == 0;
+    public bool IsCompleted => PendingCount == 0 && ErrorCount == 0 && Items.All(i => i.ComputerStatus is null);
+
+    public static string ComputerGroupStatus(IReadOnlyList<ToolCallViewModel> items)
+    {
+        var failed = items.Count(i => i.IsError);
+        var pending = items.Count(i => i.ComputerStatus == ComputerUseOutcome.Unverified);
+        if (failed > 0) return pending > 0 ? $"{failed} 步失败，{pending} 步待核对" : $"{failed} 步失败";
+        if (pending > 0) return $"{pending} 步待核对";
+        return items.Any(i => i.ComputerStatus is not null) ? $"{items.Count} 步操作" : $"{items.Count} 步完成";
+    }
 
     public string StatusText =>
         IsRunning ? $"{DoneCount}/{Count}"
+        : Name == ToolCallViewModel.ComputerUseKey ? ComputerGroupStatus(Items)
         : ErrorCount > 0 ? $"{ErrorCount} 失败"
         : Name == SubagentTool.ToolName ? "已完成"
         : $"{Count} 步完成";
@@ -1936,6 +1946,7 @@ public sealed partial class ToolCallViewModel : ObservableObject
     [ObservableProperty] private string? _provider;
     [ObservableProperty] private ToolArgsView _argsView = ToolArgsView.Empty;
     private bool _resultFailed;
+    public string? ComputerStatus { get; private set; }
     private string? _cardResultLabel;
     private string? _cardResultModel;
     private string? _cardResultAgentId;
@@ -1964,9 +1975,9 @@ public sealed partial class ToolCallViewModel : ObservableObject
     public bool ShowArgumentsFold => HasArguments && !IsKnownBuiltInTool;
     public string? DisplayArgumentsJson => FormatDisplayJson(ArgumentsJson);
     public string? DisplayResultPreviewJson => FormatDisplayJson(ResultPreviewJson);
-    public bool IsCompleted => Status.Equals("completed", StringComparison.OrdinalIgnoreCase) && !_resultFailed;
-    public bool IsError => Status.Equals("error", StringComparison.OrdinalIgnoreCase)
-                           || Status.Equals("failed", StringComparison.OrdinalIgnoreCase) || _resultFailed;
+    public bool IsCompleted => ComputerStatus is null && Status.Equals("completed", StringComparison.OrdinalIgnoreCase) && !_resultFailed;
+    public bool IsError => ComputerStatus is null && (Status.Equals("error", StringComparison.OrdinalIgnoreCase)
+                           || Status.Equals("failed", StringComparison.OrdinalIgnoreCase) || _resultFailed);
     public bool IsInFlight => Status is "preparing" or "running";
     public bool IsSearch => Name.Equals("search_web", StringComparison.OrdinalIgnoreCase)
                             || Name.Equals("web_search", StringComparison.OrdinalIgnoreCase);
@@ -2210,7 +2221,7 @@ public sealed partial class ToolCallViewModel : ObservableObject
 
     public string StatusText => Status == "running" && _activity == ToolActivity.Reviewing ? "自动审批中"
         : Status == "running" && _activity == ToolActivity.ReviewingExtended ? "自动审批耗时较长"
-        : IsError ? "失败" : Name == "send_agent_message" && IsCompleted
+        : ComputerStatus is not null ? ComputerStatus : IsError ? "失败" : Name == "send_agent_message" && IsCompleted
         ? "已入队" : Status switch
         {
             "preparing" => "准备调用",
@@ -2273,12 +2284,18 @@ public sealed partial class ToolCallViewModel : ObservableObject
     private void ReadTaskCardResult(string? resultJson)
     {
         _resultFailed = false;
+        ComputerStatus = null;
         _cardResultLabel = null;
         _cardResultModel = null;
         _cardResultAgentId = null;
         _cardResultOutput = null;
         _cardItems = [];
         if (string.IsNullOrWhiteSpace(resultJson)) return;
+        if (ComputerUseOptions.TryStripPrefix(Name, out _) && resultJson.StartsWith("同批前序操作失败或效果未确认"))
+        {
+            ComputerStatus = "未执行";
+            return;
+        }
         try
         {
             using var doc = JsonDocument.Parse(resultJson);
@@ -2295,6 +2312,7 @@ public sealed partial class ToolCallViewModel : ObservableObject
                     RefreshArgDerived();
                 }
             }
+            if (ComputerUseOptions.TryStripPrefix(Name, out _)) ComputerStatus = ComputerUseOutcome.Status(root);
             _resultFailed = root.TryGetProperty("success", out var success)
                             && success.ValueKind == JsonValueKind.False;
             _cardResultLabel = CardString(root, "label");

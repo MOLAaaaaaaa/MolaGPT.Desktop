@@ -356,7 +356,10 @@ internal sealed class ToolApprovalService : IToolApprovalService, IPythonExecuti
                 await using var registration = ct.Register(() =>
                     Dispatcher.UIThread.Post(() => dialog.Close()));
                 CloseOnPhoneAnswer(ticket, dialog);
-                await dialog.ShowDialog(owner!);
+                if (request.SessionOnlyGrant)
+                    await dialog.ShowComputerApprovalAsync(owner!);
+                else
+                    await dialog.ShowDialog(owner!);
                 finish();
                 if (PhoneAnswered(ticket, ct) is { } phone) return FromPhone(phone);
                 SettleOnDesktop(ticket, ct, !outcome.Approved ? RemoteApprovalDecisions.Deny
@@ -410,16 +413,28 @@ internal sealed class ToolApprovalService : IToolApprovalService, IPythonExecuti
         });
         if (!string.IsNullOrWhiteSpace(request.Description))
         {
-            var summary = new SelectableTextBlock
-            {
-                Text = request.Description,
-                TextWrapping = TextWrapping.Wrap,
-                LineHeight = 21
-            };
             if (computer)
-                details.Children.Add(new Border { Classes = { "factpill" }, Child = summary });
+            {
+                if (request.ComputerPreview is { } png)
+                {
+                    using var stream = new MemoryStream(png);
+                    var bitmap = new Avalonia.Media.Imaging.Bitmap(stream);
+                    var image = new Image { Source = bitmap, Stretch = Stretch.Uniform, MaxHeight = request.HumanOnly ? 360 : 154 };
+                    image.DetachedFromVisualTree += (_, _) => bitmap.Dispose();
+                    details.Children.Add(image);
+                }
+                foreach (var block in BuildComputerDescriptionBlocks(request.ComputerFacts ?? [new(null, request.Description)]))
+                    details.Children.Add(block);
+            }
             else
-                details.Children.Add(summary);
+            {
+                details.Children.Add(new SelectableTextBlock
+                {
+                    Text = request.Description,
+                    TextWrapping = TextWrapping.Wrap,
+                    LineHeight = 21
+                });
+            }
         }
         if (request.ReviewNote is { Length: > 0 } reviewNote)
         {
@@ -583,6 +598,44 @@ internal sealed class ToolApprovalService : IToolApprovalService, IPythonExecuti
 
         dialog.SetBody(root);
         return dialog;
+    }
+
+    private static IReadOnlyList<Control> BuildComputerDescriptionBlocks(IReadOnlyList<ComputerFact> facts)
+    {
+        var blocks = new List<Control>();
+        var rows = facts.Where(f => f.Label != "警告").ToList();
+        foreach (var warning in facts.Where(f => f.Label == "警告").Select(f => f.Value))
+        {
+            var banner = Banner("warning", new SelectableTextBlock
+            {
+                Text = warning,
+                TextWrapping = TextWrapping.Wrap
+            });
+            banner.Margin = new Thickness(0);
+            blocks.Add(banner);
+        }
+
+        if (rows.Count > 0)
+        {
+            var stack = new StackPanel { Spacing = 7 };
+            foreach (var (label, value) in rows)
+            {
+                if (label is null)
+                {
+                    stack.Children.Add(new SelectableTextBlock { Text = value, Classes = { "factvalue" } });
+                    continue;
+                }
+                var row = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*") };
+                row.Children.Add(new TextBlock { Text = label, Classes = { "factlabel" } });
+                var val = new SelectableTextBlock { Text = value, Classes = { "factvalue" } };
+                Grid.SetColumn(val, 1);
+                row.Children.Add(val);
+                stack.Children.Add(row);
+            }
+            blocks.Add(new Border { Classes = { "factpill" }, Child = stack });
+        }
+
+        return blocks;
     }
 
     /// <summary>

@@ -76,7 +76,20 @@ public sealed record ToolApprovalRequest(
     string? ResolvedPath = null,
     bool HumanOnly = false,
     string? ReviewNote = null,
-    bool SessionOnlyGrant = false);
+    bool SessionOnlyGrant = false,
+    IReadOnlyList<ComputerFact>? ComputerFacts = null)
+{
+    [System.Text.Json.Serialization.JsonIgnore]
+    public byte[]? ComputerPreview { get; init; }
+    internal bool NeedsVisualReview { get; init; }
+    internal bool IsCoordinateInput { get; init; }
+    internal string? ClickTool { get; init; }
+    internal bool FullAccessVisual { get; init; }
+    internal string? ObservationProvider { get; init; }
+    internal string? ObservationModel { get; init; }
+}
+
+public sealed record ComputerFact(string? Label, string Value);
 
 public enum ToolApprovalDecision
 {

@@ -5,7 +5,6 @@ using Avalonia.Animation;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Input;
-using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Markup.Xaml.MarkupExtensions;
 using Avalonia.Media;
@@ -13,7 +12,6 @@ using Avalonia.Media.Imaging;
 using Avalonia.Platform;
 using Avalonia.Styling;
 using Avalonia.Threading;
-using Avalonia.VisualTree;
 using MolaGPT.Core.Chat.Tools.ComputerUse;
 using MolaGPT.Desktop.Services;
 using Native = MolaGPT.App.Selection.SelectionNative;
@@ -62,16 +60,14 @@ internal sealed class ComputerUseOverlay : IDisposable
         ComputerUseOperation op,
         nint targetHwnd,
         int targetPid,
-        nint borrowedFromHwnd,
-        long startedMs)
+        nint borrowedFromHwnd)
     {
         public ComputerUseTurn Turn { get; } = turn;
         public ComputerUseOperation LastOp { get; set; } = op;
         public nint TargetHwnd { get; } = targetHwnd;
         public int TargetPid { get; } = targetPid;
         public nint BorrowedFromHwnd { get; } = borrowedFromHwnd;
-        public long StartedMs { get; set; } = startedMs;
-        public CancellationTokenSource? RestoreCts { get; set; }
+        public long Version { get; } = turn.PauseVersion;
     }
 
     private readonly ComputerUseRuntime _runtime;
@@ -113,7 +109,6 @@ internal sealed class ComputerUseOverlay : IDisposable
     private Border? _barRoot;
     private Border? _previewTrack;
     private readonly ScaleTransform _previewScale = new(0, 1);
-    private Button? _pressedButton;
     // Own-input tracking & foreground yield verification (shared between runtime and UI threads).
     private long _ignoredInputTime = -1;
     private int _physicalInputDuringOp;
@@ -148,7 +143,6 @@ internal sealed class ComputerUseOverlay : IDisposable
     private const int DefaultPreviewDurationMs = 900;
     private const int DefaultPreviewStepMs = 25;
     private const int DefaultBorrowSettleBeforeSendMs = 150;
-    private const int DefaultBorrowMinHoldMs = 1100;
     private const int DefaultReceiptDurationMs = 1200;
 
     internal Func<ComputerUseOperation, ForegroundProbeState>? ProbeStateOverride { get; set; }
@@ -159,7 +153,6 @@ internal sealed class ComputerUseOverlay : IDisposable
     internal int PreviewDurationMs { get; set; } = DefaultPreviewDurationMs;
     internal int PreviewStepMs { get; set; } = DefaultPreviewStepMs;
     internal int BorrowSettleBeforeSendMs { get; set; } = DefaultBorrowSettleBeforeSendMs;
-    internal int BorrowMinHoldMs { get; set; } = DefaultBorrowMinHoldMs;
     internal int ReceiptDurationMs { get; set; } = DefaultReceiptDurationMs;
 
     public ComputerUseOverlay(ComputerUseRuntime runtime, Func<string, bool> stop)
@@ -183,6 +176,8 @@ internal sealed class ComputerUseOverlay : IDisposable
             if (_frameFallback) _pointerTimer.Start();
             StepPointer();
         };
+        runtime.DragThreshold = (GetSystemMetrics(68), GetSystemMetrics(69)); // SM_CXDRAG, SM_CYDRAG
+        runtime.RestoreWindow = new Infrastructure.ComputerWindowRecovery(HasNewUserInput).Restore;
         runtime.WaitForForegroundAsync = WaitForForegroundAsync;
         runtime.IsForegroundBusy = IsForegroundBusy;
         runtime.BeforeOperationAsync = async op =>
@@ -216,6 +211,15 @@ internal sealed class ComputerUseOverlay : IDisposable
         }
 
         var probe = CaptureProbeState(op);
+        ForegroundBorrow? held;
+        lock (_borrowLock) held = _borrow;
+        if (held?.Turn == op.Turn && HasNewUserInput(probe.LastInputTick)
+            && !IsWindowBelongingTo(ReadForegroundWindow(), null, held.TargetHwnd))
+        {
+            ClearBorrowFor(op);
+            _runtime.ReleaseForeground(op.Turn);
+            return false;
+        }
         var initialTarget = probe.Target;
         if (initialTarget.HasTarget && !initialTarget.Exists)
         {
@@ -401,7 +405,7 @@ internal sealed class ComputerUseOverlay : IDisposable
         if (wasRejected || op.Turn.Paused || Ended(op) || op.Turn.PauseVersion != Volatile.Read(ref _opStartPauseVersion))
         {
             _hasOpStartCursor = false;
-            CancelOrRestoreBorrowOnAbort(op, restoreImmediately: wasRejected || Ended(op));
+            ClearBorrowFor(op);
             return null;
         }
 
@@ -425,39 +429,17 @@ internal sealed class ComputerUseOverlay : IDisposable
                 Volatile.Write(ref _ignoredInputTime, tick);
         }
 
-        ForegroundBorrow? borrow;
-        lock (_borrowLock)
+        if (sawPhysicalMouse)
         {
-            borrow = _borrow is { } active && ReferenceEquals(active.LastOp, op) ? active : null;
+            ClearBorrowFor(op);
+            _runtime.ReleaseForeground(op.Turn);
         }
-        if (borrow is not null)
-        {
-            if (sawPhysicalMouse)
-            {
-                // User already grabbed the mouse during this op: never yank focus back.
-                ClearBorrow(borrow);
-            }
-            else
-            {
-                var elapsed = Math.Max(0L, Environment.TickCount64 - borrow.StartedMs);
-                var remaining = Math.Max(0, BorrowMinHoldMs - (int)elapsed);
-                ScheduleBorrowRestore(borrow, remaining);
-            }
-            return succeeded ? BuildReceiptText(op) : null;
-        }
-
         return succeeded && op.Tool != "bring_to_front" ? BuildReceiptText(op) : null;
     }
 
     private bool NeedsCrossWindowPreview(ComputerUseOperation op)
     {
         if (op.WindowId is null or <= 0) return true;
-        var targetHwnd = (nint)op.WindowId.Value;
-        lock (_borrowLock)
-        {
-            if (_borrow is { } active && active.Turn == op.Turn && active.TargetHwnd == targetHwnd)
-                return false;
-        }
         var fg = ReadForegroundWindow();
         return fg == 0 || !IsWindowBelongingTo(fg, op.Pid, op.WindowId);
     }
@@ -470,167 +452,63 @@ internal sealed class ComputerUseOverlay : IDisposable
             if (op.Tool != "bring_to_front" && op.WindowId is > 0)
             {
                 var targetHwnd = (nint)op.WindowId.Value;
-                ForegroundBorrow? existing;
-                lock (_borrowLock) existing = _borrow;
-
-                if (existing is not null && existing.Turn == op.Turn && existing.TargetHwnd == targetHwnd)
+                var currentFg = ReadForegroundWindow();
+                lock (_borrowLock)
                 {
-                    CancelRestoreTimer(existing);
-                    existing.LastOp = op;
-                    existing.StartedMs = Environment.TickCount64;
+                    if (_borrow is { } active && (active.Turn != op.Turn || active.Version != op.Turn.PauseVersion
+                        || !IsWindowBelongingTo(currentFg, active.TargetPid, active.TargetHwnd)))
+                        _borrow = null;
+                }
+                if (currentFg != 0 && !IsWindowBelongingTo(currentFg, op.Pid, op.WindowId)
+                    && ActivateWindow(targetHwnd, op.Pid))
+                {
+                    lock (_borrowLock)
+                        _borrow = new ForegroundBorrow(op.Turn, op, targetHwnd, op.Pid ?? 0,
+                            _borrow?.BorrowedFromHwnd ?? currentFg);
+                    settleMs = Math.Max(0, BorrowSettleBeforeSendMs);
                 }
                 else
                 {
-                    if (existing is not null) ClearBorrow(existing);
-                    var currentFg = ReadForegroundWindow();
-                    if (currentFg != 0 && !IsWindowBelongingTo(currentFg, op.Pid, op.WindowId))
-                    {
-                        if (ActivateWindow(targetHwnd, op.Pid))
-                        {
-                            lock (_borrowLock)
-                            {
-                                _borrow = new ForegroundBorrow(
-                                    op.Turn, op, targetHwnd, op.Pid ?? 0, currentFg, Environment.TickCount64);
-                            }
-                            settleMs = Math.Max(0, BorrowSettleBeforeSendMs);
-                        }
-                    }
+                    lock (_borrowLock)
+                        if (_borrow is { } held) held.LastOp = op;
                 }
             }
-            else
-            {
-                // Explicit bring_to_front (or non-window foreground): clear any pending return.
-                ForegroundBorrow? existing;
-                lock (_borrowLock) existing = _borrow;
-                if (existing is not null) ClearBorrow(existing);
-            }
+            else ClearBorrow();
         }
 
         Begin(op);
         return settleMs;
     }
 
-    private void ScheduleBorrowRestore(ForegroundBorrow borrow, int delayMs)
+    private void ClearBorrowFor(ComputerUseOperation op)
     {
-        var cts = CancellationTokenSource.CreateLinkedTokenSource(borrow.Turn.Ended, borrow.LastOp.Disabled);
-        var token = cts.Token;
+        lock (_borrowLock)
+            if (_borrow?.Turn == op.Turn) _borrow = null;
+    }
+
+    private void ClearBorrow()
+    {
+        lock (_borrowLock) _borrow = null;
+    }
+
+    // Keep focus across model calls. Only return it once, while we still own it.
+    private void ReleaseEndedBorrow()
+    {
+        ForegroundBorrow held;
         lock (_borrowLock)
         {
-            if (!ReferenceEquals(_borrow, borrow)) { cts.Dispose(); return; }
-            borrow.RestoreCts?.Cancel();
-            borrow.RestoreCts?.Dispose();
-            borrow.RestoreCts = cts;
-        }
-
-        _ = Task.Run(async () =>
-        {
-            try
+            if (_borrow is not { } current) return;
+            if (current.Version != current.Turn.PauseVersion || current.Turn.Paused)
             {
-                var sw = Stopwatch.StartNew();
-                while (sw.ElapsedMilliseconds < delayMs)
-                {
-                    if (token.IsCancellationRequested || _disposed) break;
-                    if (ShouldAbortBorrowRestore(borrow))
-                    {
-                        TakeBorrow(timer: cts);
-                        return;
-                    }
-                    var chunk = (int)Math.Min(50, Math.Max(10, delayMs - sw.ElapsedMilliseconds));
-                    await Task.Delay(chunk, token).ConfigureAwait(false);
-                }
+                _borrow = null;
+                return;
             }
-            catch (OperationCanceledException)
-            {
-                // If cancelled because a subsequent foreground op extended this borrow, keep it alive.
-                lock (_borrowLock)
-                {
-                    if (!ReferenceEquals(_borrow, borrow) || !ReferenceEquals(borrow.RestoreCts, cts))
-                        return;
-                }
-            }
-
-            if (_disposed || ShouldAbortBorrowRestore(borrow)) { TakeBorrow(timer: cts); return; }
-
-            await Dispatcher.UIThread.InvokeAsync(() =>
-            {
-                var (taken, _) = TakeBorrow(timer: cts);
-                if (taken is null) return;
-
-                if (TryRestoreTakenBorrow(taken, requireNoNewUserInput: true))
-                {
-                    // Drop the foreground window frame right as focus returns to the user's window,
-                    // while keeping the brief green receipt visible for clarity.
-                    if (_running is null && ReferenceEquals(_last, taken.LastOp))
-                    {
-                        _finished = 0;
-                        if (!string.IsNullOrWhiteSpace(_receiptText))
-                            _receiptUntilMs = Math.Max(_receiptUntilMs, Environment.TickCount64 + Math.Min(900, ReceiptDurationMs));
-                    }
-                    Refresh();
-                }
-            });
-        });
-    }
-
-    private void CancelOrRestoreBorrowOnAbort(ComputerUseOperation op, bool restoreImmediately)
-    {
-        var (borrow, wasInHold) = TakeBorrow(op: op);
-        if (borrow is not null && restoreImmediately && !_disposed)
-            Dispatcher.UIThread.Post(() => TryRestoreTakenBorrow(borrow, requireNoNewUserInput: wasInHold));
-    }
-
-    private void CancelRestoreTimer(ForegroundBorrow borrow)
-    {
-        lock (_borrowLock)
-        {
-            borrow.RestoreCts?.Cancel();
-            borrow.RestoreCts?.Dispose();
-            borrow.RestoreCts = null;
-        }
-    }
-
-    private void ClearBorrow(ForegroundBorrow? target = null) => TakeBorrow(target: target);
-
-    private (ForegroundBorrow? Borrow, bool WasInHold) TakeBorrow(
-        ForegroundBorrow? target = null,
-        ComputerUseOperation? op = null,
-        CancellationTokenSource? timer = null)
-    {
-        lock (_borrowLock)
-        {
-            var b = _borrow;
-            if (b is null) return (null, false);
-            if (target is not null && !ReferenceEquals(b, target)) return (null, false);
-            if (op is not null && !ReferenceEquals(b.LastOp, op)) return (null, false);
-            // A same-window follow-up reuses the borrow, but replaces its timer.
-            if (timer is not null && !ReferenceEquals(b.RestoreCts, timer)) return (null, false);
-            var wasInHold = b.RestoreCts is not null;
+            if (!Ended(current.LastOp)) return;
+            held = current;
             _borrow = null;
-            b.RestoreCts?.Cancel();
-            b.RestoreCts?.Dispose();
-            b.RestoreCts = null;
-            return (b, wasInHold);
         }
-    }
-
-    private bool TryRestoreTakenBorrow(ForegroundBorrow borrow, bool requireNoNewUserInput)
-    {
-        if (_disposed || borrow.Turn.Paused) return false;
-        if (requireNoNewUserInput)
-        {
-            if (ShouldAbortBorrowRestore(borrow)) return false;
-        }
-        else
-        {
-            var holding = ProbeStateOverride is { } custom
-                ? custom(borrow.LastOp).HoldingInput
-                : IsAnyMouseOrModifierHeld();
-            if (holding) return false;
-            var fg = ReadForegroundWindow();
-            if (fg == 0 || !IsWindowBelongingTo(fg, borrow.TargetPid, borrow.TargetHwnd)) return false;
-        }
-        ActivateWindow(borrow.BorrowedFromHwnd, targetPid: null);
-        return true;
+        if (!ShouldAbortBorrowRestore(held))
+            ActivateWindow(held.BorrowedFromHwnd, targetPid: null);
     }
 
     private bool ShouldAbortBorrowRestore(ForegroundBorrow borrow)
@@ -690,7 +568,7 @@ internal sealed class ComputerUseOverlay : IDisposable
         if (windowId is > 0)
         {
             var target = (nint)windowId.Value;
-            if (hwnd == target || Native.IsWindowOrPopup(hwnd, target)) return true;
+            return hwnd == target || Native.IsWindowOrPopup(hwnd, target);
         }
         if (pid is > 0)
         {
@@ -701,7 +579,8 @@ internal sealed class ComputerUseOverlay : IDisposable
     }
 
     private static string CleanAppLabel(string? app) =>
-        string.IsNullOrWhiteSpace(app) ? string.Empty : Path.GetFileNameWithoutExtension(app);
+        string.IsNullOrWhiteSpace(app) ? string.Empty :
+        app.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? Path.GetFileNameWithoutExtension(app) : app;
 
     private static string BuildPreviewText(ComputerUseOperation op)
     {
@@ -709,7 +588,7 @@ internal sealed class ComputerUseOverlay : IDisposable
         if (op.Tool == "bring_to_front")
             return app.Length == 0 ? "即将切换目标窗口…" : $"即将切换到 {app}…";
         var verb = IsKeyboardInjectionTool(op.Tool) ? "输入" : "操作";
-        return app.Length == 0 ? $"即将短暂切到目标窗口{verb}…" : $"即将切到 {app} {verb}…";
+        return app.Length == 0 ? $"即将切到目标窗口{verb}…" : $"即将切到 {app} {verb}…";
     }
 
     private static string BuildReceiptText(ComputerUseOperation op)
@@ -972,6 +851,7 @@ internal sealed class ComputerUseOverlay : IDisposable
     {
         if (_disposed) return;
         PruneEndedTurns();
+        ReleaseEndedBorrow();
         if (_running is not null && Ended(_running)) { StopHook(); _running = null; }
         if (_yielding is not null && Ended(_yielding)) _yielding = null;
         if (_previewing is not null && Ended(_previewing)) { _previewing = null; _previewProgress = 0d; }
@@ -980,9 +860,6 @@ internal sealed class ComputerUseOverlay : IDisposable
             _timer.Stop();
             _pointerTimer.Stop();
             StopHook();
-            var (endedBorrow, wasInHold) = TakeBorrow();
-            if (endedBorrow is not null)
-                TryRestoreTakenBorrow(endedBorrow, requireNoNewUserInput: wasInHold);
             _last = null;
             _yielding = null;
             _previewing = null;
@@ -1239,7 +1116,9 @@ internal sealed class ComputerUseOverlay : IDisposable
             text = receiptText;
         else if (!active)
             text = "MolaGPT · 计算机使用";
-        else if (op.Foreground)
+        else if (op.Tool == "restore_window")
+            text = "正在恢复窗口";
+        else if (op.Foreground || (op.WindowId is > 0 && IsWindowBelongingTo(ReadForegroundWindow(), null, op.WindowId)))
         {
             var app = CleanAppLabel(op.App);
             if (op.Tool == "bring_to_front")
@@ -1441,7 +1320,7 @@ internal sealed class ComputerUseOverlay : IDisposable
         AddBarStyles(bar);
         Win32Properties.AddWindowStylesCallback(bar, (style, ex) =>
             (style, ex | WsExNoActivate | WsExToolWindow | WsExLayered));
-        Win32Properties.AddWndProcHookCallback(bar, OnBarMessage);
+        NonActivatingButtons.Attach(bar);
         Win32Properties.SetWindowCornerPreference(bar, Win32Properties.WindowCornerPreference.Round);
 
         bar.Opened += (_, _) =>
@@ -1459,14 +1338,7 @@ internal sealed class ComputerUseOverlay : IDisposable
         bar.PropertyChanged += (_, change) =>
         {
             if (change.Property == Visual.BoundsProperty && bar.IsVisible)
-            {
                 PositionBar();
-                return;
-            }
-            if (change.Property != Visual.IsVisibleProperty || bar.IsVisible) return;
-            ClearPressed();
-            if (bar.TryGetPlatformHandle() is { } handle && Native.GetCapture() == handle.Handle)
-                Native.ReleaseCapture();
         };
         bar.Closing += (_, e) => { if (!_disposed && e.CloseReason == WindowCloseReason.WindowClosing) e.Cancel = true; };
         return bar;
@@ -1543,57 +1415,6 @@ internal sealed class ComputerUseOverlay : IDisposable
         });
     }
 
-    private nint OnBarMessage(nint hwnd, uint msg, nint wp, nint lp, ref bool handled)
-    {
-        if (msg == 0x21) // WM_MOUSEACTIVATE
-        {
-            handled = true;
-            return 3; // MA_NOACTIVATE
-        }
-        if (msg is 0x0201 or 0x0203) // WM_LBUTTONDOWN / WM_LBUTTONDBLCLK
-        {
-            ClearPressed();
-            _pressedButton = HitButton(lp);
-            if (_pressedButton is not null)
-            {
-                _pressedButton.Classes.Add("pressed");
-                Native.SetCapture(hwnd);
-            }
-            handled = true;
-        }
-        else if (msg == 0x0202) // WM_LBUTTONUP
-        {
-            var button = _pressedButton;
-            ClearPressed();
-            if (Native.GetCapture() == hwnd) Native.ReleaseCapture();
-            handled = true;
-            if (button is not null && button == HitButton(lp))
-                button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-        }
-        else if (msg is 0x001F or 0x0215) // WM_CANCELMODE / WM_CAPTURECHANGED
-        {
-            ClearPressed();
-        }
-        return 0;
-    }
-
-    private Button? HitButton(nint coordinates)
-    {
-        if (_bar is null) return null;
-        var point = new Point((short)(long)coordinates / _bar.RenderScaling,
-            (short)((long)coordinates >> 16) / _bar.RenderScaling);
-        var button = _bar.InputHitTest(point) is Visual hit
-            ? hit as Button ?? hit.FindAncestorOfType<Button>()
-            : null;
-        return button is { IsEffectivelyEnabled: true } ? button : null;
-    }
-
-    private void ClearPressed()
-    {
-        _pressedButton?.Classes.Remove("pressed");
-        _pressedButton = null;
-    }
-
     private void EnsureBarLayered(Window bar)
     {
         if (_barLayered || bar.TryGetPlatformHandle() is not { } handle) return;
@@ -1655,6 +1476,7 @@ internal sealed class ComputerUseOverlay : IDisposable
     public void Dispose()
     {
         _disposed = true;
+        _runtime.RestoreWindow = null;
         _runtime.WaitForForegroundAsync = null;
         _runtime.IsForegroundBusy = null;
         _runtime.BeforeOperationAsync = null;

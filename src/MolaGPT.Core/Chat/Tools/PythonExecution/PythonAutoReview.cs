@@ -12,11 +12,8 @@ public sealed record ReviewedToolCall(string Tool, string Arguments);
 /// <summary>
 /// The turn as the reviewer sees it.
 ///
-/// Deliberately without the agent's own prose and without tool results, the
-/// shape Claude Code's auto mode settled on. Prose is where an agent argues for
-/// its own action, and a reviewer that reads the argument can be talked into
-/// it; results are where injected instructions enter, from a page or a file.
-/// Neither is needed to judge what the code does against what the user asked.
+/// Python review excludes agent prose and tool results. Desktop review can also
+/// use the preceding assistant message to resolve a user's short reply.
 /// </summary>
 /// <param name="UserMessages">The user's own messages, oldest first — the only
 /// content that can authorize anything.</param>
@@ -30,16 +27,21 @@ public sealed partial record PythonReviewContext(
 {
     public Action<string>? ReportActivity { get; init; }
 
-    public static PythonReviewContext From(ChatRequest request, IReadOnlyList<ReviewedToolCall> earlierCalls)
+    internal IReadOnlyList<string?>? AssistantBefore { get; init; }
+
+    public static PythonReviewContext From(ChatRequest request, IReadOnlyList<ReviewedToolCall> earlierCalls,
+        bool includeAssistantContext = false)
     {
         var root = request;
         while (root.Parent is { } parent) root = parent;
 
-        var user = UserTexts(root).ToArray();
+        List<string?>? preceding = includeAssistantContext ? [] : null;
+        var user = UserTexts(root, preceding).ToArray();
         var delegation = ReferenceEquals(root, request)
             ? null
             : string.Join("\n\n", UserTexts(request));
-        return new PythonReviewContext(user, string.IsNullOrWhiteSpace(delegation) ? null : delegation, earlierCalls);
+        return new PythonReviewContext(user, string.IsNullOrWhiteSpace(delegation) ? null : delegation, earlierCalls)
+            { AssistantBefore = preceding };
     }
 
     /// <summary>
@@ -47,13 +49,21 @@ public sealed partial record PythonReviewContext(
     /// message — background-task summaries, messages from sub-agents — and those
     /// are reports from models, not the user speaking.
     /// </summary>
-    private static IEnumerable<string> UserTexts(ChatRequest request) =>
-        request.Messages
-            .Where(m => m.Role == ChatMessage.RoleUser)
-            .Select(m => AppendedBlocks().Replace(m.AsText(), string.Empty).Trim())
-            .Where(text => text.Length > 0);
+    private static IEnumerable<string> UserTexts(ChatRequest request, List<string?>? preceding = null)
+    {
+        var messages = request.Messages;
+        for (var i = 0; i < messages.Count; i++)
+        {
+            if (messages[i].Role != ChatMessage.RoleUser) continue;
+            var text = AppendedBlocks().Replace(messages[i].AsText(), string.Empty).Trim();
+            if (text.Length == 0) continue;
+            preceding?.Add(i > 0 && messages[i - 1] is { Role: ChatMessage.RoleAssistant, Content: string reply }
+                ? reply.Trim() : null);
+            yield return text;
+        }
+    }
 
-    [GeneratedRegex(@"✝[^✝]*✝|<background-tasks>[\s\S]*?</background-tasks>|<agent-message>[\s\S]*?</agent-message>")]
+    [GeneratedRegex(@"✝[^✝]*✝|<task-notification>[\s\S]*?</task-notification>|<background-tasks>[\s\S]*?</background-tasks>|<agent-message>[\s\S]*?</agent-message>")]
     private static partial Regex AppendedBlocks();
 }
 
@@ -78,6 +88,9 @@ public sealed record PythonReviewVerdict(
     string? Authorization = null,
     bool Failed = false)
 {
+    internal bool NeedsConfirmation { get; init; }
+    internal bool TargetUnclear { get; init; }
+
     /// <summary>The verdict as a clause, for a refusal or a dialog banner.</summary>
     public string Describe() => (Failed ? "自动审批未完成：" : "自动审批未通过：") + Reason.TrimEnd('。', '.', ' ');
 }
@@ -87,7 +100,10 @@ public interface IPythonAutoReviewer
     Task<PythonReviewVerdict> ReviewAsync(PythonReviewRequest request, CancellationToken ct);
 }
 
-public sealed record PythonReviewTarget(OneShotTarget Target, ProviderModel Model, string Label);
+public sealed record PythonReviewTarget(OneShotTarget Target, ProviderModel Model, string Label)
+{
+    public string? ProviderId { get; init; }
+}
 
 /// <summary>
 /// Asks a model the user picked whether a piece of Python may run without a
@@ -144,7 +160,7 @@ public sealed class PythonAutoReviewer : IPythonAutoReviewer
         if (registry.FindModel(providerId, modelId) is not { } found) return null;
         if (found.Provider is not IOneShotTarget describable
             || describable.DescribeOneShot(found.Model.Id) is not { } target) return null;
-        return new PythonReviewTarget(target, found.Model, $"{found.Provider.DisplayName} / {found.Model.DisplayName}");
+        return new PythonReviewTarget(target, found.Model, $"{found.Provider.DisplayName} / {found.Model.DisplayName}") { ProviderId = providerId };
     }
 
     public async Task<PythonReviewVerdict> ReviewAsync(PythonReviewRequest request, CancellationToken ct)

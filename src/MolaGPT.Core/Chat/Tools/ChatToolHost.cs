@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using System.Text.Json;
 using MolaGPT.Core.Chat.LocalTools;
@@ -217,7 +218,7 @@ public sealed class ChatToolHost : IChatToolHost
             using var approvalScope = MolaGPT.Core.Remote.ApprovalScope.Enter(context.Request.ConversationId);
             var earlierCalls = _turnCalls.GetValue(context.Request, _ => new TurnCalls()).Add(toolName, argumentsJson);
             PythonReviewContext Review() =>
-                PythonReviewContext.From(context.Request, earlierCalls) with { ReportActivity = context.ReportActivity };
+                PythonReviewContext.From(context.Request, earlierCalls, includeAssistantContext: true) with { ReportActivity = context.ReportActivity };
 
             if (options.IsSubagent)
                 return new ToolExecutionResult(ToolError("子 Agent 不能操作桌面（Computer Use）。"));
@@ -294,7 +295,7 @@ public sealed class ChatToolHost : IChatToolHost
             argumentsJson,
             context.Request.ConversationId,
             options.ComputerUse,
-            _computerUse.CurrentDriverPid);
+            _computerUse.CurrentDriverPid, vision: context.ModelSupportsVision);
 
         if (plan.NeedsWindowRefresh)
         {
@@ -307,24 +308,51 @@ public sealed class ChatToolHost : IChatToolHost
                 context.Request.ConversationId,
                 options.ComputerUse,
                 _computerUse.CurrentDriverPid,
-                alreadyRefreshed: true);
+                alreadyRefreshed: true, vision: context.ModelSupportsVision);
         }
 
+        var activity = plan.RestorePath is null ? driverTool : "restore_window";
         if (plan.Refusal is { } refusal)
         {
-            RecordComputerUseActivity(driverTool, plan.AppLabel, success: false, note: refusal);
+            RecordComputerUseActivity(activity, plan.AppLabel, success: false, note: refusal);
             return new ToolExecutionResult(ComputerUseRuntime.FormatFailure(driverTool, refusal));
+        }
+
+        var turn = context.DesktopTurn;
+        if (plan.Capabilities.HasFlag(ToolCapability.Write) && plan.TargetPid is int pid
+            && plan.TargetWindow is long window && turn?.HasRepeatedRefusal(pid, window) == true)
+            return new ToolExecutionResult(ComputerUseRuntime.FormatFailure(driverTool,
+                "本轮在该窗口连续遇到相同限制，已停止操作。请说明原因，不要重试。", "repeated_refusal"));
+
+        ToolExecutionResult Reject(string code, string message)
+        {
+            if (plan.Capabilities.HasFlag(ToolCapability.Write) && plan.TargetPid is int owner && plan.TargetWindow is long hwnd)
+                turn?.RecordRefusal(owner, hwnd, code);
+            RecordComputerUseActivity(activity, plan.AppLabel, false, message);
+            return new ToolExecutionResult(ComputerUseRuntime.FormatFailure(driverTool, message, code));
         }
 
         // Reject an ineligible escalation or unconfirmed target before opening an approval prompt.
         // The runtime checks again after serialization in case another action intervened.
-        if (plan.Foreground && context.DesktopTurn?.Delivery.CheckForeground(driverTool, plan.TargetPid, plan.TargetWindow) is { } blocked)
-            return new ToolExecutionResult(ComputerUseRuntime.FormatFailure(driverTool, blocked));
+        if (plan.Foreground && plan.RestorePath is null && _computerUse.CheckForeground(turn, driverTool, plan.TargetPid, plan.TargetWindow) is { } blocked)
+            return Reject("foreground_denied", blocked);
         if (_computerUse.CheckFreshReadRequired(driverTool, context.Request.ConversationId, plan) is { } needsRead)
-            return new ToolExecutionResult(ComputerUseRuntime.FormatFailure(driverTool, needsRead));
+            return Reject("read_required", needsRead);
 
         var mode = ToolApprovalPolicy.Combine(_modeSource?.Current ?? options.PermissionMode, options.ComputerUsePermissionMode);
-        if (plan.NeedsApproval && (plan.HumanOnly || mode == ToolPermissionMode.Approval
+        var fullAccess = mode == ToolPermissionMode.FullAccess;
+        if ((plan.PointClick || plan.ReviewPoint) && plan is { TargetPid: int ownerPid, TargetWindow: long parent }
+            && _computerUse.BlockingDialog?.Invoke(ownerPid, parent) is { } dialog)
+            return Reject("blocked_by_dialog", $"未执行。当前窗口被对话框阻挡。请读取 pid={ownerPid}, window_id={dialog.Window}，勿重复点击原窗口。");
+        if (plan.PointClick || plan.ReviewPoint || driverTool == "drag")
+        {
+            plan = _computerUse.CheckPointer(plan, turn);
+            if (plan.Refusal is { } reason) return Reject("pointer_rejected", reason);
+        }
+
+        PythonReviewVerdict? verdict = null;
+        var reviewForAgent = fullAccess && plan.ReviewPoint && !plan.HumanOnly;
+        if (plan.NeedsApproval && (plan.HumanOnly || reviewForAgent || mode == ToolPermissionMode.Approval
             || (mode == ToolPermissionMode.AutoReview && !plan.Routine)))
         {
             var request = new ToolApprovalRequest(
@@ -335,12 +363,55 @@ public sealed class ChatToolHost : IChatToolHost
                 plan.Description,
                 AlwaysAsk: plan.AlwaysAsk,
                 HumanOnly: plan.HumanOnly,
-                SessionOnlyGrant: plan.SessionOnlyGrant);
-
-            if (!await IsApprovedAsync(request, mode, options.IsSubagent, review, ct)
-                    .ConfigureAwait(false))
+                SessionOnlyGrant: plan.SessionOnlyGrant, ComputerFacts: plan.Facts)
             {
-                RecordComputerUseActivity(driverTool, plan.AppLabel, success: false, note: "用户拒绝");
+                ComputerPreview = plan.Preview, NeedsVisualReview = plan.ReviewPoint,
+                FullAccessVisual = reviewForAgent,
+                IsCoordinateInput = driverTool == "type_text" && plan.ReviewPoint,
+                ClickTool = plan.PointClick ? driverTool : null,
+                ObservationProvider = context.ModelSupportsVision ? context.ProviderId : null,
+                ObservationModel = context.ModelId
+            };
+
+            // Full access keeps the review gate, but the agent handles a failed review.
+            // Human-only actions still go through the explicit confirmation path.
+            if (reviewForAgent)
+            {
+                if (plan.Preview is null && context.ModelSupportsVision)
+                    return Reject("no_frame", "未执行。没有可核对的当前窗口截图。请先读取完整截图，再用截图内的像素坐标定位。");
+
+                verdict = await ReviewToolAsync(request, review(), ct).ConfigureAwait(false);
+                if (verdict.NeedsConfirmation)
+                {
+                    request = request with { AlwaysAsk = true, HumanOnly = true };
+                    verdict = null;
+                }
+                else if (!verdict.Approved)
+                {
+                    if (plan.PointClick && plan.ReviewedFrame is { } rejected)
+                        context.DesktopTurn?.RememberClick(rejected, plan.Point, dialog: false);
+                    var message = verdict.Failed
+                        ? "未执行。自动审批未完成，请停止此操作并说明原因。"
+                        : verdict.TargetUnclear
+                            ? driverTool == "type_text"
+                                ? "未执行。未确认目标是可编辑区域，请重新定位输入框。"
+                                : "未执行。点击位置没有明确目标。请放大后重新定位或改用控件，勿在原处反复试点。仍无法辨认就停下说明。"
+                            : "未执行。自动审批未通过，请停止此操作，不要换坐标或工具重试。";
+                    var code = verdict.Failed ? "review_unavailable" : verdict.TargetUnclear ? "review_relocate" : "review_blocked";
+                    return WithReview(Reject(code, message), verdict);
+                }
+            }
+            if (request.HumanOnly && plan.Messaging && !options.IsSubagent)
+            {
+                // This full-window preview stays on the local approval surface.
+                var preview = await _computerUse.ConfirmationPreviewAsync(plan, context, options.ComputerUse, ct).ConfigureAwait(false);
+                request = request with { ComputerPreview = preview ?? request.ComputerPreview };
+                if (preview is null)
+                    request = request with { ComputerFacts = [new("警告", "无法预览完整窗口，请在应用中核对内容和对象。"), .. plan.Facts ?? []] };
+            }
+            if (verdict is null && !await IsApprovedAsync(request, mode, options.IsSubagent, review, ct).ConfigureAwait(false))
+            {
+                RecordComputerUseActivity(activity, plan.AppLabel, success: false, note: "用户拒绝");
                 return new ToolExecutionResult(PermissionDenied(fullToolName));
             }
         }
@@ -354,9 +425,24 @@ public sealed class ChatToolHost : IChatToolHost
             .ExecuteAsync(driverTool, plan.SanitizedArgumentsJson, options.ComputerUse, context, options, ct, waitedMs, plan)
             .ConfigureAwait(false);
 
-        var (ok, error) = ReadToolOutcome(result.Output);
-        RecordComputerUseActivity(driverTool, plan.AppLabel, ok, error);
-        return result;
+        var (ok, error) = ReadToolOutcome(result.Output, computer: true);
+        RecordComputerUseActivity(activity, plan.AppLabel, ok, error);
+        return verdict is null ? result : WithReview(result, verdict);
+    }
+
+    private static ToolExecutionResult WithReview(ToolExecutionResult result, PythonReviewVerdict verdict)
+    {
+        // Approval and delivery are independent. Preserve the driver result, including any failure.
+        var output = JsonNode.Parse(result.Output)!.AsObject();
+        output["review"] = JsonSerializer.SerializeToNode(new
+        {
+            decision = verdict.Approved ? "approved" : verdict.Failed ? "unavailable"
+                : verdict.TargetUnclear ? "relocate" : "blocked",
+            risk = verdict.Risk,
+            authorization = verdict.Authorization,
+            reason = verdict.Reason
+        });
+        return result with { Output = output.ToJsonString(ToolJson) };
     }
 
     private void RecordComputerUseActivity(string action, string? app, bool success, string? note) =>
@@ -738,12 +824,13 @@ public sealed class ChatToolHost : IChatToolHost
         RecordBrowserActivity(plan, success, error);
     }
 
-    private static (bool Success, string? Error) ReadToolOutcome(string resultJson)
+    private static (bool Success, string? Error) ReadToolOutcome(string resultJson, bool computer = false)
     {
         try
         {
             using var doc = JsonDocument.Parse(resultJson);
             var root = doc.RootElement;
+            if (computer && ComputerUseOutcome.Status(root) is { } status) return (false, status);
             var failed = root.TryGetProperty("success", out var ok) && ok.ValueKind == JsonValueKind.False;
             var error = root.TryGetProperty("error", out var e) && e.ValueKind == JsonValueKind.String
                 ? e.GetString()
@@ -754,6 +841,17 @@ public sealed class ChatToolHost : IChatToolHost
         {
             return (true, null);
         }
+    }
+
+    private async Task<PythonReviewVerdict> ReviewToolAsync(
+        ToolApprovalRequest request, PythonReviewContext context, CancellationToken ct)
+    {
+        if (_reviewer is null)
+            return new PythonReviewVerdict(false, "未设置审批模型", "", Failed: true);
+        var verdict = await _reviewer.ReviewAsync(new ToolReviewRequest(request, context), ct).ConfigureAwait(false);
+        if (verdict.Approved)
+            context.ReportActivity?.Invoke(ToolActivity.AutoApproved(verdict.Reason));
+        return verdict;
     }
 
     /// <param name="unattended">A sub-agent is asking: nobody is watching its turn.
@@ -776,13 +874,8 @@ public sealed class ChatToolHost : IChatToolHost
         string? note = null;
         if (mode == ToolPermissionMode.AutoReview && !request.HumanOnly && _reviewer is not null)
         {
-            var context = review();
-            var verdict = await _reviewer.ReviewAsync(new ToolReviewRequest(request, context), ct).ConfigureAwait(false);
-            if (verdict.Approved)
-            {
-                context.ReportActivity?.Invoke(ToolActivity.AutoApproved(verdict.Reason));
-                return true;
-            }
+            var verdict = await ReviewToolAsync(request, review(), ct).ConfigureAwait(false);
+            if (verdict.Approved) return true;
             if (request.SessionOnlyGrant && verdict.Risk is "high" or "critical")
                 request = request with { AlwaysAsk = true, HumanOnly = true };
             note = verdict.Describe();

@@ -395,7 +395,8 @@ internal static class AppServices
                     providers,
                     settings.Get(SettingsViewModel.ReviewProviderIdKey),
                     settings.Get(SettingsViewModel.ReviewModelIdKey)),
-                () => new OneShotCompletionClient(http));
+                () => new OneShotCompletionClient(http),
+                (provider, model) => PythonAutoReviewer.ResolveTarget(providers, provider, model));
         });
         services.AddSingleton(sp => ActivatorUtilities.CreateInstance<PythonExecutionTool>(
             sp, (Action<string>)(line => DiagnosticLog.Write("python", line))));
@@ -425,7 +426,13 @@ internal static class AppServices
         services.AddSingleton(sp => new ComputerUseRuntime(
             sp.GetRequiredService<ComputerUseGuard>(),
             SkiaImageNormalizer.ReencodeEqualDimension,
-            line => DiagnosticLog.Write("computer-use", line)));
+            line => DiagnosticLog.Write("computer-use", line))
+        {
+            BlockingDialog = ComputerWindowRecovery.BlockingDialog,
+            ClickPreview = ComputerClickPreview.Create,
+            FullPreview = ComputerClickPreview.Full,
+            SameClickTarget = ComputerClickPreview.Matches
+        });
         // Local memory. The files are the source of truth and the index beside
         // them is rebuildable, so the store is constructed without touching the
         // database and the repository never becomes something the user can lose.

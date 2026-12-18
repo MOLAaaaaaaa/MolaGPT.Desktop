@@ -49,21 +49,21 @@ public sealed class ComputerUseGuard
         "explorer",
         "systemsettings",
         "control",
-        "cmd",
-        "powershell",
-        "pwsh",
-        "windowsterminal",
-        "wt",
-        "conhost",
         "regedit",
         "mmc",
         "taskmgr",
         "msiexec", "wscript", "cscript", "mshta", "rundll32", "regsvr32", "certutil",
-        "python", "pythonw", "py", "node", "wsl", "bash",
+        "python", "pythonw", "py", "node",
         "services",
         "gpedit",
         "compmgmt",
         "diskmgmt",
+    };
+
+    private static readonly HashSet<string> Terminals = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "cmd", "powershell", "pwsh", "windowsterminal", "wt", "conhost",
+        "openconsole", "mintty", "wezterm-gui", "alacritty", "wsl", "bash"
     };
 
     private static readonly string? OwnExecutableName = ResolveOwnProcessName();
@@ -72,7 +72,7 @@ public sealed class ComputerUseGuard
 
     private sealed class ConversationState
     {
-        public Guid GrantId { get; } = Guid.NewGuid();
+        public ConcurrentDictionary<string, string> LaunchNames { get; } = new(StringComparer.OrdinalIgnoreCase);
         public ConcurrentDictionary<int, VerifiedApp> Apps { get; } = new();
         public ConcurrentDictionary<long, VerifiedWindow> Windows { get; } = new();
         public ConcurrentDictionary<(int Pid, long Window), HitRegion[]> Regions { get; } = new();
@@ -92,7 +92,10 @@ public sealed class ComputerUseGuard
         long WindowId,
         string AppName,
         string Title,
-        bool IsMinimized);
+        bool IsMinimized)
+    {
+        internal Guid GrantId { get; init; } = Guid.NewGuid();
+    }
 
     public sealed record ApprovalPlan(
         bool NeedsApproval,
@@ -112,7 +115,18 @@ public sealed class ComputerUseGuard
         long? TargetWindow = null,
         bool Foreground = false,
         (int X, int Y)? ElementOffset = null,
-        long? TargetGeneration = null);
+        long? TargetGeneration = null,
+        IReadOnlyList<ComputerFact>? Facts = null,
+        bool MayCapture = false,
+        bool ReviewPoint = false,
+        string? RestorePath = null)
+    {
+        internal bool Messaging { get; init; }
+        internal bool PointClick { get; init; }
+        internal WindowFrame? ReviewedFrame { get; init; }
+        internal (int X, int Y) Point { get; init; }
+        internal byte[]? Preview { get; init; }
+    }
 
     private long _generation;
     internal bool IsCurrent(ApprovalPlan plan) =>
@@ -126,6 +140,7 @@ public sealed class ComputerUseGuard
             state.Regions.Clear();
             state.Windows.Clear();
             state.Apps.Clear();
+            state.LaunchNames.Clear();
         }
         Interlocked.Increment(ref _generation);
     }
@@ -161,7 +176,8 @@ public sealed class ComputerUseGuard
         string? conversationId,
         string driverTool,
         JsonElement? structuredContent,
-        string? textFallback)
+        string? textFallback,
+        int? fullWindowPid = null)
     {
         if (string.IsNullOrWhiteSpace(conversationId)) return;
         var state = _conversations.GetOrAdd(conversationId, _ => new ConversationState());
@@ -177,7 +193,7 @@ public sealed class ComputerUseGuard
                 RecordApps(state, root);
                 break;
             case "list_windows":
-                RecordWindows(state, root);
+                RecordWindows(state, root, fullWindowPid);
                 break;
             case "launch_app":
                 RecordLaunched(state, root);
@@ -204,7 +220,8 @@ public sealed class ComputerUseGuard
         string? conversationId,
         ComputerUseOptions options,
         int? ownDriverPid,
-        bool alreadyRefreshed = false)
+        bool alreadyRefreshed = false,
+        bool vision = false)
     {
         if (!ComputerUseOptions.AllowedDriverToolSet.Contains(driverTool))
             return Refuse($"工具 computer_{driverTool} 不在白名单内，已拒绝。");
@@ -254,6 +271,9 @@ public sealed class ComputerUseGuard
         // Bind session strictly to current conversation so tokens/snapshots cannot cross chats.
         args["session"] = ComputerUseOptions.BuildSessionId(conversationId);
 
+        // Preserve the difference between an omitted option and a UIA-only request.
+        var mayCapture = vision && driverTool == "get_window_state" && !args.ContainsKey("include_screenshot")
+            && string.IsNullOrWhiteSpace(TryGetString(args, "query"));
         // 2. Normalize observation screenshot budgets.
         if (driverTool == "get_window_state")
         {
@@ -303,6 +323,12 @@ public sealed class ComputerUseGuard
             if (driverTool == "list_apps" && ((args.ContainsKey("query") && TryGetString(args, "query") is null)
                 || (args.ContainsKey("offset") && TryGetInt(args, "offset") is not >= 0)))
                 return Refuse("query 应为应用名称，offset 应为非负整数。");
+            if (driverTool == "list_windows")
+            {
+                // Strict-schema models often send zero/empty placeholders for optional filters.
+                if (TryGetInt(args, "pid") is <= 0) args.Remove("pid");
+                if (TryGetString(args, "app") is { Length: 0 }) args.Remove("app");
+            }
             if (TryGetInt(args, "pid") is { } filterPid && IsProtectedOwnPid(filterPid, ownDriverPid))
                 return Refuse("已拒绝：不能查询 MolaGPT 自身或驱动进程的窗口。");
 
@@ -338,6 +364,22 @@ public sealed class ComputerUseGuard
             var app = name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? name[..^4] : name;
             var hasArguments = args["additional_arguments"] is JsonArray { Count: > 0 }
                 || args["urls"] is JsonArray { Count: > 0 };
+            var restore = TryGetBool(args, "restore_only");
+            if (args.ContainsKey("restore_only") && restore is null) return Refuse("restore_only 必须为布尔值。");
+            if (restore == true)
+            {
+                if (args.Any(kv => kv.Key is not ("path" or "launch_path" or "restore_only" or "session") && kv.Value is not null)
+                    || args["path"] is not null && args["launch_path"] is not null
+                    || targetLabel.StartsWith(@"\\", StringComparison.Ordinal)
+                    || conversationId is null || !_conversations.TryGetValue(conversationId, out var known)
+                    || !known.LaunchNames.TryGetValue(targetLabel, out var registeredName))
+                    return Refuse("恢复窗口需要使用本对话 computer_list_apps 返回的本机可执行文件路径，不接受启动参数。");
+                return new ApprovalPlan(true, null, ConversationGrantPrefix(conversationId) + "restore",
+                    $"恢复窗口 · {ShortLabel(registeredName)}", targetLabel, ToolCapability.Write,
+                    true, IsHighImpactProcessName(name), true, registeredName, args.ToJsonString(CleanJson),
+                    Foreground: false, TargetGeneration: Volatile.Read(ref _generation)) { RestorePath = targetLabel };
+            }
+            args.Remove("restore_only");
             var launchDetails = new List<string> { targetLabel };
             if (args["additional_arguments"] is JsonArray { Count: > 0 } parameters)
                 launchDetails.Add(string.Join(" ", parameters));
@@ -415,7 +457,21 @@ public sealed class ComputerUseGuard
         if (verifiedWindow is not null && verifiedWindow.Pid != targetPid)
             return Refuse("窗口与目标进程不匹配，请重新获取窗口列表。");
         if (windowId is null && state is not null)
-            verifiedWindow = state.Windows.Values.FirstOrDefault(w => w.Pid == targetPid);
+        {
+            var pidWindows = state.Windows.Values.Where(w => w.Pid == targetPid).ToArray();
+            if (pidWindows.Length == 1)
+            {
+                verifiedWindow = pidWindows[0];
+                windowId = verifiedWindow.WindowId;
+                args["window_id"] = windowId.Value;
+                if (args["target"] is JsonObject tObj && tObj["window_id"] is null)
+                    tObj["window_id"] = windowId.Value;
+            }
+            else if (pidWindows.Length > 1 && alreadyRefreshed)
+            {
+                return Refuse("目标应用存在多个窗口，请先调用 computer_list_windows 并在参数中指定 window_id。");
+            }
+        }
 
         VerifiedApp? verifiedApp = null;
         state?.Apps.TryGetValue(targetPid, out verifiedApp);
@@ -439,37 +495,41 @@ public sealed class ComputerUseGuard
                 TargetPid: targetPid);
         }
 
-        if (windowId is not null && verifiedWindow is null)
+        if (verifiedWindow is null)
             return Refuse("未找到目标窗口，请重新获取窗口列表。");
 
-        var osProcName = TryGetOsProcessName(targetPid);
+        var osProcName = TryGetOsProcessName(targetPid, out var description);
         var rawAppName = !string.IsNullOrWhiteSpace(osProcName)
             ? osProcName!
-            : verifiedWindow?.AppName ?? verifiedApp?.Name;
+            : verifiedWindow.AppName ?? verifiedApp?.Name;
 
         // Defense in depth: re-check OS process name against own binary & security/UAC processes.
-        if (IsHardBlockedProcessName(rawAppName) || IsHardBlockedProcessName(verifiedWindow?.AppName))
+        if (IsHardBlockedProcessName(rawAppName) || IsHardBlockedProcessName(verifiedWindow.AppName))
             return Refuse($"已拒绝：目标进程（{rawAppName ?? $"PID {targetPid}"}）属于受保护的安全界面或 MolaGPT 自身，不允许操作。");
 
         var normalizedAppKey = NormalizeAppKey(rawAppName);
         var appName = string.IsNullOrWhiteSpace(rawAppName) ? $"进程 {targetPid}" : Path.GetFileName(rawAppName);
         if (appName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) appName = appName[..^4];
-        var title = verifiedWindow?.Title;
+        // Display metadata must never participate in process checks or grant keys.
+        if (!string.IsNullOrWhiteSpace(description))
+            appName = ShortLabel(description);
+        var title = verifiedWindow.Title;
         var mode = TryGetString(args, "delivery_mode");
         if (args.ContainsKey("delivery_mode") && mode is not ("background" or "foreground"))
             return Refuse("delivery_mode 仅支持 background 或 foreground。");
         var foreground = mode == "foreground";
         var observe = driverTool is "get_window_state" or "verify_state" or "zoom";
         var routine = observe || driverTool is "bring_to_front" or "set_window_frame";
-        var systemTool = IsHighImpactProcessName(rawAppName) || IsHighImpactProcessName(verifiedWindow?.AppName);
+        var systemTool = IsHighImpactProcessName(rawAppName) || IsHighImpactProcessName(verifiedWindow.AppName);
         var key = TryGetString(args, "key") ?? (args["keys"] is JsonArray chord ? string.Join("+", chord) : null);
         if (args["modifiers"] is JsonArray { Count: > 0 } mods)
             key = string.Join("+", mods) + "+" + key;
         var menu = driverTool != "invoke_menu" ? null
             : args["path"] is JsonArray items ? string.Join(" › ", items) : TryGetString(args, "path");
-        var input = TryGetString(args, "text") ?? TryGetString(args, "value");
+        var input = TryGetString(args, driverTool == "set_value" ? "value" : "text");
         var click = driverTool is "click" or "double_click" or "right_click";
-        var pixel = (click || driverTool == "type_text") && args["x"] is not null && args["y"] is not null;
+        var pixel = (click || driverTool is "type_text" or "press_key" or "hotkey")
+            && (args["x"] is not null || args["y"] is not null);
         string? Hit(string xKey, string yKey)
         {
             if (TryGetBool(args, "from_zoom") == true || windowId is not { } hitWindow || state is null
@@ -481,43 +541,57 @@ public sealed class ComputerUseGuard
         var start = driverTool == "drag" ? Hit("from_x", "from_y") : null;
         var end = driverTool == "drag" ? Hit("to_x", "to_y") : null;
         var unknownPoint = (pixel && point is null) || (driverTool == "drag" && (start is null || end is null))
-            || (click && args["element_token"] is not null && control is null);
+            || (click && control is null && point is null);
         control ??= point;
         var target = menu ?? control;
-        var keys = key?.ToLowerInvariant();
-        var submit = keys is "enter" or "return" or "ctrl+enter" or "cmd+enter";
+        var isMessaging = MessagingApps.Contains(normalizedAppKey);
+        var chordInfo = AnalyzeKeyChord(args);
+        var submit = driverTool is "press_key" or "hotkey" && (chordInfo.IsSubmit || (isMessaging && chordInfo.IsAltS));
+        var hasNewlineInput = input?.IndexOfAny(['\r', '\n']) >= 0;
+        if (pixel && args["element_token"] is not null)
+            return Refuse("请使用控件标识或坐标中的一种定位方式。");
+        var singlePointClick = click && pixel
+            && args["modifier"] is null or JsonArray { Count: 0 } && args["modifiers"] is null or JsonArray { Count: 0 }
+            && args["button"]?.ToString() is null or "left" or "right" && args["action"] is null
+            && (args["count"] is null || TryGetInt(args, "count") is 1 or 2);
+
+        var reviewPoint = isMessaging && pixel && (singlePointClick || driverTool == "type_text");
         var sensitive = !routine && (
-            (target is not null && SensitiveAction.IsMatch(target))
+            (Terminals.Contains(normalizedAppKey) && driverTool is "type_text" or "set_value" or "press_key" or "hotkey")
+            || (systemTool && input is not null && SensitiveAction.IsMatch(input))
+            || (target is not null && SensitiveAction.IsMatch(target))
             || (point is not null && SensitiveAction.IsMatch(point))
             || (start is not null && SensitiveAction.IsMatch(start)) || (end is not null && SensitiveAction.IsMatch(end))
-            || (unknownPoint && (systemTool || MessagingApps.Contains(normalizedAppKey)
-                || string.IsNullOrEmpty(normalizedAppKey) || verifiedWindow is null
-                || (title is not null && SensitiveAction.IsMatch(title))))
-            || keys is "delete" or "del" or "shift+delete" or "shift+del"
-            || (submit && (systemTool || MessagingApps.Contains(normalizedAppKey)))
-            || (systemTool && input is not null && SensitiveAction.IsMatch(input))
-            || (title is not null && SensitiveAction.IsMatch(title)
-                && (submit || driverTool is "click" or "double_click" or "invoke_menu")));
-        // AlwaysAsk also prevents a prior window grant from bypassing automatic review.
-        var alwaysAsk = sensitive || unknownPoint || (!routine && (systemTool || driverTool == "invoke_menu"))
+            || (isMessaging && pixel && !reviewPoint)
+            || (unknownPoint && (systemTool
+                || (isMessaging && !reviewPoint)
+                || string.IsNullOrEmpty(normalizedAppKey)))
+            || chordInfo.IsDelete
+            || (submit && (systemTool || isMessaging))
+            || (isMessaging && hasNewlineInput));
+        var alwaysAsk = sensitive || reviewPoint
+            || unknownPoint
+            || (!routine && (systemTool || driverTool == "invoke_menu"))
             || string.IsNullOrEmpty(normalizedAppKey) || windowId is null || state is null;
 
-        var details = new List<string>();
-        if (unknownPoint) details.Add("无法识别目标控件，请核对操作位置。");
+        var facts = new List<ComputerFact>();
+        void Fact(string? label, string value) => facts.Add(new(label, value));
+        if (mayCapture) Fact("截图", "无可用控件时附带窗口截图");
+        if (unknownPoint && alwaysAsk) Fact("警告", "无法识别目标控件，请核对操作位置。");
         if (!string.IsNullOrWhiteSpace(title) && !string.Equals(title, appName, StringComparison.OrdinalIgnoreCase))
-            details.Add($"窗口　{title}");
+            Fact("窗口", title);
         if (!string.IsNullOrWhiteSpace(target) && !(click && control is not null))
-            details.Add($"目标　{target}");
+            Fact("目标", target);
         else if (args["x"] is not null && args["y"] is not null)
-            details.Add($"位置  ({args["x"]}, {args["y"]})");
+            Fact("位置", $"({args["x"]}, {args["y"]})");
         if (driverTool == "set_window_frame")
-            details.Add($"大小　{args["width"]} × {args["height"]}");
+            Fact("大小", $"{args["width"]} × {args["height"]}");
         if (driverTool == "drag")
-            details.Add($"拖动　({args["from_x"]}, {args["from_y"]}) → ({args["to_x"]}, {args["to_y"]})");
-        if (start is not null || end is not null) details.Add($"目标　{start ?? "?"} → {end ?? "?"}");
-        if (key is not null) details.Add($"按键　{key}");
-        if (input is not null) details.Add($"内容　{input}");
-        if (foreground && driverTool != "bring_to_front") details.Add("将切换到前台");
+            Fact("拖动", $"({args["from_x"]}, {args["from_y"]}) → ({args["to_x"]}, {args["to_y"]})");
+        if (start is not null || end is not null) Fact("目标", $"{start ?? "?"} → {end ?? "?"}");
+        if (key is not null) Fact("按键", key);
+        if (input is not null) Fact("输入内容", input);
+        if (foreground && driverTool != "bring_to_front") Fact("前台", "将切换到前台");
         var action = observe && TryGetBool(args, "include_screenshot") == true
             ? "截取窗口" : DisplayNameFor(driverTool, null);
 
@@ -528,28 +602,35 @@ public sealed class ComputerUseGuard
             display = $"在 {appName} 中{verb}「{control}」";
         }
 
+        var grantScope = mayCapture || TryGetBool(args, "include_screenshot") == true || driverTool == "zoom"
+            ? "capture" : observe ? "read" : "write";
         var grantKey = alwaysAsk
-            ? $"{ConversationGrantPrefix(conversationId)}once:{driverTool}:{targetPid}"
-            : $"{ConversationGrantPrefix(conversationId)}{state!.GrantId:N}:{normalizedAppKey}:{targetPid}:{windowId}";
+            ? $"{ConversationGrantPrefix(conversationId)}once:{driverTool}:{targetPid}:{windowId}"
+            : $"{ConversationGrantPrefix(conversationId)}{verifiedWindow.GrantId:N}:{normalizedAppKey}:{targetPid}:{windowId}:{grantScope}";
 
         return new ApprovalPlan(
             NeedsApproval: true,
             Refusal: null,
             GrantKey: grantKey,
             DisplayName: display,
-            Description: string.Join("\n", details),
+            Description: string.Join("\n", facts.Select(f => f.Label is null ? f.Value : $"{f.Label}　{f.Value}")),
             Capabilities: observe ? ToolCapability.Read | ToolCapability.External : ToolCapability.Write,
             AlwaysAsk: alwaysAsk,
             HumanOnly: sensitive,
             SessionOnlyGrant: true,
-            AppLabel: rawAppName ?? verifiedWindow?.AppName ?? $"PID {targetPid}",
+            AppLabel: appName,
             SanitizedArgumentsJson: args.ToJsonString(CleanJson),
             TargetPid: targetPid,
             Routine: routine && !alwaysAsk,
-            TargetWindow: verifiedWindow?.WindowId,
+            TargetWindow: verifiedWindow.WindowId,
             Foreground: foreground || driverTool == "bring_to_front",
             ElementOffset: elementOffset,
-            TargetGeneration: generation);
+            TargetGeneration: generation,
+            Facts: facts, MayCapture: mayCapture, ReviewPoint: reviewPoint)
+        {
+            Messaging = isMessaging,
+            PointClick = singlePointClick
+        };
     }
 
     /// <summary>
@@ -656,15 +737,26 @@ public sealed class ComputerUseGuard
         foreach (var item in list.EnumerateArray())
         {
             if (item.ValueKind != JsonValueKind.Object) continue;
-            if (!TryReadInt(item, "pid", out var pid) || pid <= 0) continue;
             var name = TryReadString(item, "name") ?? string.Empty;
             var launchPath = TryReadString(item, "launch_path");
-            if (name.Length > 0)
+            if (name.Length > 0 && launchPath is not null && Path.IsPathFullyQualified(launchPath)
+                && launchPath.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+                state.LaunchNames[launchPath] = name;
+            if (name.Length > 0 && TryReadInt(item, "pid", out var pid) && pid > 0)
                 state.Apps[pid] = new VerifiedApp(pid, name, launchPath);
         }
     }
 
-    private static void RecordWindows(ConversationState state, JsonElement root)
+    private static void RememberWindow(ConversationState state, VerifiedWindow window)
+    {
+        if (state.Windows.TryGetValue(window.WindowId, out var previous) && previous.Pid == window.Pid)
+        {
+            window = window with { GrantId = previous.GrantId };
+        }
+        state.Windows[window.WindowId] = window;
+    }
+
+    private static void RecordWindows(ConversationState state, JsonElement root, int? fullWindowPid = null)
     {
         JsonElement list = root.ValueKind == JsonValueKind.Array
             ? root
@@ -673,18 +765,43 @@ public sealed class ComputerUseGuard
                 : default;
         if (list.ValueKind != JsonValueKind.Array) return;
 
+        var missing = fullWindowPid is > 0
+            ? state.Windows.Values.Where(w => w.Pid == fullWindowPid).Select(w => w.WindowId).ToHashSet()
+            : null;
         foreach (var item in list.EnumerateArray())
         {
-            if (item.ValueKind != JsonValueKind.Object) continue;
-            if (!TryReadInt(item, "pid", out var pid) || pid <= 0) continue;
-            if (!TryReadLong(item, "window_id", out var wid) || wid <= 0) continue;
+            if (item.ValueKind != JsonValueKind.Object || !TryReadInt(item, "pid", out var pid) || pid <= 0
+                || !TryReadLong(item, "window_id", out var wid) || wid <= 0)
+            {
+                missing = null; // Never prune on an incomplete response.
+                continue;
+            }
+            if (pid == fullWindowPid) missing?.Remove(wid);
             var appName = TryReadString(item, "app_name") ?? TryReadString(item, "app") ?? string.Empty;
             var title = TryReadString(item, "title") ?? string.Empty;
             var minimized = item.TryGetProperty("minimized", out var min) && min.ValueKind == JsonValueKind.True;
-            state.Windows[wid] = new VerifiedWindow(pid, wid, appName, title, minimized);
+            RememberWindow(state, new VerifiedWindow(pid, wid, appName, title, minimized));
             if (appName.Length > 0)
                 state.Apps[pid] = new VerifiedApp(pid, appName, null);
         }
+        if (missing is null || fullWindowPid is not int owner) return;
+        foreach (var window in missing)
+            ForgetWindow(state, owner, window);
+    }
+
+    internal void InvalidateWindow(string? conversationId, int pid, long window)
+    {
+        if (conversationId is not null && _conversations.TryGetValue(conversationId, out var state))
+            ForgetWindow(state, pid, window);
+    }
+
+    private static void ForgetWindow(ConversationState state, int owner, long window)
+    {
+        if (state.Windows.TryGetValue(window, out var previous) && previous.Pid == owner)
+            state.Windows.TryRemove(window, out _);
+        state.Regions.TryRemove((owner, window), out _);
+        foreach (var (id, snap) in state.Snapshots)
+            if (snap.Pid == owner && snap.WindowId == window) state.Snapshots.TryRemove(id, out _);
     }
 
     private static void RecordLaunched(ConversationState state, JsonElement root)
@@ -704,6 +821,12 @@ public sealed class ComputerUseGuard
         if (root.ValueKind != JsonValueKind.Object) return;
         if (!TryReadInt(root, "pid", out var pid) || pid <= 0) return;
         if (!TryReadLong(root, "window_id", out var wid) || wid <= 0) return;
+        state.Windows.TryGetValue(wid, out var previous);
+        if (previous?.Pid != pid) previous = null;
+        var appName = TryReadString(root, "app_name") ?? previous?.AppName ?? string.Empty;
+        var title = TryReadString(root, "window_title") ?? previous?.Title ?? string.Empty;
+        RememberWindow(state, new VerifiedWindow(pid, wid, appName, title, false));
+
         var sinceStatus = TryReadString(root, "since_status");
         var sinceBase = TryReadString(root, "since");
         var isDelta = sinceStatus is "no_change" or "diff";
@@ -781,11 +904,6 @@ public sealed class ComputerUseGuard
         else if (!keepRegions)
             state.Regions.TryRemove((pid, wid), out _);
         state.Snapshots[snapshotId!] = (pid, wid, labels, centers);
-        var appName = TryReadString(root, "app_name") ?? string.Empty;
-        var title = TryReadString(root, "window_title") ?? string.Empty;
-        if (appName.Length > 0 || !state.Windows.ContainsKey(wid))
-            state.Windows[wid] = new VerifiedWindow(pid, wid, appName, title, false);
-
         // Trim oldest snapshots if a very long conversation accumulates many reads.
         if (state.Snapshots.Count > 128)
         {
@@ -823,7 +941,7 @@ public sealed class ComputerUseGuard
     private static bool IsHighImpactProcessName(string? raw)
     {
         var key = NormalizeAppKey(raw);
-        return !string.IsNullOrEmpty(key) && HighImpactProcesses.Contains(key);
+        return !string.IsNullOrEmpty(key) && (HighImpactProcesses.Contains(key) || Terminals.Contains(key));
     }
 
     private static bool LooksLikeProtectedLaunchTarget(string target)
@@ -850,8 +968,69 @@ public sealed class ComputerUseGuard
     };
 
     private static readonly Regex SensitiveAction = new(
-        @"删除|移到回收站|清空回收站|永久移除|发送|付款|支付|转账|下单|提交订单|确认购买|更改密码|修改密码|关闭防护|禁用防护|安全设置|恢复出厂|格式化磁盘|\b(delete|remove-item|erase|rmdir|send|pay|checkout|place order|transfer money|change password|disable protection|security settings)\b",
+        @"删除|移到回收站|清空回收站|永久移除|发送|发布|发表|提交|转发|确认|付款|支付|转账|下单|提交订单|确认购买|更改密码|修改密码|关闭防护|禁用防护|安全设置|恢复出厂|格式化磁盘|\b(delete|remove-item|erase|rmdir|send|post|publish|submit|forward|confirm|pay|checkout|place order|transfer money|change password|disable protection|security settings)\b",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
+
+    private readonly record struct KeyChordInfo(bool IsSubmit, bool IsAltS, bool IsDelete);
+
+    private static KeyChordInfo AnalyzeKeyChord(JsonObject args)
+    {
+        var modifiers = new HashSet<string>(StringComparer.Ordinal);
+        var primaries = new HashSet<string>(StringComparer.Ordinal);
+
+        void ConsumeToken(string? raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) return;
+            var trimmed = raw.Trim();
+            if (trimmed.Length > 1 && trimmed.Contains('+'))
+            {
+                foreach (var part in trimmed.Split('+', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                    ConsumeToken(part);
+                return;
+            }
+
+            var norm = NormalizeKeyToken(trimmed);
+            if (norm is "ctrl" or "alt" or "cmd" or "shift")
+                modifiers.Add(norm);
+            else
+                primaries.Add(norm);
+        }
+
+        if (args["modifiers"] is JsonArray mods)
+            foreach (var item in mods)
+                if (item is JsonValue v && v.TryGetValue<string>(out var s)) ConsumeToken(s);
+
+        if (args["keys"] is JsonArray keys)
+            foreach (var item in keys)
+                if (item is JsonValue v && v.TryGetValue<string>(out var s)) ConsumeToken(s);
+
+        if (TryGetString(args, "key") is { } single)
+            ConsumeToken(single);
+
+        if (primaries.Count == 0)
+            return default;
+
+        var onlyNone = modifiers.Count == 0;
+        var onlyAlt = modifiers.Count == 1 && modifiers.Contains("alt");
+        var onlyShift = modifiers.Count == 1 && modifiers.Contains("shift");
+
+        return new KeyChordInfo(
+            IsSubmit: primaries.Contains("enter"),
+            IsAltS: primaries.Contains("s") && onlyAlt,
+            IsDelete: primaries.Contains("delete") && (onlyNone || onlyShift));
+    }
+
+    private static string NormalizeKeyToken(string token) => token.ToLowerInvariant() switch
+    {
+        "control" or "ctrl" or "lctrl" or "rctrl" or "lcontrol" or "rcontrol" => "ctrl",
+        "alt" or "menu" or "option" or "lalt" or "ralt" or "lmenu" or "rmenu" => "alt",
+        "cmd" or "command" or "meta" or "win" or "lwin" or "rwin" or "super" => "cmd",
+        "shift" or "lshift" or "rshift" => "shift",
+        "enter" or "return" or "kp_enter" or "numpadenter" or "numpad_enter" => "enter",
+        "del" or "delete" => "delete",
+        "ins" or "insert" => "insert",
+        var other => other
+    };
 
     private static string ShortLabel(string value, int max = 40)
     {
@@ -859,17 +1038,19 @@ public sealed class ComputerUseGuard
         return s.Length <= max ? s : s[..(max - 1)] + "…";
     }
 
-    private static string? TryGetOsProcessName(int pid)
+    private static string? TryGetOsProcessName(int pid, out string? description)
     {
+        description = null;
+        string? name = null;
         try
         {
             using var proc = Process.GetProcessById(pid);
-            return proc.ProcessName;
+            name = proc.ProcessName;
+            description = proc.MainModule?.FileVersionInfo.FileDescription;
         }
-        catch
-        {
-            return null;
-        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException
+            or System.ComponentModel.Win32Exception or IOException or UnauthorizedAccessException or NotSupportedException) { }
+        return name;
     }
 
     private static string? ResolveOwnProcessName()
@@ -893,6 +1074,7 @@ public sealed class ComputerUseGuard
             "list_apps" => "列出桌面应用",
             "list_windows" => "列出应用窗口",
             "launch_app" => "启动桌面应用",
+            "restore_window" => "恢复应用窗口",
             "get_window_state" => "查看窗口状态",
             "verify_state" => "验证窗口状态",
             "zoom" => "局部放大截图",

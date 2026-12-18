@@ -46,12 +46,13 @@ public static class ToolDeltaBuilder
         string status,
         string? resultJson = null)
     {
+        var summary = BuildToolSummary(name, args, options, out var label);
         return new ToolCallDelta(
             id,
             name,
             status,
-            LocalToolPendingLabel(name),
-            BuildToolSummary(name, args, options),
+            label,
+            summary,
             BuildToolDetail(name, args, options, status, resultJson),
             PrettyJson(args),
             resultJson is null ? null : PrettyJson(resultJson),
@@ -88,8 +89,9 @@ public static class ToolDeltaBuilder
         }
     }
 
-    private static string? BuildToolSummary(string name, string args, LocalToolOptions? options)
+    private static string? BuildToolSummary(string name, string args, LocalToolOptions? options, out string label)
     {
+        label = LocalToolPendingLabel(name);
         if (!StreamingJson.CouldBeComplete(args) && !string.IsNullOrWhiteSpace(args))
             return name == PythonExecutionTool.ToolName ? "正在生成 Python 代码" : args;
         try
@@ -108,7 +110,14 @@ public static class ToolDeltaBuilder
                 return BrowserControlTool.DisplayNameFor(ReadString(root, "action"));
             if (ComputerUseOptions.TryStripPrefix(name, out var computerTool))
             {
+                if (computerTool == "launch_app" && root.TryGetProperty("restore_only", out var restore)
+                    && restore.ValueKind == JsonValueKind.True)
+                {
+                    computerTool = "restore_window";
+                    label = ComputerUseGuard.DisplayNameFor(computerTool, null);
+                }
                 var target = ReadString(root, "app")
+                    ?? ReadString(root, "launch_path")
                     ?? ReadString(root, "path")
                     ?? ReadString(root, "name")
                     ?? (ReadInt(root, "pid") is { } pid ? $"PID {pid}" : null);
