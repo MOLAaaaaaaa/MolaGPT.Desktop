@@ -5,7 +5,7 @@
 </p>
 
 <p align="center">
-  <strong>MolaGPT 桌面客户端</strong>
+  <strong>MolaGPT 的 Windows 桌面客户端</strong>
 </p>
 
 <p align="center">
@@ -13,37 +13,58 @@
   ·
   <a href="https://linux.do/">LINUX DO 论坛</a>
   ·
-  <a href="https://github.com/MOLAaaaaaaa/MolaGPT.Desktop/releases">下载</a>
+  <a href="https://github.com/MOLAaaaaaaa/MolaGPT.Desktop/releases/latest">下载 Windows 版</a>
+  ·
+  <a href="https://chatgpt.wljay.cn/v2/clients/">界面预览</a>
   ·
   <a href="https://github.com/MOLAaaaaaaa/MolaGPT.Mobile">MolaGPT Mobile</a>
   ·
   <a href="./LICENSE">License</a>
 </p>
 
-## 简介
+MolaGPT Desktop 支持多模型对话、文档编辑、数据分析和图像创作。你可以在标题栏切换 **Chat** 和 **Work**，选择跨设备同步的云端对话，或让本机运行的 Agent 使用桌面工具。
 
-MolaGPT Desktop 是 [MolaGPT](https://chatgpt.wljay.cn) 的 Windows 桌面客户端，基于 Avalonia 和 .NET 10 构建。将日常多模型对话、本地 Agent 与文件工具、可视化回答与画布、图像生成、角色扮演和记忆放在同一个桌面应用中。
-
-客户端分为两侧：MolaGPT Chat 是网页版对话，登录 MolaGPT 账号后使用，对话可以与网页端双向同步；MolaGPT Work 是本地对话，模型在本机的 Agent 运行环境中工作，可以调用 Python、文件、联网搜索和浏览器等本地工具。Work 一侧既可以使用 MolaGPT 账号的额度，也可以接入自己的 OpenAI、Anthropic、DeepSeek、Gemini 或 OpenAI-compatible 服务（BYOK）。
+| 模式 | 适合的任务 | 模型与数据 |
+| --- | --- | --- |
+| **MolaGPT Chat** | 跨设备对话、联网检索、用 [MolaGPT Slides](#molagpt-slides) 制作和编辑 PPT | 登录 MolaGPT 账号使用。开启同步后，可在网页、电脑和手机上继续对话 |
+| **MolaGPT Work** | 处理本地文件、运行 Python、操作浏览器或用 [Computer Use](#computer-use) 控制桌面应用 | 使用账号提供的 Work 模型，或接入自己的模型服务（BYOK）。对话和工作目录保存在本机 |
 
 ![MolaGPT Desktop 主界面](docs/images/readme/main.png)
 
+## 开始使用
+
+从 [Releases](https://github.com/MOLAaaaaaaa/MolaGPT.Desktop/releases/latest) 下载 Windows x64 安装包。支持 Windows 10 1809 及以上版本和 Windows 11。安装包内含 .NET 运行时，画布需要 Microsoft Edge WebView2 Runtime。当前安装包未签名，首次运行时 Windows SmartScreen 可能会提示。
+
+* **登录 MolaGPT 账号**后，可以查看可用模型、账号额度和用量。选择 Chat 开始对话，或切换到 Work 使用本地工具。
+* **使用自己的 API Key** 时，在「设置 → 模型服务」中添加服务，填写接口地址、API Key 和模型，然后在 Work 中选择该模型。
+
+首次使用 Work 时，按提示下载 Pi Agent 运行环境。需要运行 Python 时，在「设置 → 代码与文件」中一键配置或指定已有的解释器。Work 的工具在本机执行，模型请求会发往所选服务，可能包含任务所需的文件内容或窗口截图。
+
 ## 核心能力
 
-### MolaGPT Chat 与 MolaGPT Work
+### MolaGPT Slides
 
-标题栏中间的切换器对应两种对话方式：
+在 **Chat** 的输入框旁打开「更多工具 → 制作 PPT」，输入主题、受众和要求即可生成演示文稿。新对话中可以先选设计风格，也可以让 MolaGPT 自动选择。制作、导入和个人设计功能按账号权限开放。
 
-* **MolaGPT Chat（网页版对话）**：由 MolaGPT 服务端编排，与网页端共享对话和个性化记忆，适合日常问答，以及在 Web、移动端和桌面端之间延续工作流。
-* **MolaGPT Work（本地对话）**：Agent 循环在本机运行，模型可以按需调用本地工具。模型选择器中的「MolaGPT 本地对话」同时列出账号提供的 Work 模型和你自己配置的 BYOK 模型，两者只是计费来源不同。
+生成后，可以直接修改文字、替换图片、增删页面或填写演讲者备注。点击「让 MolaGPT 修改」时，可以选择修改**选中的元素、当前页或整份文稿**。例如，选中一页里的三段文字，要求「保留数字和单位，把每段压缩为一句话」。
 
-Work 与 BYOK 由 Pi Agent 运行环境驱动，提供 Agent 循环、上下文压缩与会话续接。运行环境与应用分开发布，首次进入 Work 时按提示下载即可。
+从侧边栏打开「我的演示文稿」，可以继续编辑已有文稿，或导入 PPTX。经常使用同一套模板时，可以将它保存为个人设计风格，下次制作时沿用其中的标识和固定装饰。
+
+编辑器支持从当前页放映、下载 PPTX，也可以在「版本记录」中恢复或单独下载历史版本。
+
+### Computer Use
+
+在「设置 → 计算机使用」中点击「下载并启用」，然后在 **Work** 中选择支持工具调用的模型。计算机使用（Beta）支持账号提供的 Work 模型和自行接入的 BYOK 模型。
+
+例如，你可以在 Word 里继续写周报，让 MolaGPT 在后台把会议纪要中的负责人和截止日期填入 Excel，再起草一封跟进邮件。[观看 30 秒演示](https://chatgpt.wljay.cn/v2/clients/assets/desktop/computer-use-v10.mp4)
+
+模型优先在后台操作目标窗口。你可以通过浮条暂停任务，手动修改后继续，也可以随时停止。识别到发送、支付等敏感操作时，即使开启了完全权限，仍会请求确认。在「设置 → 计算机使用」中可以查看操作时间、应用和结果。
 
 ### 多模型与 BYOK
 
-账号模型与 BYOK 服务在同一个模型选择器中切换，选择器会标出每个模型是否支持推理、工具调用和图片输入。也可以登录 ChatGPT 账号，使用已授权的 ChatGPT 套餐。
+Work 的模型选择器会标出每个模型是否支持推理、工具调用和图片输入。可以在账号模型与 BYOK 服务之间切换，也可以登录 ChatGPT 账号使用已授权的套餐。
 
-BYOK 服务支持 OpenAI 兼容、Anthropic、Gemini 和 OpenAI Responses 四种协议，可以独立配置接口地址、对话路径、API Key 和模型列表，适合接入官方服务、自建服务，以及 OpenRouter、New API、LiteLLM 等网关。进阶选项包括：
+BYOK 支持 OpenAI 兼容、Anthropic、Gemini 和 OpenAI Responses 四种协议，可接入官方服务、自建服务或 OpenRouter、New API、LiteLLM 等网关。选择「MolaGPT API」预设时，客户端可以通过已登录的账号获取密钥和可用模型。
 
 * 自定义请求头和请求参数覆写
 * 按模型声明上下文窗口，以及视觉、工具调用、推理和图像编辑能力
@@ -52,13 +73,17 @@ BYOK 服务支持 OpenAI 兼容、Anthropic、Gemini 和 OpenAI Responses 四种
 
 模型价格可以一键获取，也可以手动填写。每条回答下方会显示首字延迟、Token 用量、本次费用和输出速度，模型选择器旁显示当前对话的累计花费。
 
-### 对话与消息呈现
+### 对话、语音与划词
+
+* 点击输入框旁的麦克风开始**语音输入**，边说边转写。可在「设置 → 对话 → 语音输入」中选择 MolaGPT 官方服务或填写自己的豆包 API Key。
+* 在消息中选中一段文字，右键选择「**引用**」，针对这段内容继续提问。
+* 在设置中启用**划词助手**并选择模型。在其他应用中选中文字即可翻译、解释或提问，也可以在结果窗口继续对话。原文可编辑时，可以用译文替换选区。
 
 消息内容支持常用 Markdown 结构，包括标题、列表、引用、表格、分隔线和链接。代码块带有语法高亮，LaTeX 公式可直接在会话中渲染，图片附件、生成图片和工作目录中的图片可以打开预览。
 
 思考过程和工具调用会显示当前状态、输入摘要、结果和错误信息，完成的思考过程可以设为自动收起。流式输出可以选择开启逐字渐显的动画效果。
 
-对话在本地保存，支持重试、停止生成、编辑提问和回答、续写回答，重新生成后可以在不同的回答版本之间切换，也可以从任意一条消息处建立分支对话。新对话会自动生成标题；回答完成后还可以按「文本替换」中的规则（支持正则）自动处理文字。
+可以编辑提问和回答、停止生成、续写或重试，在不同回答版本之间切换，也可以从任意一条消息建立分支对话。新对话会自动生成标题。回答完成后还可以按「文本替换」中的规则自动处理文字，支持正则表达式。
 
 侧边栏支持按标题和消息内容搜索对话，本地对话和云端对话均可搜索。发送前可以裁剪或标注图片附件。
 
@@ -88,22 +113,22 @@ BYOK 服务支持 OpenAI 兼容、Anthropic、Gemini 和 OpenAI Responses 四种
 
 * 运行 Python 代码，清洗数据、绘制图表，生成 Excel、Word、PDF 或 PowerPoint 文件
 * 用 Read、Glob、Grep 读取、查找和搜索本地文件
-* 联网搜索和阅读网页，并在回答中标注引用来源
+* 联网搜索和阅读网页，并在回答中标注引用来源。模型服务支持内置搜索时，可按对话选择搜索来源
 * 调用图像生成与图像编辑服务
 * 借助视觉模型理解图片，让不支持图片输入的模型也能看图
 * 调用 MCP 服务器（Streamable HTTP）提供的外部工具
 
 Python 执行可以在设置中一键配置独立的 Python 运行环境，也可以指定自己的解释器，并设置超时、输出上限、是否允许联网，以及导入与路径的放行、拦截规则。
 
-长对话的上下文占用显示在输入框右下角，可以手动压缩，接近上限时也会自动压缩，压缩后对话可以继续进行。
+在「设置 → 任务与子 Agent」中，可以让模型把相互独立的任务分给子 Agent，也可以设置后台任务结束后是否自动继续回答。输入框右下角显示上下文占用，支持手动压缩，接近上限时也会自动压缩。
 
 ![联网搜索与引用来源](docs/images/readme/search.png)
 
 ### 权限与审批
 
-写入类工具只能作用于当前对话的工作目录；只读工具在工作目录内自动放行，读取目录以外的文件时逐次询问，并可以按文件夹或磁盘记住。涉及本地执行、网络访问、图像服务或 MCP 的操作会进入审批流程，也可以按工具单独设置。
+在 Work 输入框左下角切换按需审批、自动审批和完全权限。自动审批使用单独配置的审批模型，未设置时转为人工确认。可在「设置 → 权限与审批」中按工具调整权限，查看和撤销「始终允许」的授权。
 
-输入框中可以切换按需审批、自动审批和完全权限模式。自动审批使用单独配置的审批模型；未设置时转为人工确认。也可以按工具设置权限，破坏性操作和 Python 包安装仍然需要确认。所有「始终允许」的授权都列在设置中，可以随时撤销。
+**完全权限仅在本次启动期间有效**，允许工具读写工作目录以外的文件、运行代码和操作应用。删除或覆盖文件、安装 Python 包、浏览器下载及识别出的敏感操作仍需确认。
 
 ### 浏览器使用
 
@@ -123,7 +148,7 @@ Python 执行可以在设置中一键配置独立的 Python 运行环境，也�
 * Excel 工作簿读取与生成
 * PowerPoint 演示文稿处理
 * 网页内容提取与 Markdown 转换
-* 浏览器操作
+* 浏览器操作与 Windows 应用操作
 
 设置中的技能页可以启用或停用内置 Skills，也可以导入包含 `SKILL.md` 的 ZIP 压缩包，或从技能目录加载自己的 Skill。Skill 需要模型能读取本地文件，开启 Python 执行或文件读取后才会生效；导入的 Skill 保存在当前 Windows 用户的数据目录中。
 
@@ -163,47 +188,13 @@ MolaGPT Work 带有本地记忆系统。它会从对话中整理值得长期保�
 
 ### 设置与通知
 
-设置按「常规、个性化、模型、工具、安全与远程」分组，账号页单独放在最上方，顶部的搜索框可以直接定位到具体设置项。
+在设置顶部搜索功能名称即可定位到对应选项，例如「划词助手」「联网搜索」或「计算机使用」。账号页提供资料库入口，可在浏览器中打开。
 
 ![设置](docs/images/readme/settings.png)
 
 应用内的提示统一以横幅呈现，下载、同步等进度会在同一条横幅上原地更新；只有回答在后台完成时才会发送 Windows 系统通知。关闭窗口时可以选择最小化到系统托盘。
 
 界面支持跟随系统、浅色和深色三种主题，以及 80%、100%、120%、140% 的文字大小，并适配 Windows 高 DPI 缩放。
-
-## 使用场景
-
-* 在 MolaGPT 账号模型和自己的 API 之间按任务切换，并随时看到每次回答的用量和费用。
-* 让模型阅读本地的代码仓库或文档目录，梳理结构、查找实现位置或分析问题。
-* 用 Python 清洗数据、绘制图表，生成 Excel、Word、PDF 或 PowerPoint 文件。
-* 让模型直接在回答里画出函数图像、图表和数据表，或在画布中写一个可以运行的小工具页面。
-* 结合图片、文件、网页和带引用来源的联网搜索完成研究、写作或资料整理。
-* 让模型在自己的浏览器里完成查询、填表、跨页收集信息等操作。
-* 导入角色卡，在氛围模式中进行带世界书和故事记忆的角色扮演。
-* 通过图像工作台生成或编辑图片，并在后续对话中继续使用结果。
-* 在手机或网页端继续本机对话、处理工具审批，也可以在手机上查看和控制 Claude Code 或 Codex 会话。
-
-## 开始使用
-
-### 安装
-
-从 [Releases](https://github.com/MOLAaaaaaaa/MolaGPT.Desktop/releases) 下载 Windows x64 安装包并完成安装。MolaGPT Desktop 支持 Windows 10（1809 及以上）和 Windows 11，请注意首次启动时 Windows SmartScreen 可能出现提示，这是正常的。
-
-首次启动后，可以选择以下任一方式开始：
-
-1. 登录 MolaGPT 账号，直接使用账号中的模型、额度和同步能力。
-2. 在「设置 → 模型服务」中添加自己的对话服务，填写接口地址、API Key 和模型。
-3. 切换到 MolaGPT Work 时，按提示下载 Agent 运行环境；需要运行 Python 时，在「设置 → 代码与文件」中一键配置 Python 运行环境。
-
-画布依赖 Microsoft Edge WebView2 Runtime.
-
-### MolaGPT 账号模式
-
-登录账号后，客户端会自动发现可用模型，并展示额度、今日用量和各模型用量。MolaGPT Chat 对话可以与网页端双向同步，Work 与 BYOK 对话不参与同步。账号模式适合希望直接使用 MolaGPT 服务、并在 Web、移动端和桌面端之间延续工作流的用户。
-
-### BYOK 模式
-
-BYOK 模式适合已有第三方模型服务账号，或希望连接自建模型服务和代理网关的用户。请求会直接发送到配置的服务端点，Agent 循环在本机运行，MolaGPT Desktop 负责本地对话、流式解析、工具编排和界面呈现。
 
 ## 本地数据
 
@@ -254,7 +245,7 @@ src/
 
 ## 构建
 
-需要安装 .NET 10 SDK。
+客户端基于 Avalonia 和 .NET 10 构建。安装 .NET 10 SDK 后，在仓库根目录运行以下命令。
 
 ```powershell
 dotnet restore .\MolaGPT.Desktop.sln
@@ -262,7 +253,7 @@ dotnet build .\MolaGPT.Desktop.sln -c Debug
 dotnet run --project .\src\MolaGPT.App -c Debug
 ```
 
-Work 与 BYOK 所需的 Agent 运行环境由应用在首次进入 Work 时下载，Python 运行环境可以在设置中一键配置，两者都不需要在本地构建。
+Pi Agent 和 Python 运行环境均可在客户端内下载，无需自行构建。
 
 ## 许可证
 
