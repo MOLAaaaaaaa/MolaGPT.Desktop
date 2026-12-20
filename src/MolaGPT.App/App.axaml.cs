@@ -142,6 +142,9 @@ public partial class App : Application
             main.Composer.RefreshConversationRunAsync = cloudSync.RefreshConversationRunAsync;
             main.Composer.StreamRunLog = message => DiagnosticLog.Write("stream-run", message);
             main.Composer.IsCloudSyncEnabled = () => cloudSync.IsCloudSyncEnabled;
+            main.Composer.LoadThinking = cloudSync.GetThinking;
+            main.Composer.SaveThinking = cloudSync.SaveThinking;
+            main.Composer.RestoreOfficialThinking();
             main.Composer.BuildCloudMessageJson = CloudSyncService.ToCloudMessageJson;
             main.Composer.ReloadConversationListAsync = () => main.ConversationList.ReloadAsync();
             main.Composer.ResponsePostProcessingFailed += message =>
@@ -174,7 +177,11 @@ public partial class App : Application
                 Dispatcher.UIThread.Post(() => _ = main.ConversationList.ReloadAsync(), DispatcherPriority.Background);
             cloudSync.ListSynchronized += (_, _) =>
                 Dispatcher.UIThread.Post(
-                    () => _ = RefreshActiveCloudConversationAsync(cloudSync, main),
+                    () =>
+                    {
+                        main.Composer.RestoreOfficialThinking();
+                        _ = RefreshActiveCloudConversationAsync(cloudSync, main);
+                    },
                     DispatcherPriority.Background);
             cloudSync.StatusChanged += (_, status) =>
             {

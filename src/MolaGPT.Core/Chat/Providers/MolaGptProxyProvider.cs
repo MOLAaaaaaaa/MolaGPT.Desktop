@@ -101,7 +101,7 @@ public sealed class MolaGptProxyProvider : IChatProvider
                 SupportsThinking: supportsThinking,
                 SupportsReasoningEffort: supportsReasoning,
                 SupportsToolCalling: true,
-                ThinkingConfig: ReadQwenReasoningConfig(cfg)) { MolaGptModelKey = configKey });
+                ThinkingConfig: ReadOfficialReasoningConfig(cfg)) { MolaGptModelKey = configKey });
             apiMap[modelName] = apiUrl;
         }
 
@@ -164,6 +164,21 @@ public sealed class MolaGptProxyProvider : IChatProvider
         return list;
     }
 
+    private static ThinkingConfig? ReadOfficialReasoningConfig(JsonObject cfg)
+    {
+        if (cfg["supportsReasoningEffort"]?.GetValue<bool>() != true) return null;
+        var levels = cfg["reasoningEffortLevels"] is JsonArray configured
+            ? ThinkingEffortLevels.Normalize(configured.Select(level => level?.GetValue<string>() ?? ""))
+                .Where(level => level != "none").ToArray()
+            : [];
+        var effort = cfg["defaultReasoningEffort"]?.GetValue<string>()?.Trim().ToLowerInvariant();
+        var kind = cfg["reasoningToggleAdapter"]?.GetValue<string>() == "qwen_enable_thinking"
+            ? ThinkingParamKind.QwenReasoningEffort : ThinkingParamKind.OpenAiReasoningEffort;
+        return new ThinkingConfig(kind, EffortLevels: levels,
+            DefaultEffort: effort == "none" || levels.Contains(effort) ? effort : null,
+            Mandatory: cfg["supportsThinking"]?.GetValue<bool>() != true);
+    }
+
     private static ThinkingConfig? ReadQwenReasoningConfig(JsonObject cfg)
     {
         if (cfg["supportsReasoningEffort"]?.GetValue<bool>() != true
@@ -171,14 +186,7 @@ public sealed class MolaGptProxyProvider : IChatProvider
             || cfg["reasoningToggleAdapter"]?.GetValue<string>() != "qwen_enable_thinking")
             return null;
 
-        // The thinking toggle already represents "none".
-        var levels = cfg["reasoningEffortLevels"] is JsonArray configured
-            ? ThinkingEffortLevels.Normalize(configured.Select(level => level?.GetValue<string>() ?? ""))
-                .Where(level => level != "none").ToArray()
-            : [];
-        var defaultEffort = cfg["defaultReasoningEffort"]?.GetValue<string>()?.Trim().ToLowerInvariant();
-        return new ThinkingConfig(ThinkingParamKind.QwenReasoningEffort,
-            EffortLevels: levels, DefaultEffort: levels.Contains(defaultEffort) ? defaultEffort : null);
+        return ReadOfficialReasoningConfig(cfg);
     }
 
     private static ThinkingConfig? BuildLocalToolsThinkingConfig(

@@ -323,7 +323,7 @@
                     <StackPanel MinWidth="230">
                       <TextBlock Text="{Binding ReasoningControlTitle}" FontWeight="SemiBold" FontSize="13" Margin="0,0,0,8" />
                       <ListBox ItemsSource="{Binding AvailableEffortLevels}"
-                               SelectedItem="{Binding ReasoningEffort, Mode=TwoWay}"
+                               SelectedItem="{Binding SelectedReasoningEffort, Mode=TwoWay}"
                                IsVisible="{Binding IsEffortComboVisible}"
                                Classes="chiplist">
                         <ListBox.ItemsPanel>

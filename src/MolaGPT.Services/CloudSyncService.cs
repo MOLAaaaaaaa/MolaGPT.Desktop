@@ -607,6 +607,7 @@ public sealed class CloudSyncService
                 if (hasMessages && updated > 0 && updated < existing.UpdatedAt && string.IsNullOrWhiteSpace(fetchedRev)) return false;
                 if (version.Changes == CloudChanges.None)
                     row = ToLocalConversation(conversationId, metadata, existing);
+                KeepNewerThinking(metadata, GetThinking(conversationId));
                 changes[CloudMetadataKey(conversationId)] = metadata.ToJsonString(JsonOptions);
                 changes[ConversationSyncKey(conversationId)] = metadata["updated_at"]?.GetValue<string>()
                     ?? metadata["time"]?.GetValue<string>() ?? DateTimeOffset.UtcNow.ToString("O");
@@ -685,6 +686,7 @@ public sealed class CloudSyncService
                 return false;
 
             var metadata = detail["metadata"] as JsonObject ?? new JsonObject { ["id"] = conversationId };
+            KeepNewerThinking(metadata, GetThinking(conversationId));
             var row = ToLocalConversation(conversationId, metadata, existing?.Row);
             var changes = new Dictionary<string, string?>
             {
@@ -698,7 +700,7 @@ public sealed class CloudSyncService
                 changes[ContentRevKey(conversationId)] = fetchedRev;
             var incoming = ToLocalMessages(conversationId, messages).ToArray();
             var applied = ApplyCloudSnapshot(generation, conversationId, existing?.Revision, row, incoming, changes,
-                detailCts.Token, CloudChanges.None);
+                detailCts.Token, existing?.Changes ?? CloudChanges.None);
             if (applied) LocalConversationsChanged?.Invoke(this, EventArgs.Empty);
             return applied;
         }
@@ -911,6 +913,7 @@ public sealed class CloudSyncService
                     var (mergedCloudMessages, needsReupload) = MergeCloudConflictMessages(latestMessages, upload.Messages, targetRunId);
                     if (!needsReupload || string.IsNullOrEmpty(latestRev)) break;
                     preserveLocalChanges |= !JsonNode.DeepEquals(mergedCloudMessages, upload.Messages);
+                    KeepNewerThinking(latestMeta, upload.Metadata["thinking"] as JsonObject);
                     rebasedUpload = upload with { Metadata = latestMeta, Messages = mergedCloudMessages, BaseContentRev = latestRev };
                     continue;
                 }
@@ -1263,11 +1266,13 @@ public sealed class CloudSyncService
         if (sendMessages && messages.Count == 0) return null;
         if (_conversations.GetCloudRevision(row.Id) != version.Revision) return null;
         var uploadRow = messages.Count > 0 ? EnsureGeneratedTitle(row, messages) : row;
-        var storedRev = _settings.Get(ContentRevKey(row.Id));
+        var metadata = ToCloudMetadata(uploadRow);
+        var storedRev = !sendMessages && metadata["content_rev"] is JsonValue remoteRev
+            ? remoteRev.GetValue<string>() : _settings.Get(ContentRevKey(row.Id));
         string? baseContentRev = !string.IsNullOrWhiteSpace(storedRev)
             ? storedRev
             : (string.IsNullOrWhiteSpace(version.SyncTimestamp) ? string.Empty : null);
-        return new ConversationUpload(version, uploadRow, ToCloudMetadata(uploadRow),
+        return new ConversationUpload(version, uploadRow, metadata,
             sendMessages ? ToCloudMessages(messages) : new JsonArray(), baseContentRev);
     }
 
@@ -1332,7 +1337,20 @@ public sealed class CloudSyncService
             var contentRevChanged = !string.IsNullOrWhiteSpace(serverContentRev)
                 && !string.IsNullOrWhiteSpace(localContentRev)
                 && !string.Equals(serverContentRev, localContentRev, StringComparison.Ordinal);
-            if (HasNewerLocalMetadata(existing, serverUpdatedAt) && !contentRevChanged) continue;
+            if (HasNewerLocalMetadata(existing, serverUpdatedAt) && !contentRevChanged)
+            {
+                if (existing?.DeletedAt is null && metadata["thinking"] is JsonObject preference)
+                {
+                    var local = LoadCloudMetadata(id) ?? new JsonObject();
+                    if ((preference["updated_at"]?.GetValue<long>() ?? 0) > (local["thinking"]?["updated_at"]?.GetValue<long>() ?? 0))
+                    {
+                        local["thinking"] = preference.DeepClone();
+                        ApplyCloudSnapshot(sessionGeneration, id, version?.Revision, null, null,
+                            new Dictionary<string, string?> { [CloudMetadataKey(id)] = local.ToJsonString(JsonOptions) }, ct, CloudChanges.None);
+                    }
+                }
+                continue;
+            }
 
             var shouldRefreshDetail = existing is { DeletedAt: null }
                 && (serverUpdatedAt > existing.UpdatedAt || contentRevChanged)
@@ -2615,9 +2633,19 @@ public sealed class CloudSyncService
                 {
                     var metaToSave = metadata ?? (upload.Metadata.DeepClone() as JsonObject ?? new JsonObject());
                     if (!string.IsNullOrWhiteSpace(itemRev)) metaToSave["content_rev"] = itemRev;
-                    if (ApplyCloudSnapshot(generation, id, version.Revision, upload.UpdatedRow, null,
-                            CloudMetadataChanges(id, metaToSave, syncTimestamp, itemRev), ct, CloudChanges.None))
-                        confirmed.Add(upload.Row);
+                    var settings = CloudMetadataChanges(id, metaToSave, syncTimestamp, upload.Messages.Count > 0 ? itemRev : null);
+                    var acceptedRow = upload.UpdatedRow;
+                    if (upload.Messages.Count == 0 && metadata is not null)
+                    {
+                        // A metadata acknowledgement does not mean the local message body is current.
+                        var serverRev = metadata["content_rev"]?.GetValue<string>();
+                        if (serverRev is not null && serverRev != _settings.Get(ContentRevKey(id)))
+                            settings[DetailRefreshKey(id)] = syncTimestamp;
+                        if (version.Changes == CloudChanges.Thinking)
+                            acceptedRow = ToLocalConversation(id, metadata, version.Row);
+                    }
+                    if (ApplyCloudSnapshot(generation, id, version.Revision, acceptedRow, null, settings, ct, CloudChanges.None))
+                        confirmed.Add(acceptedRow ?? upload.Row);
                     continue;
                 }
                 if (itemStatus == "deleted")
@@ -2629,6 +2657,17 @@ public sealed class CloudSyncService
                 }
                 if (itemStatus == "conflict")
                 {
+                    if (upload.Messages.Count == 0 && metadata?["content_rev"] is JsonValue latestRev)
+                    {
+                        // Rebase only the metadata precondition. Keep the body revision and pending edits intact.
+                        var local = upload.Metadata.DeepClone().AsObject();
+                        local["content_rev"] = latestRev.DeepClone();
+                        KeepNewerThinking(local, metadata["thinking"] as JsonObject);
+                        ApplyCloudSnapshot(generation, id, version.Revision, null, null,
+                            new Dictionary<string, string?> { [CloudMetadataKey(id)] = local.ToJsonString(JsonOptions) }, ct);
+                        missing++;
+                        continue;
+                    }
                     var detail = await FetchConversationAsync(jwt, id, ct).ConfigureAwait(false);
                     var remoteMeta = detail?["metadata"] as JsonObject;
                     var remoteBody = detail?["messages"] as JsonArray;
@@ -2699,7 +2738,8 @@ public sealed class CloudSyncService
         public JsonObject ToPayload()
         {
             var payload = new JsonObject { ["metadata"] = Metadata.DeepClone(), ["messages"] = Messages.DeepClone() };
-            if (BaseContentRev is not null) payload["base_content_rev"] = BaseContentRev;
+            if (Messages.Count == 0 && Version.Changes == CloudChanges.Thinking) payload["thinking_only"] = true;
+            else if (BaseContentRev is not null) payload["base_content_rev"] = BaseContentRev;
             return payload;
         }
     }
@@ -2714,8 +2754,9 @@ public sealed class CloudSyncService
         [TitleGeneratedKey(id)] = null
     };
 
-    private static Dictionary<string, string?> CloudMetadataChanges(string id, JsonObject metadata, string syncTimestamp, string? contentRev = null)
+    private Dictionary<string, string?> CloudMetadataChanges(string id, JsonObject metadata, string syncTimestamp, string? contentRev = null)
     {
+        KeepNewerThinking(metadata, GetThinking(id));
         var dict = new Dictionary<string, string?>
         {
             [ConversationSyncKey(id)] = syncTimestamp,
@@ -2727,6 +2768,37 @@ public sealed class CloudSyncService
     }
 
     private static string ContentRevKey(string conversationId) => ConversationContentRevPrefix + conversationId;
+
+    private static void KeepNewerThinking(JsonObject metadata, JsonObject? candidate)
+    {
+        if (candidate is not null && (candidate["updated_at"]?.GetValue<long>() ?? 0) >
+            (metadata["thinking"]?["updated_at"]?.GetValue<long>() ?? 0))
+            metadata["thinking"] = candidate.DeepClone();
+    }
+
+    public JsonObject? GetThinking(string id) => LoadCloudMetadata(id)?["thinking"] as JsonObject;
+
+    public void SaveThinking(string id, JsonObject preference)
+    {
+        var metadata = LoadCloudMetadata(id) ?? new JsonObject();
+        var stamp = preference["updated_at"]!.GetValue<long>();
+        if (stamp <= (metadata["thinking"]?["updated_at"]?.GetValue<long>() ?? 0)) return;
+        metadata["thinking"] = preference.DeepClone();
+        _conversations.SaveThinkingMetadata(id, CloudMetadataKey(id), metadata.ToJsonString(JsonOptions));
+        _ = SyncThinkingAsync(Interlocked.Increment(ref _thinkingChange), _auth.SessionGeneration);
+    }
+
+    private int _thinkingChange;
+
+    private async Task SyncThinkingAsync(int change, long generation)
+    {
+        await Task.Delay(1000).ConfigureAwait(false);
+        if (change != Volatile.Read(ref _thinkingChange) || generation != _auth.SessionGeneration) return;
+        await _syncGate.WaitAsync().ConfigureAwait(false);
+        _syncGate.Release();
+        if (change == Volatile.Read(ref _thinkingChange) && generation == _auth.SessionGeneration)
+            await TryPeriodicSyncAsync(CancellationToken.None, publishStatus: false, userInitiated: false).ConfigureAwait(false);
+    }
 
     private JsonObject? LoadCloudMetadata(string conversationId)
     {

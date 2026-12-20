@@ -380,6 +380,19 @@ public sealed class ConversationRepository
         ConversationChanged?.Invoke(id);
     }
 
+    public void SaveThinkingMetadata(string id, string key, string value)
+    {
+        using var conn = _db.Open();
+        using var tx = conn.BeginTransaction();
+        if (conn.Execute("""
+            UPDATE conversations SET cloud_revision = hex(randomblob(16)), cloud_pending = (COALESCE(cloud_pending, 0) & 3) | @thinking
+            WHERE id = @id AND provider_id = @provider AND deleted_at IS NULL
+            """, new { id, thinking = (int)CloudChanges.Thinking, provider = MolaGptProviderIds.Proxy }, tx) == 0) return;
+        SettingsRepository.WriteValue(conn, tx, key, value);
+        tx.Commit();
+        ConversationChanged?.Invoke(id);
+    }
+
     public bool TouchActive(string id, long timestampMs)
     {
         using var conn = _db.Open();

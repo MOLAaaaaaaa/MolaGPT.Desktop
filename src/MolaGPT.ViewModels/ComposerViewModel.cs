@@ -266,7 +266,11 @@ public sealed partial class ComposerViewModel : ObservableObject
                 SendCommand.NotifyCanExecuteChanged();
                 RetryCommand.NotifyCanExecuteChanged();
                 ContinueCommand.NotifyCanExecuteChanged();
-                if (!_chat.IsConversationLoading) ScheduleTasksAfterNavigation();
+                if (!_chat.IsConversationLoading)
+                {
+                    RestoreOfficialThinking();
+                    ScheduleTasksAfterNavigation();
+                }
             }
             if (e.PropertyName == nameof(ChatViewModel.ActivePersona))
             {
@@ -283,6 +287,11 @@ public sealed partial class ComposerViewModel : ObservableObject
                 ArtifactReferences.Clear();
                 Quote = null;
                 _pendingMemoryOverride = null;
+                if (_chat.ConversationId is null)
+                {
+                    _draftThinking = null;
+                    RestoreOfficialThinking();
+                }
                 OnPropertyChanged(nameof(IsMemoryChipVisible));
                 OnPropertyChanged(nameof(MemoryOnForConversation));
             }
@@ -332,7 +341,8 @@ public sealed partial class ComposerViewModel : ObservableObject
                 // if still valid → fall back to first available level.
                 var newLevels = AvailableEffortLevels;
                 var modelDefault = _chat.ActiveModel?.ThinkingConfig?.DefaultEffort;
-                if (!string.IsNullOrEmpty(modelDefault) && newLevels.Contains(modelDefault))
+                if (_chat.ActiveProvider?.Kind == ProviderKind.MolaGptProxy) RestoreOfficialThinking();
+                else if (!string.IsNullOrEmpty(modelDefault) && newLevels.Contains(modelDefault))
                     ReasoningEffort = modelDefault!;
                 else if (!newLevels.Contains(ReasoningEffort))
                     ReasoningEffort = newLevels.FirstOrDefault() ?? "medium";
@@ -563,6 +573,53 @@ public sealed partial class ComposerViewModel : ObservableObject
         || IsThinkingForcedByBuiltinSearch
         || (IsThinkingVisible ? EnableThinking : _chat.ActiveModel?.SupportsReasoningEffort == true);
 
+    public Func<string, JsonObject?>? LoadThinking { get; set; }
+    public Action<string, JsonObject>? SaveThinking { get; set; }
+    private JsonObject? _draftThinking;
+
+    public void RestoreOfficialThinking()
+    {
+        if (_chat.ActiveProvider?.Kind != ProviderKind.MolaGptProxy || _chat.ActiveModel is not { } model
+            || _chat.IsConversationLoading || SlidesMode is not null) return;
+        var saved = _chat.ConversationId is { } id ? LoadThinking?.Invoke(id) : _draftThinking;
+        var fallback = model.ThinkingConfig?.DefaultEffort;
+        EnableThinking = IsThinkingMandatory || (IsThinkingVisible &&
+            (saved?["enabled"]?.GetValue<bool>() ?? (model.SupportsReasoningEffort && fallback is not (null or "none"))));
+        if (!model.SupportsReasoningEffort) return;
+        var requested = saved?["effort"]?.GetValue<string>();
+        var levels = AvailableEffortLevels;
+        ReasoningEffort = requested != null && levels.Contains(requested) ? requested
+            : fallback != null && levels.Contains(fallback) ? fallback
+            : levels.FirstOrDefault(level => level != "none") ?? "medium";
+    }
+
+    private void RememberOfficialThinking()
+    {
+        if (_chat.ActiveProvider?.Kind != ProviderKind.MolaGptProxy || _chat.IsConversationLoading) return;
+        var id = _chat.ConversationId;
+        var previous = id is null ? _draftThinking : LoadThinking?.Invoke(id);
+        var choice = new JsonObject
+        {
+            ["enabled"] = IsThinkingEnabled,
+            ["effort"] = _chat.ActiveModel?.SupportsReasoningEffort == true ? ReasoningEffort : previous?["effort"]?.GetValue<string>(),
+            ["updated_at"] = Math.Max(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                (previous?["updated_at"]?.GetValue<long>() ?? 0) + 1)
+        };
+        if (id is null) _draftThinking = choice;
+        else SaveThinking?.Invoke(id, choice);
+    }
+
+    public string SelectedReasoningEffort
+    {
+        get => ReasoningEffort;
+        set
+        {
+            if (string.IsNullOrEmpty(value) || value == ReasoningEffort || !AvailableEffortLevels.Contains(value)) return;
+            ReasoningEffort = value;
+            RememberOfficialThinking();
+        }
+    }
+
     public bool IsThinkingToggleChecked
     {
         get => EnableThinking || IsThinkingForcedByBuiltinSearch;
@@ -573,7 +630,9 @@ public sealed partial class ComposerViewModel : ObservableObject
                 OnPropertyChanged(nameof(IsThinkingToggleChecked));
                 return;
             }
+            if (EnableThinking == value) return;
             EnableThinking = value;
+            RememberOfficialThinking();
         }
     }
 
@@ -682,6 +741,7 @@ public sealed partial class ComposerViewModel : ObservableObject
         _slidesConversation = null;
         _slidesModels = null;
         SlidesModeLabel = "制作 PPT";
+        RestoreOfficialThinking();
         RaiseSlidesStateChanged();
     }
 
@@ -1064,6 +1124,7 @@ public sealed partial class ComposerViewModel : ObservableObject
         var artifactReferences = isDirect ? new List<ArtifactReferenceViewModel>() : ArtifactReferences.ToList();
         // Read before ConversationId changes: a new conversation clears the quote.
         var quote = isDirect ? null : Quote;
+        var draftThinking = _chat.ConversationId is null ? _draftThinking : null;
         _chat.ConversationId = conversationId;
         var userText = isDirect
             ? directPrompt!
@@ -1078,6 +1139,11 @@ public sealed partial class ComposerViewModel : ObservableObject
             return Task.CompletedTask;
         })) return;
 
+        if (draftThinking is not null && provider.Kind == ProviderKind.MolaGptProxy)
+        {
+            SaveThinking?.Invoke(conversationId, draftThinking);
+            _draftThinking = null;
+        }
         var userMsg = _chat.Messages.LastOrDefault(m => m.Role == ChatMessage.RoleUser);
         var assistantMsg = _chat.BeginAssistantMessage();
         var isOfficial = provider is MolaGptProxyProvider;
@@ -3097,6 +3163,7 @@ public sealed partial class ComposerViewModel : ObservableObject
 
     partial void OnReasoningEffortChanged(string value)
     {
+        OnPropertyChanged(nameof(SelectedReasoningEffort));
         OnPropertyChanged(nameof(ReasoningEffortLabel));
         OnPropertyChanged(nameof(ReasoningControlLabel));
         PersistRoleOptions();
