@@ -2,6 +2,7 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using MolaGPT.Core.Chat;
 using MolaGPT.Core.Chat.Tasks;
+using MolaGPT.Core.Chat.Tools;
 using MolaGPT.Core.Models;
 using MolaGPT.ViewModels.Services;
 
@@ -74,6 +75,7 @@ public sealed partial class MainViewModel : ObservableObject
     public Func<string, CancellationToken, Task<bool>>? EnsureConversationDetailAsync { get; set; }
 
     private readonly BackgroundStreamService? _backgroundStreams;
+    private readonly UserQuestionService? _userQuestions;
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(HasAccountSecurityStatus))]
     private string? _accountSecurityStatus;
@@ -85,7 +87,9 @@ public sealed partial class MainViewModel : ObservableObject
         ComposerViewModel composer,
         SettingsViewModel settings,
         PersonaListViewModel personas,
-        BackgroundStreamService? backgroundStreams = null)
+        BackgroundStreamService? backgroundStreams = null,
+        UserQuestionService? userQuestions = null,
+        Action<Action>? uiDispatch = null)
     {
         _conversationList = conversationList;
         _chat = chat;
@@ -93,8 +97,21 @@ public sealed partial class MainViewModel : ObservableObject
         _settings = settings;
         _personas = personas;
         _backgroundStreams = backgroundStreams;
+        _userQuestions = userQuestions;
         _chat.AutoCollapseThinking = _settings.AutoCollapseThinking;
         _chat.CodeFenceKinds = _settings.CodeFenceKinds;
+
+        if (_userQuestions is not null)
+        {
+            void RefreshAwaiting(string conversationId) => _conversationList.SetAwaitingQuestion(
+                conversationId, _userQuestions.GetPendingCount(conversationId) > 0);
+            _userQuestions.Changed += change =>
+            {
+                if (uiDispatch is not null) uiDispatch(() => RefreshAwaiting(change.ConversationId));
+                else RefreshAwaiting(change.ConversationId);
+            };
+            foreach (var pending in _userQuestions.Snapshot()) RefreshAwaiting(pending.ConversationId);
+        }
 
         _conversationList.ConversationSelected += async (_, id) =>
         {
@@ -106,6 +123,9 @@ public sealed partial class MainViewModel : ObservableObject
             // A deleted conversation's tasks have nowhere to report to.
             foreach (var id in ids)
             {
+                // Deleting a conversation is a cancellation even if its stream record
+                // has already detached; never leave a timer delegating to deleted work.
+                _userQuestions?.CancelConversation(id);
                 Composer.StopConversation(id);
                 Chat.Tasks?.StopConversation(id);
             }

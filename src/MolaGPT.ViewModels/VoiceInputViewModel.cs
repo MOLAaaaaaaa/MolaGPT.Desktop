@@ -128,7 +128,8 @@ public sealed partial class VoiceInputViewModel : ObservableObject
     public bool CanStart => Phase == VoicePhase.Idle && !_capturing && !_locked && !_suspended && !_chat.IsConversationLoading;
 
     /// <summary>While a reply streams, every way of ending a take only fills the box.</summary>
-    public bool CanSendNow => Phase == VoicePhase.Recording && _run?.Target.Streaming == false && !_composer.IsSending;
+    public bool CanSendNow => Phase == VoicePhase.Recording && _run?.Target.Streaming == false
+        && !_composer.IsSending && !_composer.IsWaitingForAnswer;
 
     public string SetupAllowanceText => VoiceText.Allowance(_settings.IsLoggedIn, _settings.AccountStatus?.Voice);
     public bool NeedsLogin => !_settings.IsLoggedIn;
@@ -344,7 +345,7 @@ public sealed partial class VoiceInputViewModel : ObservableObject
     private void End(bool send)
     {
         if (_run is not { } run || Phase != VoicePhase.Recording) return;
-        run.SendRequested = send && !_composer.IsSending;
+        run.SendRequested = send && !_composer.IsSending && !_composer.IsWaitingForAnswer;
         run.Control.Stop();
         Phase = VoicePhase.Recognizing;
     }
@@ -403,7 +404,7 @@ public sealed partial class VoiceInputViewModel : ObservableObject
         _composer.Text = Merge(current, start, end, text, out var caret);
         CaretRequested?.Invoke(caret);
 
-        if (!send || draftChanged || t.Streaming || _composer.IsSending
+        if (!send || draftChanged || t.Streaming || _composer.IsSending || _composer.IsWaitingForAnswer
             || t.ProviderId != _chat.ActiveProvider?.Id || t.ModelId != _chat.ActiveModel?.Id
             || t.Quote != _composer.Quote
             || !t.Attachments.SequenceEqual(_composer.Attachments)
@@ -597,7 +598,7 @@ public sealed partial class VoiceInputViewModel : ObservableObject
                 OnPropertyChanged(nameof(IsMicVisible));
                 if (!IsMicVisible) Cancel();
                 break;
-            case nameof(ComposerViewModel.IsSending):
+            case nameof(ComposerViewModel.IsSending) or nameof(ComposerViewModel.IsWaitingForAnswer):
                 OnPropertyChanged(nameof(CanSendNow));
                 break;
         }

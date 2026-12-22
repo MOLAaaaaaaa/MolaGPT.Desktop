@@ -164,6 +164,7 @@ public sealed partial class ConversationListViewModel : ObservableObject
     private readonly SettingsRepository? _settingsRepo;
     private readonly HashSet<string> _selectedIds = new(StringComparer.Ordinal);
     private readonly HashSet<string> _generatingIds = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _awaitingQuestionIds = new(StringComparer.Ordinal);
     private bool _bulkUpdatingItems;
     private bool _suspendExpansionPersist;
 
@@ -526,6 +527,8 @@ public sealed partial class ConversationListViewModel : ObservableObject
 
         if (_generatingIds.Contains(row.Id) || existing?.IsGenerating == true)
             item.IsGenerating = true;
+        if (_awaitingQuestionIds.Contains(row.Id))
+            item.IsAwaitingQuestion = true;
         item.UpdateSearchMatch(_appliedSearchQuery.Trim(), _messageMatches.GetValueOrDefault(row.Id) ?? string.Empty);
 
         return item;
@@ -673,6 +676,7 @@ public sealed partial class ConversationListViewModel : ObservableObject
             : IsImageWorkbenchProvider(providerId);
         var isPinned = pinned ?? (existingIdx >= 0 && Items[existingIdx].Pinned);
         var wasGenerating = existingIdx >= 0 && Items[existingIdx].IsGenerating;
+        var wasAwaiting = _awaitingQuestionIds.Contains(id);
         // Caller passes null personaLabel when it has no info to add (e.g.
         // sidebar refresh from cloud sync). Preserve the existing label in
         // that case so the badge doesn't flicker to "自定义" then back.
@@ -685,6 +689,7 @@ public sealed partial class ConversationListViewModel : ObservableObject
         };
         var next = new ConversationListItem(id, normalized, updatedAt, group, resolvedPersonaLabel, isImageTask, isPinned);
         if (wasGenerating) next.IsGenerating = true;
+        if (wasAwaiting) next.IsAwaitingQuestion = true;
 
         if (existingIdx < 0)
         {
@@ -1012,6 +1017,17 @@ public sealed partial class ConversationListViewModel : ObservableObject
         DeleteSelectedConversationsCommand.NotifyCanExecuteChanged();
     }
 
+    public void SetAwaitingQuestion(string conversationId, bool isAwaiting)
+    {
+        if (string.IsNullOrEmpty(conversationId)) return;
+        if (isAwaiting) _awaitingQuestionIds.Add(conversationId);
+        else _awaitingQuestionIds.Remove(conversationId);
+        foreach (var item in Items)
+        {
+            if (item.Id == conversationId) { item.IsAwaitingQuestion = isAwaiting; return; }
+        }
+    }
+
     public void SetGenerating(string conversationId, bool isGenerating)
     {
         if (string.IsNullOrEmpty(conversationId)) return;
@@ -1076,6 +1092,13 @@ public sealed class ConversationListItem : CommunityToolkit.Mvvm.ComponentModel.
     public bool Pinned => _pinned;
     public string IconGlyph => IsImageTask ? "\uE91B" : "\uE8BD";
     public string ModeBadgeLabel => IsWork ? "Work" : string.Empty;
+
+    private bool _isAwaitingQuestion;
+    public bool IsAwaitingQuestion
+    {
+        get => _isAwaitingQuestion;
+        set => SetProperty(ref _isAwaitingQuestion, value);
+    }
 
     private bool _isGenerating;
     public bool IsGenerating
@@ -1151,6 +1174,7 @@ public sealed class ConversationListItem : CommunityToolkit.Mvvm.ComponentModel.
         SetProperty(ref _pinned, source.Pinned, nameof(Pinned));
         PersonaLabel = source.PersonaLabel;
         IsGenerating = source.IsGenerating;
+        IsAwaitingQuestion = source.IsAwaitingQuestion;
     }
 
     internal void UpdateSearchMatch(string query, string snippet)

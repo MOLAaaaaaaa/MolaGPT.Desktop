@@ -1981,6 +1981,24 @@ public sealed partial class ToolCallViewModel : ObservableObject
     public bool IsInFlight => Status is "preparing" or "running";
     public bool IsSearch => Name.Equals("search_web", StringComparison.OrdinalIgnoreCase)
                             || Name.Equals("web_search", StringComparison.OrdinalIgnoreCase);
+    public bool IsUserQuestion => Name == UserQuestionDefaults.ToolName;
+    public UserQuestionReview? QuestionReview { get; private set; }
+    public bool HasQuestionReview => QuestionReview is not null;
+
+    private void RefreshQuestionReview()
+    {
+        if (!IsUserQuestion && QuestionReview is null) return;
+        var review = IsUserQuestion && IsCompleted && HasResultPreview
+            ? UserQuestionHistory.Read(ArgumentsJson ?? string.Empty, Status, ResultPreviewJson)
+            : null;
+        QuestionReview = review is { Items.Count: > 0 } ? review : null;
+        OnPropertyChanged(nameof(QuestionReview));
+        OnPropertyChanged(nameof(HasQuestionReview));
+        OnPropertyChanged(nameof(HeaderArgPreview));
+        OnPropertyChanged(nameof(HasHeaderArgPreview));
+        OnPropertyChanged(nameof(StatusText));
+    }
+
     public bool IsMemoryTool => Name is MemoryTools.RecallToolName or MemoryTools.WriteToolName;
     public bool IsGenericTool => !IsSearch;
 
@@ -1997,6 +2015,7 @@ public sealed partial class ToolCallViewModel : ObservableObject
         "execute_python_code" => true,
         "view_image" or "analyze_image" => true,
         "generate_image" => true,
+        UserQuestionDefaults.ToolName => true,
         "read_file" => true,
         "glob_files" => true,
         "grep_files" => true,
@@ -2139,6 +2158,7 @@ public sealed partial class ToolCallViewModel : ObservableObject
 
     private string BuildHeaderArgPreview()
     {
+        if (QuestionReview is { } review) return $"{review.Items.Count} 题 · {review.Caption}";
         if (ComputerUseOptions.TryStripPrefix(Name, out _)) return string.Empty;
         var view = ArgsView;
 
@@ -2217,6 +2237,7 @@ public sealed partial class ToolCallViewModel : ObservableObject
     public bool HasApprovalNote => !string.IsNullOrEmpty(_approvalNote);
 
     private string? _activity;
+
     public bool IsReviewing => Status == "running" && _activity is ToolActivity.Reviewing or ToolActivity.ReviewingExtended;
 
     public string StatusText => Status == "running" && _activity == ToolActivity.Reviewing ? "自动审批中"
@@ -2224,6 +2245,15 @@ public sealed partial class ToolCallViewModel : ObservableObject
         : ComputerStatus is not null ? ComputerStatus : IsError ? "失败" : Name == "send_agent_message" && IsCompleted
         ? "已入队" : Status switch
         {
+            "running" when Name == UserQuestionDefaults.ToolName => "等待回答",
+            "completed" when IsUserQuestion => QuestionReview?.Source switch
+            {
+                "timeout" => "已超时",
+                "desktop" or "phone" => "已回答",
+                _ => "已处理"
+            },
+            "cancelled" when Name == UserQuestionDefaults.ToolName => "已取消",
+            "interrupted" when Name == UserQuestionDefaults.ToolName => "已中断",
             "preparing" => "准备调用",
             "running" => "运行中",
             "completed" => "已完成",
@@ -2417,7 +2447,9 @@ public sealed partial class ToolCallViewModel : ObservableObject
             Label = ToolLabelFor(delta.Name);
 
         if (!string.IsNullOrWhiteSpace(delta.Summary)) Summary = delta.Summary;
-        if (!string.IsNullOrWhiteSpace(delta.Detail)) Detail = delta.Detail;
+        if (Name == UserQuestionDefaults.ToolName && Status is "cancelled" or "interrupted")
+            Detail = UserQuestionHistory.Detail(string.Empty, Status, null);
+        else if (!string.IsNullOrWhiteSpace(delta.Detail)) Detail = delta.Detail;
 
         var incomingArgs = string.IsNullOrWhiteSpace(delta.ArgumentsJson) && IsSearch
             ? BuildSearchArgumentsFromSummary(delta.Summary)
@@ -2449,7 +2481,11 @@ public sealed partial class ToolCallViewModel : ObservableObject
         || string.Equals(name, "tool", StringComparison.OrdinalIgnoreCase)
         || string.Equals(name, "unknown", StringComparison.OrdinalIgnoreCase);
 
-    partial void OnStatusChanged(string value) => RefreshComputed();
+    partial void OnStatusChanged(string value)
+    {
+        RefreshQuestionReview();
+        RefreshComputed();
+    }
     partial void OnNameChanged(string value)
     {
         OnPropertyChanged(nameof(IconGlyph));
@@ -2457,6 +2493,8 @@ public sealed partial class ToolCallViewModel : ObservableObject
         OnPropertyChanged(nameof(IsMemoryTool));
         OnPropertyChanged(nameof(IsGenericTool));
         OnPropertyChanged(nameof(IsKnownBuiltInTool));
+        OnPropertyChanged(nameof(IsUserQuestion));
+        RefreshQuestionReview();
         OnPropertyChanged(nameof(ShowArgumentsFold));
         OnPropertyChanged(nameof(IsFileOperation));
         OnPropertyChanged(nameof(IsTaskCard));
@@ -2471,6 +2509,7 @@ public sealed partial class ToolCallViewModel : ObservableObject
         OnPropertyChanged(nameof(HasArguments));
         OnPropertyChanged(nameof(DisplayArgumentsJson));
         ArgsView = ToolArgsExtractor.Extract(Name, value);
+        RefreshQuestionReview();
         RefreshArgDerived();
         RefreshTaskCard();
     }
@@ -2495,6 +2534,7 @@ public sealed partial class ToolCallViewModel : ObservableObject
         OnPropertyChanged(nameof(HasResultPreview));
         OnPropertyChanged(nameof(DisplayResultPreviewJson));
         ReadTaskCardResult(value);
+        RefreshQuestionReview();
         ReadBackgroundTask(value);
         RefreshComputed();
         RefreshTaskCard();
@@ -2528,6 +2568,7 @@ public sealed partial class ToolCallViewModel : ObservableObject
         "view_image" => "查看图片",
         "analyze_image" => "图片分析",
         "generate_image" => "生成图片",
+        UserQuestionDefaults.ToolName => "向你提问",
         MemoryTools.RecallToolName => "检索记忆",
         MemoryTools.WriteToolName => "更新记忆",
         SubagentTool.ToolName => "派发子 Agent",

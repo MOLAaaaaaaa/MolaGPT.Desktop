@@ -362,6 +362,34 @@
           </Grid>
         </StackPanel>
       </Border>
+      <TextBlock Classes="section" Text="交互式问答" />
+      <Border Classes="settingscard">
+        <StackPanel>
+          <Grid Classes="settingrow" ColumnDefinitions="220,*">
+            <StackPanel Grid.Column="0" Margin="0,0,20,0">
+              <TextBlock Classes="rowtitle" Text="等待时长（秒）" />
+              <TextBlock Classes="hint" TextWrapping="Wrap"
+                         Text="仅对新提问生效。" />
+            </StackPanel>
+            <NumericUpDown Grid.Column="1" Classes="settingsinput"
+                           Minimum="1" Maximum="4294967" Increment="10" FormatString="0"
+                           Value="{Binding UserQuestionTimeoutSeconds, Mode=TwoWay}" />
+          </Grid>
+          <Border Classes="divider" />
+          <Grid Classes="settingrow" ColumnDefinitions="220,*">
+            <StackPanel Grid.Column="0" Margin="0,0,20,0">
+              <TextBlock Classes="rowtitle" Text="超时后" />
+              <TextBlock Classes="hint" TextWrapping="Wrap"
+                         Text="超时后，未提交的回答将被忽略。" />
+            </StackPanel>
+            <ComboBox Grid.Column="1" Classes="settingsinput" HorizontalAlignment="Stretch"
+                      SelectedIndex="{Binding UserQuestionTimeoutPolicyIndex, Mode=TwoWay}">
+              <ComboBoxItem Content="交给 Agent 决定" />
+              <ComboBoxItem Content="跳过问题" />
+            </ComboBox>
+          </Grid>
+        </StackPanel>
+      </Border>
       </StackPanel>
     </ControlTemplate>
 

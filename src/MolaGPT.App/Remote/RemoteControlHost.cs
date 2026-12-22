@@ -89,6 +89,7 @@ public sealed partial class RemoteControlHost : IRemoteApprovalChannel, IAsyncDi
     private readonly IToolGrantStore? _grantStore;
     private readonly BackgroundStreamService? _backgroundStreams;
     private readonly IActivityTracker _activity;
+    private readonly UserQuestionService? _userQuestions;
     private static readonly TimeSpan RemoteInteractiveCooldown = TimeSpan.FromSeconds(15);
     private readonly Action<string, string> _onMessageWritten;
     private readonly System.ComponentModel.PropertyChangedEventHandler _onComposerPropertyChanged;
@@ -169,7 +170,8 @@ public sealed partial class RemoteControlHost : IRemoteApprovalChannel, IAsyncDi
         AnonApiClient? anonApi = null,
         IToolGrantStore? grantStore = null,
         BackgroundStreamService? backgroundStreams = null,
-        IActivityTracker? activity = null)
+        IActivityTracker? activity = null,
+        UserQuestionService? userQuestions = null)
     {
         _http = http;
         _proxy = proxy;
@@ -190,6 +192,7 @@ public sealed partial class RemoteControlHost : IRemoteApprovalChannel, IAsyncDi
         _grantStore = grantStore;
         _backgroundStreams = backgroundStreams;
         _activity = activity ?? NullActivityTracker.Instance;
+        _userQuestions = userQuestions;
         _composerSending = composer.IsSending;
         _appVersion = typeof(RemoteControlHost).Assembly
             .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion?.Split('+')[0] ?? "0";
@@ -242,6 +245,7 @@ public sealed partial class RemoteControlHost : IRemoteApprovalChannel, IAsyncDi
             _onAgentTaskChanged = _ => MarkStateSyncNeeded();
             tasks.Changed += _onAgentTaskChanged;
         }
+        if (_userQuestions is not null) _userQuestions.Changed += OnUserQuestionChanged;
     }
 
     private void MarkStateSyncNeeded() => Interlocked.Exchange(ref _stateSyncDirty, 1);
@@ -385,6 +389,7 @@ public sealed partial class RemoteControlHost : IRemoteApprovalChannel, IAsyncDi
         }
         if (_chat.Tasks is { } tasks && _onAgentTaskChanged is not null)
             tasks.Changed -= _onAgentTaskChanged;
+        if (_userQuestions is not null) _userQuestions.Changed -= OnUserQuestionChanged;
         await StopAccountAsync().ConfigureAwait(false);
         await StopAnonymousAsync().ConfigureAwait(false);
     }
@@ -786,6 +791,7 @@ public sealed partial class RemoteControlHost : IRemoteApprovalChannel, IAsyncDi
                     "agent_open" => (AgentOpen(peer, args), null),
                     "agent_close" => (AgentClose(peer), null),
                     "approve" => (Approve(args), null),
+                    "answer_question" => (AnswerQuestion(peer, args), null),
                     "models" => (await ModelsAsync().ConfigureAwait(false), null),
                     "configure" => (await ConfigureAsync(args).ConfigureAwait(false), null),
                     "approval_mode" => (await ApprovalModeAsync(args).ConfigureAwait(false), null),
@@ -860,7 +866,8 @@ public sealed partial class RemoteControlHost : IRemoteApprovalChannel, IAsyncDi
     {
         ["machineName"] = _machineName,
         ["appVersion"] = _appVersion,
-        ["protocol"] = Protocol
+        ["protocol"] = Protocol,
+        ["userQuestionsV1"] = true
     };
 
     // ---- conversation content -------------------------------------------------
@@ -868,6 +875,7 @@ public sealed partial class RemoteControlHost : IRemoteApprovalChannel, IAsyncDi
     private sealed class Subscription
     {
         public long Seq;
+        public bool UserQuestionsV1;
         /// <summary>Events produced while the snapshot was being read; sent after it.</summary>
         public List<(string Event, JsonNode Data)>? Pending = [];
     }
@@ -878,6 +886,7 @@ public sealed partial class RemoteControlHost : IRemoteApprovalChannel, IAsyncDi
     {
         var conversationId = RequiredConversation(args);
         var limit = Math.Clamp(Int(args, "limit") ?? 30, 1, 60);
+        var questionsV1 = UserQuestionWire.DeclaresV1(args);
         long startSeq;
 
         // Subscribe before reading, so nothing written in between is missed.
@@ -888,7 +897,7 @@ public sealed partial class RemoteControlHost : IRemoteApprovalChannel, IAsyncDi
             // Keep the cursor monotonic when reopening on the same connection.
             // A phone can then discard events from before this snapshot.
             startSeq = mine.TryGetValue(conversationId, out var previous) ? previous.Seq : 0;
-            mine[conversationId] = new Subscription { Seq = startSeq };
+            mine[conversationId] = new Subscription { Seq = startSeq, UserQuestionsV1 = questionsV1 };
             if (_agentWatches.TryGetValue(peer, out var watch) && watch.ConversationId == conversationId)
                 _agentWatches.Remove(peer);
         }
@@ -899,15 +908,16 @@ public sealed partial class RemoteControlHost : IRemoteApprovalChannel, IAsyncDi
             var rows = await Task.Run(() => _messages.List(conversationId)).ConfigureAwait(false);
             var (messages, hasOlder) = Page(rows, rows.Count, limit, TaskStates(conversationId));
             lock (_gate) _busy[conversationId] = info.Busy;
-            return new JsonObject
-            {
-                ["seq"] = startSeq,
-                ["conversation"] = info.Json,
-                ["messages"] = messages,
-                ["hasOlder"] = hasOlder,
-                ["approvals"] = new JsonArray(ApprovalsFor(conversationId).Select(p => (JsonNode)PromptJson(p.Prompt)).ToArray()),
-                ["tasks"] = TasksJson(conversationId)
-            };
+            var pendingQuestion = questionsV1 ? _userQuestions?.GetPending(conversationId) : null;
+            var serverNowMs = _userQuestions?.UtcNowMs ?? DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            var snapshot = UserQuestionWire.OpenQuestionData(pendingQuestion, serverNowMs);
+            snapshot["seq"] = startSeq;
+            snapshot["conversation"] = info.Json;
+            snapshot["messages"] = messages;
+            snapshot["hasOlder"] = hasOlder;
+            snapshot["approvals"] = new JsonArray(ApprovalsFor(conversationId).Select(p => (JsonNode)PromptJson(p.Prompt)).ToArray());
+            snapshot["tasks"] = TasksJson(conversationId);
+            return snapshot;
         }
         catch
         {
@@ -993,7 +1003,8 @@ public sealed partial class RemoteControlHost : IRemoteApprovalChannel, IAsyncDi
                 : stored.Provider is not PiWorkProvider ? "此对话不支持远程操作"
                 : stored.IsAtmosphereMode ? "角色扮演对话仅支持在电脑端继续"
                 : null;
-            var busy = _composer.IsConversationBusy(conversationId);
+            var pendingQuestions = _userQuestions?.GetPendingCount(conversationId) ?? 0;
+            var busy = _composer.IsConversationBusy(conversationId) || pendingQuestions > 0;
             var settings = readOnly is null ? _composer.DescribeRemoteSettings(conversationId) : null;
             info = new ConversationInfo(new JsonObject
             {
@@ -1002,6 +1013,7 @@ public sealed partial class RemoteControlHost : IRemoteApprovalChannel, IAsyncDi
                 ["modelLabel"] = settings?.Model.DisplayName ?? stored?.Model.DisplayName ?? row.ModelId,
                 ["providerLabel"] = settings?.Provider.DisplayName ?? stored?.Provider.DisplayName,
                 ["busy"] = busy,
+                ["pendingQuestions"] = pendingQuestions,
                 ["readOnly"] = readOnly,
                 ["settings"] = SettingsJson(settings)
             }, busy);
@@ -1044,6 +1056,39 @@ public sealed partial class RemoteControlHost : IRemoteApprovalChannel, IAsyncDi
                 ["v"] = Protocol, ["ev"] = ev, ["conversationId"] = conversationId, ["seq"] = seq, ["data"] = data
             });
         }
+    }
+
+    /// <summary>Translate a committed coordinator transition into v1 events. This
+    /// may run on a tool/timer thread: it never calls the UI composer. Only capable
+    /// subscriptions get question events, so an old phone cannot consume their seq.
+    /// State and the directory still change for everyone, independently of answers.</summary>
+    private void OnUserQuestionChanged(UserQuestionChange change)
+    {
+        if (_disposed) return;
+        if (change.Pending is { } pending)
+        {
+            lock (_gate) _busy[pending.ConversationId] = true;
+            PushQuestions(pending.ConversationId, "question", UserQuestionWire.QuestionEventData(change));
+        }
+        else if (change.Resolution is { } resolution)
+        {
+            PushQuestions(change.ConversationId, "question_resolved", UserQuestionWire.ResolutionEventData(change));
+        }
+        bool busy;
+        lock (_gate) busy = _busy.GetValueOrDefault(change.ConversationId);
+        Push(change.ConversationId, "state", StateJson(change.ConversationId, busy));
+        MarkStateSyncNeeded();
+        ScheduleList(TimeSpan.Zero);
+    }
+
+    private void PushQuestions(string conversationId, string ev, JsonNode data)
+    {
+        List<string> peers;
+        lock (_gate)
+            peers = _subscriptions.Where(p => p.Value.TryGetValue(conversationId, out var subscription)
+                    && subscription.UserQuestionsV1)
+                .Select(p => p.Key).ToList();
+        foreach (var peer in peers) PushTo(peer, conversationId, ev, data.DeepClone());
     }
 
     /// <summary>Messages written to conversations someone is watching, sent as they
@@ -1182,17 +1227,26 @@ public sealed partial class RemoteControlHost : IRemoteApprovalChannel, IAsyncDi
         }
     }
 
-    private JsonObject StateJson(string conversationId, bool busy) => new()
+    private JsonObject StateJson(string conversationId, bool busy)
     {
-        ["busy"] = busy,
-        ["pendingApprovals"] = ApprovalsFor(conversationId).Count
-    };
+        var pendingQuestions = _userQuestions?.GetPendingCount(conversationId) ?? 0;
+        return new JsonObject
+        {
+            ["busy"] = busy || pendingQuestions > 0,
+            ["pendingApprovals"] = ApprovalsFor(conversationId).Count,
+            ["pendingQuestions"] = pendingQuestions
+        };
+    }
 
     // ---- operations -----------------------------------------------------------
 
-    private Task<JsonObject> SendAsync(string pairId, JsonObject args) =>
-        RunMessageAsync(pairId, RequiredConversation(args), args,
-            (conversationId, text, attachments) => _composer.SendFromRemote(conversationId, text, attachments));
+    private Task<JsonObject> SendAsync(string pairId, JsonObject args)
+    {
+        var questionsV1 = UserQuestionWire.DeclaresV1(args);
+        return RunMessageAsync(pairId, RequiredConversation(args), args,
+            (conversationId, text, attachments) => _composer.SendFromRemote(
+                conversationId, text, attachments, userQuestionsV1: questionsV1));
+    }
 
     /// <summary>A conversation the phone drafted, started with its first message. The
     /// phone names it, so a retry after a lost reply finds the journal entry and the
@@ -1201,10 +1255,12 @@ public sealed partial class RemoteControlHost : IRemoteApprovalChannel, IAsyncDi
     {
         var conversationId = RequiredConversation(args);
         if (!IsConversationId(conversationId)) throw new RemoteError("bad_request", "对话标识无效");
+        var questionsV1 = UserQuestionWire.DeclaresV1(args);
         var reply = await RunMessageAsync(pairId, conversationId, args,
             (id, text, attachments) => _composer.CreateFromRemote(
                 id, Text(args, "providerId"), Text(args, "modelId"), Text(args, "personaId"),
-                Bool(args, "network"), Bool(args, "thinking"), Text(args, "effort"), text, attachments)).ConfigureAwait(false);
+                Bool(args, "network"), Bool(args, "thinking"), Text(args, "effort"), text, attachments,
+                questionsV1)).ConfigureAwait(false);
         reply["conversationId"] = conversationId;
         ScheduleList(TimeSpan.Zero);
         return reply;
@@ -1254,20 +1310,25 @@ public sealed partial class RemoteControlHost : IRemoteApprovalChannel, IAsyncDi
         var text = Text(args, "text") ?? string.Empty;
         var commandId = Text(args, "cmdId") ?? throw new RemoteError("bad_request", "缺少命令标识");
         if (text.Length > 100_000) throw new RemoteError("too_large", "消息长度超出限制");
-        var (uploadIds, attachments) = StagedAttachments(pairId, conversationId, args);
-
-        // The same command arriving again (a phone retrying after a dropped reply,
-        // or after this desktop restarted) is answered from the journal, never run twice.
-        if (_journal.Read(conversationId, commandId) is { } earlier)
+        HashSet<string> uploadIds;
+        List<Attachment> attachments;
+        // Replay before checking transient state or already-consumed attachments.
+        lock (_journal)
         {
-            return earlier.Succeeded switch
+            if (_journal.Read(conversationId, commandId) is { } earlier)
             {
-                true => new JsonObject { ["status"] = "duplicate" },
-                null => throw new RemoteError("interrupted", "电脑端处理已中断，重发前请检查对话记录"),
-                false => throw new RemoteError("refused", earlier.Error ?? "消息未处理")
-            };
+                return earlier.Succeeded switch
+                {
+                    true => new JsonObject { ["status"] = "duplicate" },
+                    null => throw new RemoteError("interrupted", "电脑端处理已中断，重发前请检查对话记录"),
+                    false => throw new RemoteError("refused", earlier.Error ?? "消息未处理")
+                };
+            }
+            if (_userQuestions?.GetPending(conversationId) is not null)
+                throw new RemoteError("question_pending", "请先在电脑或支持问答的手机上处理待答问题");
+            (uploadIds, attachments) = StagedAttachments(pairId, conversationId, args);
+            _journal.Write(conversationId, commandId, new RelayCommandJournal.Entry(null, null));
         }
-        _journal.Write(conversationId, commandId, new RelayCommandJournal.Entry(null, null));
 
         RemoteSendOutcome? outcome = null;
         try
@@ -1280,7 +1341,11 @@ public sealed partial class RemoteControlHost : IRemoteApprovalChannel, IAsyncDi
         }
         catch (RemoteSendRefusedException refused)
         {
-            _journal.Write(conversationId, commandId, new RelayCommandJournal.Entry(false, refused.Message));
+            // A question may have appeared while dispatching to the UI thread.
+            if (refused.Code == "question_pending")
+                _journal.RemovePending(conversationId, commandId);
+            else
+                _journal.Write(conversationId, commandId, new RelayCommandJournal.Entry(false, refused.Message));
             throw new RemoteError(refused.Code, refused.Message);
         }
         catch (Exception ex)
@@ -1778,6 +1843,37 @@ public sealed partial class RemoteControlHost : IRemoteApprovalChannel, IAsyncDi
     private static string Family(IChatProvider provider) =>
         provider.ToAppMode() == AppMode.Work ? "work" : "byok";
 
+    /// <summary>Validate that this peer still has a capable subscription for this
+    /// conversation, then hand raw answers to the same single coordinator the
+    /// desktop uses. selectedLabels and source are never accepted from a client.</summary>
+    private JsonObject AnswerQuestion(string peer, JsonObject args)
+    {
+        var conversationId = RequiredConversation(args);
+        var requestId = Text(args, "requestId");
+        if (string.IsNullOrWhiteSpace(requestId)) throw new RemoteError("bad_request", "缺少问题请求标识");
+        lock (_gate)
+        {
+            if (!_subscriptions.TryGetValue(peer, out var mine)
+                || !mine.TryGetValue(conversationId, out var subscription)
+                || !subscription.UserQuestionsV1)
+                throw new RemoteError("not_subscribed", "请在支持问答的手机上重新打开此对话");
+        }
+        if (_userQuestions is null) throw new RemoteError("unsupported", "电脑端当前不支持交互式问答");
+        var pending = _userQuestions.GetPending(conversationId);
+        if (pending is null || pending.RequestId != requestId)
+            throw new RemoteError("resolved", "该组问题已处理、已超时或请求不匹配");
+        var answersNode = args["answers"] as JsonArray;
+        if (!UserQuestionAnswerParser.TryParse(answersNode, out var answers, out var error))
+            throw new RemoteError("bad_request", error ?? "答案格式无效");
+        var outcome = _userQuestions.Submit(conversationId, requestId, answers, UserQuestionSource.Phone);
+        if (outcome.Kind == UserQuestionSubmitKind.Invalid)
+            throw new RemoteError("bad_request", outcome.Error ?? "请检查答案格式");
+        if (outcome.Kind == UserQuestionSubmitKind.Resolved)
+            throw new RemoteError("resolved", "该组问题已处理、已超时或已取消");
+        Log("question answered by remote");
+        return new JsonObject { ["requestId"] = requestId, ["accepted"] = true };
+    }
+
     // ---- approvals ------------------------------------------------------------
 
     private sealed class PendingApproval(RemoteControlHost host, RemoteApprovalPrompt prompt) : IRemoteApprovalTicket
@@ -1949,7 +2045,8 @@ public sealed partial class RemoteControlHost : IRemoteApprovalChannel, IAsyncDi
             {
                 if (conversations.Count >= ListLimit) break;
                 if (_providers.GetById(row.ProviderId ?? string.Empty) is not PiWorkProvider provider) continue;
-                var busy = _composer.IsConversationBusy(row.Id);
+                var pendingQuestions = _userQuestions?.GetPendingCount(row.Id) ?? 0;
+                var busy = _composer.IsConversationBusy(row.Id) || pendingQuestions > 0;
                 conversations.Add(new JsonObject
                 {
                     ["id"] = row.Id,
@@ -1958,7 +2055,8 @@ public sealed partial class RemoteControlHost : IRemoteApprovalChannel, IAsyncDi
                     ["providerLabel"] = provider.DisplayName,
                     ["updatedAtMs"] = row.UpdatedAt,
                     ["busy"] = busy,
-                    ["pendingApprovals"] = ApprovalsFor(row.Id).Count
+                    ["pendingApprovals"] = ApprovalsFor(row.Id).Count,
+                    ["pendingQuestions"] = pendingQuestions
                 });
                 listed.Add(row.Id);
                 lock (_gate) _busy[row.Id] = busy;
@@ -2027,7 +2125,7 @@ public sealed partial class RemoteControlHost : IRemoteApprovalChannel, IAsyncDi
     private static JsonObject ParseArgs(string? json)
     {
         if (string.IsNullOrWhiteSpace(json)) return new JsonObject();
-        try { return JsonNode.Parse(json) as JsonObject ?? new JsonObject(); }
+        try { return JsonNode.Parse(json, documentOptions: new JsonDocumentOptions { AllowDuplicateProperties = false }) as JsonObject ?? new JsonObject(); }
         catch (JsonException) { throw new RemoteError("bad_request", "请求参数无效"); }
     }
 

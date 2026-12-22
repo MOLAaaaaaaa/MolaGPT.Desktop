@@ -4,6 +4,7 @@ using CommunityToolkit.Mvvm.Input;
 using MolaGPT.Core.Chat;
 using MolaGPT.Core.Chat.Agents.Pi;
 using MolaGPT.Core.Chat.Tasks;
+using MolaGPT.Core.Chat.Tools;
 using MolaGPT.Core.Models;
 using MolaGPT.ViewModels.Services;
 
@@ -57,12 +58,19 @@ public sealed partial class ComposerViewModel
         _activeTask is { AcceptsMessages: true, IsRegeneration: false, IsContinuation: false }
         && _chat.ActiveProvider is PiWorkProvider
         && !_chat.IsAtmosphereMode
+        && !IsWaitingForAnswer
         && Attachments.Count == 0
         && ArtifactReferences.Count == 0;
 
     /// <summary>Show the running-turn send action beside 停止.</summary>
     public bool IsInjectAvailable => CanInject;
     public bool QueueDuringTaskByDefault => _settings?.RunningTaskSendModeIndex == 1;
+    // A pending question also disables injection. Use one text slot, not overlapping hints.
+    public string ComposerHint => IsWaitingForAnswer ? "请先完成上方问答"
+        : UserQuestions.ShowPhoneNotice ? "已在手机端回答"
+        : IsInjectAvailable ? RunningSendHint
+        : EnterToSend ? "Enter 发送 · Shift+Enter 换行" : "Enter 换行 · Ctrl+Enter 发送";
+
     public string RunningSendHint => EnterToSend
         ? QueueDuringTaskByDefault ? "Enter 排队 · Alt+Enter 插队" : "Enter 插队 · Alt+Enter 排队"
         : QueueDuringTaskByDefault ? "Ctrl+Enter 排队 · Alt+Enter 插队" : "Ctrl+Enter 插队 · Alt+Enter 排队";
@@ -72,6 +80,7 @@ public sealed partial class ComposerViewModel
     private void NotifyInjectState()
     {
         OnPropertyChanged(nameof(IsInjectAvailable));
+        OnPropertyChanged(nameof(ComposerHint));
         SendCommand.NotifyCanExecuteChanged();
         SendDuringTaskCommand.NotifyCanExecuteChanged();
         SteerCommand.NotifyCanExecuteChanged();
@@ -480,6 +489,20 @@ public sealed partial class ComposerViewModel
             ScheduleDelivery(id, TimeSpan.Zero);
     }
 
+    private static Dictionary<string, object>? WithoutUserQuestions(Dictionary<string, object>? source)
+    {
+        if (source is null) return null;
+        var clone = new Dictionary<string, object>(source, StringComparer.Ordinal);
+        if (clone.TryGetValue(InternalExtraBodyKeys.EnabledTools, out var raw)
+            && raw is IDictionary<string, object?> enabled)
+        {
+            var tools = new Dictionary<string, object?>(enabled);
+            tools["userQuestions"] = false;
+            clone[InternalExtraBodyKeys.EnabledTools] = tools;
+        }
+        return clone;
+    }
+
     /// <summary>
     /// Run one turn whose prompt is the notification. On screen it streams like any
     /// answer; elsewhere it streams in the background, and its completion reaches the
@@ -536,13 +559,19 @@ public sealed partial class ComposerViewModel
 
         var messages = template.Request.Messages
             .Where(m => m.Role == ChatMessage.RoleSystem)
+            .Select(m => m with { Content = UserQuestionTool.WithoutSystemHint(m.AsText()) })
             .ToList();
         messages.Add(new ChatMessage(ChatMessage.RoleUser, notification));
+        // A wake is unattended: the copied request must not inherit either the
+        // question tool switch or its instructions. Clone the outer body and the
+        // enabled-tools dictionary so the cached template stays untouched.
+        var wakeExtras = WithoutUserQuestions(template.Request.ExtraBody);
         var request = template.Request with
         {
             Messages = messages,
             ConversationId = conversationId,
             SessionId = generationId,
+            ExtraBody = wakeExtras,
             HistorySeed = null,
             HistoryRevision = null,
             RolePrompt = null

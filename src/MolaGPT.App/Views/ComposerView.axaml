@@ -148,6 +148,8 @@
           </ItemsControl>
         </StackPanel>
       </Border>
+      <!-- Fixed above the input box; the ordinary draft/quote/attachments above stay put. -->
+      <views:UserQuestionCard DataContext="{Binding UserQuestions}" />
       </StackPanel>
 
       <!-- Row 1: toolbar. ToolPlainButton / ToolToggleButton, 30 high, radius 10.
@@ -655,7 +657,7 @@
           </Button.Flyout>
         </Button>
         <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center"
-                    IsVisible="{Binding Voice.IsActive, FallbackValue=False}">
+                    ClipToBounds="True" IsVisible="{Binding Voice.IsActive, FallbackValue=False}">
           <Border Classes="voicecapsule" IsVisible="{Binding Voice.IsRecording, FallbackValue=False}">
             <StackPanel Orientation="Horizontal" Spacing="8">
               <Ellipse Classes="voicedot" Classes.live="{Binding Voice.IsRecording, FallbackValue=False}" />
@@ -669,22 +671,10 @@
           <TextBlock Classes="voicestatus error" Text="{Binding Voice.FailureText}"
                      IsVisible="{Binding Voice.IsFailed, FallbackValue=False}" />
         </StackPanel>
-        <Panel Grid.Column="1" VerticalAlignment="Center"
-               IsVisible="{Binding !Voice.IsActive, FallbackValue=True}">
-          <Panel IsVisible="{Binding !IsInjectAvailable}">
-            <TextBlock Name="PART_Hint" Classes="muted"
-                       FontSize="{DynamicResource Font.Size.XSmall}"
-                       Text="Enter 发送 · Shift+Enter 换行"
-                       IsVisible="{Binding EnterToSend}" />
-            <TextBlock Classes="muted" FontSize="{DynamicResource Font.Size.XSmall}"
-                       Text="Enter 换行 · Ctrl+Enter 发送"
-                       IsVisible="{Binding !EnterToSend}" />
-          </Panel>
-          <Panel IsVisible="{Binding IsInjectAvailable}">
-            <TextBlock Classes="muted" FontSize="{DynamicResource Font.Size.XSmall}"
-                       Text="{Binding RunningSendHint}" />
-          </Panel>
-        </Panel>
+        <TextBlock Grid.Column="1" Name="PART_Hint" Classes="muted" VerticalAlignment="Center"
+                   Text="{Binding ComposerHint}" TextTrimming="CharacterEllipsis" MaxLines="1"
+                   FontSize="{DynamicResource Font.Size.XSmall}" ToolTip.Tip="{Binding ComposerHint}"
+                   IsVisible="{Binding !Voice.IsActive, FallbackValue=True}" />
 
         <!-- Running background tasks of this conversation. State, not an event:
              a count beside the gauge, the list and its stop buttons behind it. -->
@@ -978,6 +968,7 @@
             <Button.IsVisible>
               <MultiBinding Converter="{x:Static BoolConverters.And}">
                 <Binding Path="!IsSending" />
+                <Binding Path="!IsWaitingForAnswer" />
                 <Binding Path="!Voice.IsActive" FallbackValue="True" />
               </MultiBinding>
             </Button.IsVisible>

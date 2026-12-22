@@ -41,6 +41,9 @@ public sealed record LocalToolOptions(
     // task tools are on the wire.
     bool BackgroundTasks = false,
     bool Subagents = false,
+    // Interactive user questions are available only to a user-facing Work turn.
+    // Remote and wake callers can leave this off for the turn they create.
+    bool UserQuestions = false,
     // Set on a sub-agent's own requests. Its tool list stays identical to the
     // parent's — that is what keeps the cached prefix shared — so what it may not
     // do is enforced when a call arrives, not by leaving tools out.
@@ -68,7 +71,8 @@ public sealed record LocalToolOptions(
         || ImageGeneration?.Enabled == true
         || Python?.Enabled == true
         || Browser?.Enabled == true
-        || ComputerUse?.Enabled == true;
+        || ComputerUse?.Enabled == true
+        || UserQuestions;
 
     /// <summary>
     /// Denied path prefixes as a list (split from the comma string), with the
@@ -132,6 +136,7 @@ public sealed record LocalToolOptions(
             MemoryRecall: ReadBool(raw, "memoryRecall"),
             BackgroundTasks: ReadBool(raw, "backgroundTasks"),
             Subagents: ReadBool(raw, "subagents"),
+            UserQuestions: ReadBool(raw, "userQuestions"),
             IsSubagent: ReadBool(raw, "subagent"),
             WorkspaceConversationId: ReadString(raw, "workspaceConversation"),
             AgentId: ReadString(raw, "agentId"),

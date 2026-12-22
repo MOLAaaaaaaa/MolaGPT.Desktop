@@ -29,7 +29,7 @@ public sealed class ToolRow : TranscriptRow, INotifyPropertyChanged, IDisposable
     public ToolCallViewModel Tool => _tools[0];
     public MarkupUnitBlock? Markup => _markup;
     public bool HasMarkup => _markup is not null;
-    public bool ShowStandardBody => !HasMarkup || Tool.HasArguments || Tool.HasResultPreview;
+    public bool ShowStandardBody => !Tool.HasQuestionReview && (!HasMarkup || Tool.HasArguments || Tool.HasResultPreview);
     public void SetMarkups(IReadOnlyDictionary<string, MarkupUnitBlock> markups)
     {
         _markups = markups;
@@ -64,7 +64,8 @@ public sealed class ToolRow : TranscriptRow, INotifyPropertyChanged, IDisposable
     public bool IsGroup => _tools.Count > 1;
     private bool IsComputerGroup => IsGroup && Tool.GroupKey == ToolCallViewModel.ComputerUseKey;
     public string DisplayLabel => IsComputerGroup
-        ? ToolCallViewModel.LabelFor(ToolCallViewModel.ComputerUseKey) : Tool.DisplayLabel;
+        ? ToolCallViewModel.LabelFor(ToolCallViewModel.ComputerUseKey)
+        : Tool.HasQuestionReview ? "问答记录" : Tool.DisplayLabel;
     public string HeaderArgPreview => _markup?.Unit.Metadata
         ?? _markup?.Unit.SearchChips?.FirstOrDefault()?.Text ?? Tool.HeaderArgPreview;
     public bool HasHeaderArgPreview => !string.IsNullOrEmpty(HeaderArgPreview);
@@ -173,7 +174,11 @@ public sealed class ToolRow : TranscriptRow, INotifyPropertyChanged, IDisposable
         foreach (var tool in _tools) tool.PropertyChanged -= OnToolChanged;
         _tools = tools.ToArray();
         foreach (var tool in _tools) tool.PropertyChanged += OnToolChanged;
-        if (firstChanged) Notify(nameof(Tool));
+        if (firstChanged)
+        {
+            Notify(nameof(Tool));
+            UpdateQuestionBody();
+        }
         if (_bodyLoaded)
         {
             SyncGroupItems();
@@ -220,8 +225,19 @@ public sealed class ToolRow : TranscriptRow, INotifyPropertyChanged, IDisposable
     private static bool IsToolError(ToolCallViewModel tool) => tool.IsError
         || tool.TaskState is "failed" or "interrupted";
 
+    private bool _reviewShown;
+    private void UpdateQuestionBody()
+    {
+        Notify(nameof(ShowStandardBody));
+        // Open on first resolution or history load, not on later deltas after a manual collapse.
+        if (_reviewShown || !Tool.HasQuestionReview) return;
+        _reviewShown = true;
+        IsExpanded = true;
+    }
+
     private void OnToolChanged(object? sender, PropertyChangedEventArgs e)
     {
+        if (e.PropertyName == nameof(ToolCallViewModel.HasQuestionReview)) UpdateQuestionBody();
         if (e.PropertyName is nameof(ToolCallViewModel.ArgumentsJson) or nameof(ToolCallViewModel.ResultPreviewJson))
             Notify(nameof(ShowStandardBody));
         if (e.PropertyName is nameof(ToolCallViewModel.Status) or nameof(ToolCallViewModel.ArgumentsJson)

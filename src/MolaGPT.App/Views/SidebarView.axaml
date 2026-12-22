@@ -372,6 +372,10 @@
               <Ellipse Width="4" Height="4" Fill="{DynamicResource Brush.Primary}" Margin="0,0,3,0" Opacity="0.6" />
               <Ellipse Width="4" Height="4" Fill="{DynamicResource Brush.Primary}" Opacity="0.6" />
             </StackPanel>
+            <TextBlock Text="待回答" IsVisible="{Binding IsAwaitingQuestion}"
+                       FontSize="{DynamicResource Font.Size.XSmall}"
+                       Foreground="{DynamicResource Brush.Warning}"
+                       Margin="6,0,0,0" VerticalAlignment="Center" />
           </StackPanel>
           <Panel Grid.Column="1" Width="54" Height="16">
             <TextBlock Classes="rowtime" Text="{Binding TimeLabel}"
