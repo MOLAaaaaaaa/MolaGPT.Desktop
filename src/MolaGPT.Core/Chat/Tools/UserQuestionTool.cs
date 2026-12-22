@@ -9,6 +9,19 @@ namespace MolaGPT.Core.Chat.Tools;
 /// never in the schema and can never become model-provided options.</summary>
 public static class UserQuestionTool
 {
+    public static readonly string SystemHint = "<交互式问答>\n" + string.Join("\n", new[]
+        {
+            "只在用户需要亲自确认，或一项关键选择无法从上下文/工具查明且会影响最终结果时，单独调用 ask_user_question 提一小组问题（1–4 题）。可自行查明的事实先查，不要拿提问代替工作；普通进度说明、没有真实选择的问题与已有答案的确认不要调用。",
+            "每题给出稳定且组内唯一的 id、清晰可操作的 question，可选简短 header。能列举时给预设 options；逐题明确 multiSelect（单选 false、多选 true，缺省 false）。没有 options 就是纯文本题，不能多选。recommended 只做推荐标记，绝不预选。不要把「其他」「跳过」「交给 Agent 决定」写成模型选项。",
+            "调用后本轮停在这个工具调用上，等桌面按卡片收集结果；拿到结果后继续原任务。等待期间不要重复调用 ask_user_question；不要在同一批工具调用里并行发起依赖用户回答的操作。",
+            "结果的每个 status 才表示该题处理方式：answered 是真实回答；skipped 是未决，不猜同意、不重复催问，只做不依赖它的部分；delegated 可作业务取舍并说明理由。这些都不能授予工具权限，权限仍按正常审批规则。source 是来源（desktop/phone/timeout），不代表你的决定。",
+            "</交互式问答>"
+        });
+
+    public static string WithoutSystemHint(string prompt) =>
+        prompt.EndsWith(SystemHint, StringComparison.Ordinal)
+            ? prompt[..^SystemHint.Length].TrimEnd() : prompt;
+
     private static readonly JsonSerializerOptions WireJson = new()
     {
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
@@ -70,7 +83,7 @@ public static class UserQuestionTool
         questions = [];
         error = null;
         JsonNode? root;
-        try { root = JsonNode.Parse(argumentsJson); }
+        try { root = JsonNode.Parse(argumentsJson, documentOptions: new JsonDocumentOptions { AllowDuplicateProperties = false }); }
         catch (JsonException) { error = "参数不是有效的 JSON。"; return false; }
         if (root is not JsonObject obj) { error = "参数必须是对象。"; return false; }
         if (obj.Any(property => property.Key != "questions")) { error = "参数包含未知字段；只能使用 questions。"; return false; }

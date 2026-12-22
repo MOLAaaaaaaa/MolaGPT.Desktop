@@ -41,7 +41,7 @@ public static class UserQuestionHistory
             return new(status is "failed" or "error" ? "问题调用未能完成。" : "没有保留这份工具结果。", []);
         try
         {
-            using var doc = JsonDocument.Parse(resultJson);
+            using var doc = JsonDocument.Parse(resultJson, new JsonDocumentOptions { AllowDuplicateProperties = false });
             var root = doc.RootElement;
             if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("success", out var success))
                 return new("已处理。", []);

@@ -4,6 +4,7 @@ using CommunityToolkit.Mvvm.Input;
 using MolaGPT.Core.Chat;
 using MolaGPT.Core.Chat.Agents.Pi;
 using MolaGPT.Core.Chat.Tasks;
+using MolaGPT.Core.Chat.Tools;
 using MolaGPT.Core.Models;
 using MolaGPT.ViewModels.Services;
 
@@ -488,11 +489,6 @@ public sealed partial class ComposerViewModel
             ScheduleDelivery(id, TimeSpan.Zero);
     }
 
-    /// <summary>
-    /// Run one turn whose prompt is the notification. On screen it streams like any
-    /// answer; elsewhere it streams in the background, and its completion reaches the
-    /// user through the same path every background answer does.
-    /// </summary>
     private static Dictionary<string, object>? WithoutUserQuestions(Dictionary<string, object>? source)
     {
         if (source is null) return null;
@@ -507,18 +503,11 @@ public sealed partial class ComposerViewModel
         return clone;
     }
 
-    private static string WithoutUserQuestionPrompt(string prompt)
-    {
-        const string open = "<交互式问答>";
-        const string close = "</交互式问答>";
-        var start = prompt.IndexOf(open, StringComparison.Ordinal);
-        if (start < 0) return prompt;
-        var end = prompt.IndexOf(close, start + open.Length, StringComparison.Ordinal);
-        if (end < 0) return prompt;
-        var result = prompt.Remove(start, end + close.Length - start);
-        return result.TrimEnd();
-    }
-
+    /// <summary>
+    /// Run one turn whose prompt is the notification. On screen it streams like any
+    /// answer; elsewhere it streams in the background, and its completion reaches the
+    /// user through the same path every background answer does.
+    /// </summary>
     private async Task RunWakeTurnAsync(
         string conversationId,
         string notification,
@@ -570,14 +559,12 @@ public sealed partial class ComposerViewModel
 
         var messages = template.Request.Messages
             .Where(m => m.Role == ChatMessage.RoleSystem)
+            .Select(m => m with { Content = UserQuestionTool.WithoutSystemHint(m.AsText()) })
             .ToList();
         messages.Add(new ChatMessage(ChatMessage.RoleUser, notification));
         // A wake is unattended: the copied request must not inherit either the
         // question tool switch or its instructions. Clone the outer body and the
         // enabled-tools dictionary so the cached template stays untouched.
-        messages = messages.Select(message => new ChatMessage(message.Role,
-            message.Role == ChatMessage.RoleSystem
-                ? WithoutUserQuestionPrompt(message.AsText()) : message.AsText())).ToList();
         var wakeExtras = WithoutUserQuestions(template.Request.ExtraBody);
         var request = template.Request with
         {

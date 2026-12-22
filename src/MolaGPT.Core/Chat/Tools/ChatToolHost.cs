@@ -131,10 +131,6 @@ public sealed class ChatToolHost : IChatToolHost
             tools.Add(SubagentTool.BuildFollowupDefinition());
             tools.Add(SubagentTool.BuildWaitDefinition());
         }
-        // Kept on a sub-agent's list too (same prefix as its parent); execution
-        // refuses it below. There is no permission prompt for answering questions.
-        if (options.UserQuestions && _userQuestions is not null)
-            tools.Add(UserQuestionTool.BuildOpenAiToolDefinition());
         if (backgroundTasks || subagents)
         {
             tools.Add(TaskTools.BuildStatusDefinition());
@@ -156,6 +152,9 @@ public sealed class ChatToolHost : IChatToolHost
             tools.AddRange(listing.Tools.Select(tool => BuildMcpToolDefinition(server, tool)));
         }
 
+        // Append the parent-only tool last so shared definitions keep their order.
+        if (options.UserQuestions && _userQuestions is not null && !options.IsSubagent && !context.Request.IsSubagent)
+            tools.Add(UserQuestionTool.BuildOpenAiToolDefinition());
         return tools;
     }
 
@@ -470,7 +469,7 @@ public sealed class ChatToolHost : IChatToolHost
         PythonReviewContext Review() =>
             PythonReviewContext.From(context.Request, earlierCalls) with { ReportActivity = context.ReportActivity };
 
-        // A sub-agent sees its parent's whole tool list, so these arrive as ordinary
+        // A sub-agent shares most of its parent's tools, so these arrive as ordinary
         // calls and are turned away here.
         if (options.IsSubagent && SubagentRefusal(toolName) is { } blocked)
             return ToolError(blocked);

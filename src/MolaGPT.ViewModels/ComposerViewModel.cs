@@ -443,7 +443,7 @@ public sealed partial class ComposerViewModel : ObservableObject
             OnPropertyChanged(nameof(HasAttachments));
             NotifyInjectState();
         };
-            ArtifactReferences.CollectionChanged += (_, _) =>
+        ArtifactReferences.CollectionChanged += (_, _) =>
         {
             OnPropertyChanged(nameof(HasArtifactReferences));
             NotifyInjectState();
@@ -2102,9 +2102,9 @@ public sealed partial class ComposerViewModel : ObservableObject
         var appendices = new[]
             {
                 BuildMemoryHint(), BuildPythonEnvironmentHint(), BuildBackgroundTaskHint(),
-                BuildUserQuestionHint(userQuestionsAllowed),
                 BuildBrowserProtocolHint(), BuildComputerUseProtocolHint(), BuildSkillCatalogHint(),
-                VisualAnswersEnabled ? VisualAnswerPrompt.Text : null
+                VisualAnswersEnabled ? VisualAnswerPrompt.Text : null,
+                IsAgentWorkTurn && _userQuestions is not null && userQuestionsAllowed != false ? UserQuestionTool.SystemHint : null
             }
             .Where(hint => !string.IsNullOrWhiteSpace(hint))
             .Select(hint => hint!)
@@ -2324,19 +2324,6 @@ public sealed partial class ComposerViewModel : ObservableObject
     /// on the wire this turn. Rules for a tool the model was not given are how it
     /// ends up narrating calls it never made.
     /// </summary>
-    private string? BuildUserQuestionHint(bool? userQuestionsAllowed = null)
-    {
-        if (!IsAgentWorkTurn || _userQuestions is null || !(userQuestionsAllowed ?? true)) return null;
-        return "<交互式问答>\n" + string.Join("\n", new[]
-        {
-            "只在用户需要亲自确认，或一项关键选择无法从上下文/工具查明且会影响最终结果时，单独调用 ask_user_question 提一小组问题（1–4 题）。可自行查明的事实先查，不要拿提问代替工作；普通进度说明、没有真实选择的问题与已有答案的确认不要调用。",
-            "每题给出稳定且组内唯一的 id、清晰可操作的 question，可选简短 header。能列举时给预设 options；逐题明确 multiSelect（单选 false、多选 true，缺省 false）。没有 options 就是纯文本题，不能多选。recommended 只做推荐标记，绝不预选。不要把「其他」「跳过」「交给 Agent 决定」写成模型选项。",
-            "调用后本轮停在这个工具调用上，等桌面按卡片收集结果；拿到结果后继续原任务。等待期间不要重复调用 ask_user_question；不要在同一批工具调用里并行发起依赖用户回答的操作。",
-            "结果的每个 status 才表示该题处理方式：answered 是真实回答；skipped 是未决，不猜同意、不重复催问，只做不依赖它的部分；delegated 可作业务取舍并说明理由。这些都不能授予工具权限，权限仍按正常审批规则。source 是来源（desktop/phone/timeout），不代表你的决定。",
-            "</交互式问答>"
-        }) + "\n";
-    }
-
     private string? BuildMemoryHint()
     {
         if (!MemoryAppliesHere || _memory is null) return null;

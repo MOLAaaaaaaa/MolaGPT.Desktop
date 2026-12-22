@@ -10,8 +10,7 @@ namespace MolaGPT.Core.Chat.Agents.Pi;
 /// Runs each sub-agent in its own retained Pi transcript. The provider and model
 /// come from sub-agent settings; the prompt and tool switches come from the parent.
 ///
-/// The child's limits are enforced when its calls arrive, so it can keep the
-/// parent's tool list. Same-provider runs can also reuse the parent's cached prefix.
+/// The interactive question tool and its instructions belong to the parent only.
 /// </summary>
 public sealed class PiSubagentRunner : ISubagentRunner
 {
@@ -97,6 +96,7 @@ public sealed class PiSubagentRunner : ISubagentRunner
 
             var messages = parent.Request.Messages
                 .Where(m => m.Role == ChatMessage.RoleSystem)
+                .Select(m => m with { Content = UserQuestionTool.WithoutSystemHint(m.AsText()) })
                 .ToList();
             messages.Add(new ChatMessage(ChatMessage.RoleSystem,
                 SubagentTool.BuildChildSystemPrompt(agent.Id)));
@@ -218,6 +218,7 @@ public sealed class PiSubagentRunner : ISubagentRunner
             ? new Dictionary<string, object?>(dictionary)
             : new Dictionary<string, object?>();
         tools["subagent"] = true;
+        tools["userQuestions"] = false;
         tools["agentId"] = agentId;
         if (!string.IsNullOrWhiteSpace(workspaceConversation))
             tools["workspaceConversation"] = workspaceConversation;
