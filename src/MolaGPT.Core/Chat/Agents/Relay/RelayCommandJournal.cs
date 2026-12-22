@@ -43,6 +43,17 @@ public sealed class RelayCommandJournal(string? directory = null)
         }
     }
 
+    public void RemovePending(string sessionId, string commandId)
+    {
+        lock (_gate)
+        {
+            if (Read(sessionId, commandId) is not { Succeeded: null }) return;
+            var key = Key(sessionId, commandId);
+            if (directory is null) _entries.Remove(key);
+            else File.Delete(Path.Combine(directory, key + ".json"));
+        }
+    }
+
     private static string Key(string sessionId, string commandId) =>
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(sessionId + "\0" + commandId)));
 }

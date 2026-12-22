@@ -130,7 +130,7 @@ public sealed partial class ComposerViewModel
         text = text.Trim();
         attachments ??= [];
         if (_userQuestions?.GetPending(conversationId) is not null)
-            throw new RemoteSendRefusedException("question_pending", "当前等待你回答上方卡片，请先作答、跳过或交给 Agent 决定");
+            throw new RemoteSendRefusedException("question_pending", "请先在电脑或支持问答的手机上处理待答问题");
         if (text.Length == 0 && attachments.Count == 0) throw new RemoteSendRefusedException("empty", "消息不能为空");
 
         if (StreamFor(conversationId) is { } running)
