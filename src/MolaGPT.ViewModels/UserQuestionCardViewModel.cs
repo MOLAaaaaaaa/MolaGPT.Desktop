@@ -187,7 +187,7 @@ public sealed partial class UserQuestionCardViewModel : ObservableObject
             var draft = DraftFor(group, question.Id);
             if (!IsComplete(question, draft))
             {
-                ErrorText = "请完成全部题目，或为尚未决定的题目选择跳过/交给 Agent 决定。";
+                ErrorText = "请回答或跳过剩余问题。";
                 RefreshCommands();
                 return;
             }
@@ -211,7 +211,7 @@ public sealed partial class UserQuestionCardViewModel : ObservableObject
             var outcome = _service.Submit(pending.ConversationId, pending.RequestId, answers, UserQuestionSource.Desktop);
             if (outcome.Kind == UserQuestionSubmitKind.Invalid)
             {
-                ErrorText = outcome.Error ?? "提交内容尚未填完整，请检查后再提交。";
+                ErrorText = outcome.Error ?? "请补全回答后再提交。";
             }
             // If another client won, its queued resolution owns the dismissal
             // and the source-specific notice. Do not discard its request id here.
@@ -223,7 +223,7 @@ public sealed partial class UserQuestionCardViewModel : ObservableObject
         }
         catch (Exception)
         {
-            ErrorText = "提交失败，请重试。你的填写仍保留在本机卡片中。";
+            ErrorText = "提交失败，回答已保留。请重试。";
         }
         finally
         {
@@ -348,7 +348,7 @@ public sealed partial class UserQuestionCardViewModel : ObservableObject
         ProgressText = $"第 {group.Index + 1} / {pending.Questions.Count} 题 · "
             + (IsCurrentTextOnly ? "文字回答" : IsCurrentMultiSelect ? "可多选" : "单选");
         TimeoutLabel = pending.TimeoutPolicy == UserQuestionTimeoutPolicy.Skipped
-            ? "超时按跳过处理" : "超时交给 Agent 决定";
+            ? "超时后跳过" : "超时后由 Agent 决定";
         IsLastQuestion = group.Index == pending.Questions.Count - 1;
         ErrorText = null;
         RefreshState();
@@ -428,7 +428,7 @@ public sealed partial class UserQuestionCardViewModel : ObservableObject
         var missing = IsLastQuestion ? pending.Questions.Take(group.Index)
             .Select((item, index) => IsComplete(item, DraftFor(group, item.Id)) ? 0 : index + 1)
             .FirstOrDefault(index => index != 0) : 0;
-        SubmissionHint = missing == 0 ? null : $"第 {missing} 题尚未处理，请返回作答、跳过或委托。";
+        SubmissionHint = missing == 0 ? null : $"第 {missing} 题尚未回答，可返回作答或跳过。";
         RefreshCommands();
     }
 

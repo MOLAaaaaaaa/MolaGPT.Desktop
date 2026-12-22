@@ -100,10 +100,10 @@
               </DataTemplate>
             </ItemsControl.ItemTemplate>
           </ItemsControl>
-          <Button Name="PART_Other" Classes="mode" Content="＋ 其他，自行填写" IsVisible="{Binding ShowOtherButton}"
+          <Button Name="PART_Other" Classes="mode" Content="其他…" IsVisible="{Binding ShowOtherButton}"
                   Command="{Binding ExpandOtherCommand}" HorizontalAlignment="Left" />
           <TextBox Name="PART_Custom" Classes="field" IsVisible="{Binding ShowCustomInput}" Text="{Binding CustomText, Mode=TwoWay}"
-                   PlaceholderText="{Binding CustomPlaceholder}" AcceptsReturn="False" TextWrapping="Wrap"
+                   PlaceholderText="{Binding CustomPlaceholder}" AcceptsReturn="True" TextWrapping="Wrap"
                    MaxHeight="86" FontSize="13" Padding="9,6" Margin="1,3,4,2" />
         </StackPanel>
       </ScrollViewer>
@@ -116,14 +116,14 @@
           <Grid Name="PART_Footer" ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto">
             <WrapPanel Orientation="Horizontal">
               <Button Classes="mode" Classes.active="{Binding IsCurrentSkipped}" Content="跳过本题"
-                      Command="{Binding SkipModeCommand}" ToolTip.Tip="保留为未决事项；再次点击可恢复作答" />
+                      Command="{Binding SkipModeCommand}" ToolTip.Tip="再次点击可恢复回答" />
               <Button Classes="mode" Classes.active="{Binding IsCurrentDelegated}" Content="交给 Agent 决定"
-                      Command="{Binding DelegateModeCommand}" ToolTip.Tip="允许 Agent 自行取舍并说明理由；再次点击可恢复作答" />
+                      Command="{Binding DelegateModeCommand}" ToolTip.Tip="由 Agent 自行选择，再次点击可恢复回答" />
             </WrapPanel>
             <StackPanel Name="PART_Navigation" Grid.Column="1" Orientation="Horizontal" Spacing="6" HorizontalAlignment="Right">
-              <Button Classes="mode" Content="上一步" Command="{Binding PreviousCommand}" />
-              <Button Classes="primary nav" Content="下一步" Command="{Binding NextCommand}" IsVisible="{Binding !IsLastQuestion}" />
-              <Button Classes="primary nav" Content="提交全部" Command="{Binding SubmitCommand}" IsVisible="{Binding IsLastQuestion}" />
+              <Button Classes="mode" Content="上一题" Command="{Binding PreviousCommand}" />
+              <Button Classes="primary nav" Content="下一题" Command="{Binding NextCommand}" IsVisible="{Binding !IsLastQuestion}" />
+              <Button Classes="primary nav" Content="提交回答" Command="{Binding SubmitCommand}" IsVisible="{Binding IsLastQuestion}" />
             </StackPanel>
           </Grid>
         </Border>

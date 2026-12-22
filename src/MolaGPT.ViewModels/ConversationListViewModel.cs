@@ -527,7 +527,7 @@ public sealed partial class ConversationListViewModel : ObservableObject
 
         if (_generatingIds.Contains(row.Id) || existing?.IsGenerating == true)
             item.IsGenerating = true;
-        if (_awaitingQuestionIds.Contains(row.Id) || existing?.IsAwaitingQuestion == true)
+        if (_awaitingQuestionIds.Contains(row.Id))
             item.IsAwaitingQuestion = true;
         item.UpdateSearchMatch(_appliedSearchQuery.Trim(), _messageMatches.GetValueOrDefault(row.Id) ?? string.Empty);
 
@@ -676,7 +676,7 @@ public sealed partial class ConversationListViewModel : ObservableObject
             : IsImageWorkbenchProvider(providerId);
         var isPinned = pinned ?? (existingIdx >= 0 && Items[existingIdx].Pinned);
         var wasGenerating = existingIdx >= 0 && Items[existingIdx].IsGenerating;
-        var wasAwaiting = existingIdx >= 0 && Items[existingIdx].IsAwaitingQuestion;
+        var wasAwaiting = _awaitingQuestionIds.Contains(id);
         // Caller passes null personaLabel when it has no info to add (e.g.
         // sidebar refresh from cloud sync). Preserve the existing label in
         // that case so the badge doesn't flicker to "自定义" then back.

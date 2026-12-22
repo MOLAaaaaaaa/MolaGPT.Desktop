@@ -367,9 +367,9 @@
         <StackPanel>
           <Grid Classes="settingrow" ColumnDefinitions="220,*">
             <StackPanel Grid.Column="0" Margin="0,0,20,0">
-              <TextBlock Classes="rowtitle" Text="等待回答超时（秒）" />
+              <TextBlock Classes="rowtitle" Text="等待时长（秒）" />
               <TextBlock Classes="hint" TextWrapping="Wrap"
-                         Text="默认 290 秒（4 分 50 秒），按这个时长直接计时。可填 1–4294967 的正整数；修改只影响之后发布的问答，已出现的一组保留原截止时间与策略。" />
+                         Text="仅对新提问生效。" />
             </StackPanel>
             <NumericUpDown Grid.Column="1" Classes="settingsinput"
                            Minimum="1" Maximum="4294967" Increment="10" FormatString="0"
@@ -378,18 +378,16 @@
           <Border Classes="divider" />
           <Grid Classes="settingrow" ColumnDefinitions="220,*">
             <StackPanel Grid.Column="0" Margin="0,0,20,0">
-              <TextBlock Classes="rowtitle" Text="超时后如何处理" />
+              <TextBlock Classes="rowtitle" Text="超时后" />
               <TextBlock Classes="hint" TextWrapping="Wrap"
-                         Text="超时不采用未完成的草稿。交给 Agent 决定时可作业务取舍并说明理由；跳过则保持未决，只做不依赖该题的部分。两者都不能授予工具权限。" />
+                         Text="超时后，未提交的回答将被忽略。" />
             </StackPanel>
             <ComboBox Grid.Column="1" Classes="settingsinput" HorizontalAlignment="Stretch"
                       SelectedIndex="{Binding UserQuestionTimeoutPolicyIndex, Mode=TwoWay}">
               <ComboBoxItem Content="交给 Agent 决定" />
-              <ComboBoxItem Content="跳过这些题" />
+              <ComboBoxItem Content="跳过问题" />
             </ComboBox>
           </Grid>
-          <TextBlock Classes="hint" TextWrapping="Wrap"
-                     Text="交互式问答只用于 Work 主 Agent；普通 Chat、子 Agent 和自动唤醒不会发起提问。桌面的卡片和已配对的新版手机共用同一组问题，先提交的有效答案生效。" />
         </StackPanel>
       </Border>
       </StackPanel>
