@@ -67,13 +67,16 @@ public sealed partial class ComposerViewModel
     public bool StopConversation(string conversationId)
     {
         if (StreamFor(conversationId) is not { } stream) return false;
-        _userQuestions?.CancelConversation(conversationId);
         if (ReferenceEquals(stream, _activeTask))
         {
             Stop();
             return true;
         }
-        if (stream.SessionId is { } turn) _chat.Tasks?.StopTurn(conversationId, turn);
+        if (stream.SessionId is { } turn)
+        {
+            _userQuestions?.CancelConversation(conversationId, turn);
+            _chat.Tasks?.StopTurn(conversationId, turn);
+        }
         stream.Cts.Cancel();
         return true;
     }

@@ -2378,9 +2378,11 @@ public sealed partial class ComposerViewModel : ObservableObject
             NotifyInjectState();
             return;
         }
-        if (_activeTask is { } active) _userQuestions?.CancelConversation(active.ConversationId);
         if (_activeTask is { SessionId: { } turn } stream)
+        {
+            _userQuestions?.CancelConversation(stream.ConversationId, turn);
             _chat.Tasks?.StopTurn(stream.ConversationId, turn);
+        }
         _activeTask?.Cts.Cancel();
         NotifyInjectState();
     }

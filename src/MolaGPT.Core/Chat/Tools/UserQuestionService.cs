@@ -17,6 +17,8 @@ public sealed class UserQuestionService
 {
     private readonly object _gate = new();
     private readonly Dictionary<string, Active> _active = new(StringComparer.Ordinal);
+    private readonly Queue<UserQuestionChange> _changes = new();
+    private bool _dispatching;
     private readonly Func<UserQuestionSettings> _settings;
     private readonly TimeProvider _time;
 
@@ -30,12 +32,6 @@ public sealed class UserQuestionService
             new(TaskCreationOptions.RunContinuationsAsynchronously);
         public ITimer? Timer { get; set; }
     }
-
-    private sealed record ResolutionPlan(
-        Active Active,
-        UserQuestionResult? Result,
-        UserQuestionResolution Resolution,
-        long ServerNowMs);
 
     public UserQuestionService(Func<UserQuestionSettings> settings, TimeProvider? timeProvider = null)
     {
@@ -98,8 +94,14 @@ public sealed class UserQuestionService
             conversationId, Guid.NewGuid().ToString("N"), now, checked(now + (long)timeoutSeconds * 1000),
             settings.TimeoutPolicy, questions.ToArray());
         var active = new Active(this, pending, turnId);
+        using var registration = ct.Register(static state =>
+        {
+            var request = (Active)state!;
+            request.Owner.CancelRequest(request.Pending.ConversationId, request.Pending.RequestId);
+        }, active);
         lock (_gate)
         {
+            ct.ThrowIfCancellationRequested();
             if (_active.ContainsKey(conversationId))
                 throw new UserQuestionPendingException("当前会话已有一组待回答问题，请等它处理完成或取消后再提问。");
             _active.Add(conversationId, active);
@@ -114,19 +116,10 @@ public sealed class UserQuestionService
                 _active.Remove(conversationId);
                 throw;
             }
+            _changes.Enqueue(new(conversationId, pending, null, now));
         }
-        Raise(new UserQuestionChange(conversationId, pending, null, now));
-
-        using var registration = ct.Register(static state => ((Active)state!).Owner.CancelActive((Active)state!), active);
-        try
-        {
-            return await active.Completion.Task.WaitAsync(ct).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException)
-        {
-            CancelActive(active);
-            throw;
-        }
+        DispatchChanges();
+        return await active.Completion.Task.ConfigureAwait(false);
     }
 
     /// <summary>Submit raw answers from either client. Validation happens before
@@ -143,7 +136,7 @@ public sealed class UserQuestionService
         if (source == UserQuestionSource.Timeout) throw new ArgumentException("timeout is not a client source", nameof(source));
         if (string.IsNullOrWhiteSpace(conversationId) || string.IsNullOrWhiteSpace(requestId))
             return new(UserQuestionSubmitKind.Resolved, "问题请求不存在或已处理。", null);
-        ResolutionPlan? plan;
+        UserQuestionResolution resolution;
         lock (_gate)
         {
             if (!_active.TryGetValue(conversationId, out var active) || active.Pending.RequestId != requestId)
@@ -151,64 +144,45 @@ public sealed class UserQuestionService
             var now = UtcNowMs;
             if (now >= active.Pending.DeadlineAtMs)
             {
-                plan = ResolveLocked(active, TimeoutResult(active.Pending), "timeout", "timeout", now);
+                resolution = ResolveLocked(active, TimeoutResult(active.Pending), "timeout", "timeout", now);
             }
             else
             {
                 if (!UserQuestionAnswerValidator.TryNormalize(active.Pending, answers, out var results, out var error))
                     return new(UserQuestionSubmitKind.Invalid, error ?? "答案格式无效。", null);
                 var sourceText = UserQuestionWire.SourceText(source);
-                plan = ResolveLocked(active, new UserQuestionResult(sourceText, results), "submitted", sourceText, now);
+                resolution = ResolveLocked(active, new UserQuestionResult(sourceText, results), "submitted", sourceText, now);
             }
         }
-        Complete(plan);
-        return plan.Resolution.Reason == "submitted"
-            ? new(UserQuestionSubmitKind.Accepted, null, plan.Resolution)
-            : new(UserQuestionSubmitKind.Resolved, "该组问题已超时。", plan.Resolution);
+        DispatchChanges();
+        return resolution.Reason == "submitted"
+            ? new(UserQuestionSubmitKind.Accepted, null, resolution)
+            : new(UserQuestionSubmitKind.Resolved, "该组问题已超时。", resolution);
     }
 
-    /// <summary>Cancels whichever group is active in the conversation. Used by
-    /// lifecycle cleanup; the answer path uses a request-scoped cancellation.</summary>
-    public bool CancelConversation(string conversationId, string? reason = null)
+    // Deletion cancels the whole conversation. Stop targets only its current turn.
+    public bool CancelConversation(string conversationId, string? turnId = null) =>
+        Cancel(conversationId, turnId, null);
+
+    public bool CancelRequest(string conversationId, string requestId) =>
+        Cancel(conversationId, null, requestId);
+
+    private bool Cancel(string conversationId, string? turnId, string? requestId)
     {
-        ResolutionPlan? plan = null;
         lock (_gate)
         {
-            if (_active.TryGetValue(conversationId, out var active))
-                plan = ResolveLocked(active, null, "cancelled", null, UtcNowMs);
+            if (!_active.TryGetValue(conversationId, out var active)
+                || (turnId is not null && turnId != active.TurnId)
+                || (requestId is not null && requestId != active.Pending.RequestId))
+                return false;
+            ResolveLocked(active, null, "cancelled", null, UtcNowMs);
         }
-        if (plan is null) return false;
-        Complete(plan);
+        DispatchChanges();
         return true;
-    }
-
-    public bool CancelRequest(string conversationId, string requestId)
-    {
-        ResolutionPlan? plan = null;
-        lock (_gate)
-        {
-            if (_active.TryGetValue(conversationId, out var active) && active.Pending.RequestId == requestId)
-                plan = ResolveLocked(active, null, "cancelled", null, UtcNowMs);
-        }
-        if (plan is null) return false;
-        Complete(plan);
-        return true;
-    }
-
-    private void CancelActive(Active active)
-    {
-        ResolutionPlan? plan = null;
-        lock (_gate)
-        {
-            if (_active.TryGetValue(active.Pending.ConversationId, out var current) && ReferenceEquals(current, active))
-                plan = ResolveLocked(active, null, "cancelled", null, UtcNowMs);
-        }
-        if (plan is not null) Complete(plan);
     }
 
     private void OnDue(Active active)
     {
-        ResolutionPlan? plan = null;
         lock (_gate)
         {
             if (!_active.TryGetValue(active.Pending.ConversationId, out var current) || !ReferenceEquals(current, active))
@@ -221,28 +195,50 @@ public sealed class UserQuestionService
                 active.Timer?.Change(TimeSpan.FromMilliseconds(active.Pending.DeadlineAtMs - now), Timeout.InfiniteTimeSpan);
                 return;
             }
-            plan = ResolveLocked(active, TimeoutResult(active.Pending), "timeout", "timeout", now);
+            ResolveLocked(active, TimeoutResult(active.Pending), "timeout", "timeout", now);
         }
-        if (plan is not null) Complete(plan);
+        DispatchChanges();
     }
 
     /// <summary>Caller holds _gate. Removing the reference is the single arbiter
     /// for submit, timeout and cancellation; the committed timer is disposed here
     /// and can no longer touch a later group because it checks the exact instance.</summary>
-    private ResolutionPlan ResolveLocked(Active active, UserQuestionResult? result, string reason, string? source, long now)
+    private UserQuestionResolution ResolveLocked(Active active, UserQuestionResult? result, string reason, string? source, long now)
     {
         _active.Remove(active.Pending.ConversationId);
         active.Timer?.Dispose();
         active.Timer = null;
         var resolution = new UserQuestionResolution(active.Pending.RequestId, reason, source, result);
-        return new(active, result, resolution, now);
+        _changes.Enqueue(new(active.Pending.ConversationId, null, resolution, now));
+        // Completion uses RunContinuationsAsynchronously, so no caller runs under _gate.
+        if (result is null) active.Completion.SetCanceled();
+        else active.Completion.SetResult(result);
+        return resolution;
     }
 
-    private void Complete(ResolutionPlan plan)
+    // Enqueue under the state lock, notify outside it. A reentrant cancellation
+    // waits until every subscriber has seen the corresponding publication.
+    private void DispatchChanges()
     {
-        if (plan.Result is not null) plan.Active.Completion.TrySetResult(plan.Result);
-        else plan.Active.Completion.TrySetCanceled();
-        Raise(new UserQuestionChange(plan.Active.Pending.ConversationId, null, plan.Resolution, plan.ServerNowMs));
+        lock (_gate)
+        {
+            if (_dispatching) return;
+            _dispatching = true;
+        }
+        while (true)
+        {
+            UserQuestionChange change;
+            lock (_gate)
+            {
+                if (_changes.Count == 0)
+                {
+                    _dispatching = false;
+                    return;
+                }
+                change = _changes.Dequeue();
+            }
+            Raise(change);
+        }
     }
 
     private void Raise(UserQuestionChange change)
