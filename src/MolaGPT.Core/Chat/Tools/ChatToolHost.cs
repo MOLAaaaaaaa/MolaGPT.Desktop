@@ -37,6 +37,7 @@ public sealed class ChatToolHost : IChatToolHost
     private readonly ComputerUseGuard? _computerUseGuard;
     private readonly ComputerUseActivityLog? _computerUseActivity;
     private readonly Func<bool>? _isComputerUseEnabled;
+    private readonly UserQuestionService? _userQuestions;
 
     /// <summary>Each turn's tool calls so far, which automatic review reads as
     /// background. Keyed by the turn's request, so a record goes with its turn.</summary>
@@ -61,8 +62,10 @@ public sealed class ChatToolHost : IChatToolHost
         ComputerUseRuntime? computerUse = null,
         ComputerUseGuard? computerUseGuard = null,
         ComputerUseActivityLog? computerUseActivity = null,
-        Func<bool>? isComputerUseEnabled = null)
+        Func<bool>? isComputerUseEnabled = null,
+        UserQuestionService? userQuestions = null)
     {
+        _userQuestions = userQuestions;
         _accountSearch = accountSearch;
         _computerUse = computerUse;
         _computerUseGuard = computerUseGuard;
@@ -128,6 +131,10 @@ public sealed class ChatToolHost : IChatToolHost
             tools.Add(SubagentTool.BuildFollowupDefinition());
             tools.Add(SubagentTool.BuildWaitDefinition());
         }
+        // Kept on a sub-agent's list too (same prefix as its parent); execution
+        // refuses it below. There is no permission prompt for answering questions.
+        if (options.UserQuestions && _userQuestions is not null)
+            tools.Add(UserQuestionTool.BuildOpenAiToolDefinition());
         if (backgroundTasks || subagents)
         {
             tools.Add(TaskTools.BuildStatusDefinition());
@@ -569,6 +576,9 @@ public sealed class ChatToolHost : IChatToolHost
                 : TaskTools.ExecuteStop(_tasks, conversation!, argumentsJson);
         }
 
+        if (string.Equals(toolName, UserQuestionDefaults.ToolName, StringComparison.Ordinal))
+            return await AskUserAsync(argumentsJson, context, options, ct).ConfigureAwait(false);
+
         if (string.Equals(toolName, SubagentTool.ToolName, StringComparison.Ordinal))
             return await SpawnSubagentAsync(argumentsJson, context, options, ct).ConfigureAwait(false);
 
@@ -918,8 +928,43 @@ public sealed class ChatToolHost : IChatToolHost
             SubagentTool.ToolName => "子 Agent 不能再创建子 Agent。",
             TaskTools.StopToolName => "子 Agent 不能停止后台任务。",
             SubagentTool.FollowupToolName => "子 Agent 不能给其他子 Agent 派活。",
+            UserQuestionDefaults.ToolName => "子 Agent 不能向用户发起交互式提问。",
             _ => null
         };
+    }
+
+    /// <summary>Ask the person working with this conversation. This is deliberately
+    /// not routed through IsApprovedAsync: an approval mode, including full access,
+    /// is permission for tools, never a proxy answer to a product decision. A missing
+    /// context or an unavailable service fails closed without publishing anything.
+    /// Old/stale model calls cannot overwrite a group that is already waiting.</summary>
+    private async Task<string> AskUserAsync(
+        string argumentsJson,
+        ChatToolContext context,
+        LocalToolOptions options,
+        CancellationToken ct)
+    {
+        if (_userQuestions is null || !options.UserQuestions)
+            return UserQuestionTool.SerializeError("本轮未启用交互式问答工具。");
+        if (options.IsSubagent || context.Request.IsSubagent)
+            return UserQuestionTool.SerializeError("子 Agent 不能向用户发起交互式提问。");
+        if (string.IsNullOrWhiteSpace(context.Request.ConversationId)
+            || string.IsNullOrWhiteSpace(context.Request.SessionId)
+            || context.Request.ConversationId.StartsWith("subagent", StringComparison.OrdinalIgnoreCase))
+            return UserQuestionTool.SerializeError("当前工具调用没有可用的主会话上下文，不能向用户提问。");
+        if (!UserQuestionTool.TryParseQuestions(argumentsJson, out var questions, out var error))
+            return UserQuestionTool.SerializeError(error ?? "问题参数无效。");
+        ct.ThrowIfCancellationRequested();
+        try
+        {
+            var result = await _userQuestions.AskAsync(
+                context.Request.ConversationId, context.Request.SessionId, questions, ct).ConfigureAwait(false);
+            return UserQuestionTool.SerializeSuccess(result);
+        }
+        catch (UserQuestionPendingException ex)
+        {
+            return UserQuestionTool.SerializeError(ex.Message);
+        }
     }
 
     /// <summary>

@@ -67,6 +67,7 @@ public sealed partial class ComposerViewModel
     public bool StopConversation(string conversationId)
     {
         if (StreamFor(conversationId) is not { } stream) return false;
+        _userQuestions?.CancelConversation(conversationId);
         if (ReferenceEquals(stream, _activeTask))
         {
             Stop();
@@ -113,16 +114,20 @@ public sealed partial class ComposerViewModel
     /// <param name="attachments">Files the phone uploaded, already through the same
     /// intake as the attach button.</param>
     public RemoteSendOutcome SendFromRemote(
-        string conversationId, string text, IReadOnlyList<Attachment>? attachments = null) =>
-        SendFromRemote(conversationId, text, attachments, firstTurn: false);
+        string conversationId, string text, IReadOnlyList<Attachment>? attachments = null,
+        bool userQuestionsV1 = false) =>
+        SendFromRemote(conversationId, text, attachments, firstTurn: false, userQuestionsV1);
 
     /// <param name="firstTurn">The conversation's first message: its title is generated
     /// once the answer is in, as for a conversation started on the desktop.</param>
     private RemoteSendOutcome SendFromRemote(
-        string conversationId, string text, IReadOnlyList<Attachment>? attachments, bool firstTurn)
+        string conversationId, string text, IReadOnlyList<Attachment>? attachments, bool firstTurn,
+        bool userQuestionsV1)
     {
         text = text.Trim();
         attachments ??= [];
+        if (_userQuestions?.GetPending(conversationId) is not null)
+            throw new RemoteSendRefusedException("question_pending", "当前等待你回答上方卡片，请先作答、跳过或交给 Agent 决定");
         if (text.Length == 0 && attachments.Count == 0) throw new RemoteSendRefusedException("empty", "消息不能为空");
 
         if (StreamFor(conversationId) is { } running)
@@ -160,7 +165,7 @@ public sealed partial class ComposerViewModel
             copyImages = ForSubject(stored, attached, () => CanUseByokPythonTool || CanUseByokFileTools);
         }
 
-        var template = BuildRemoteTemplate(stored, attached);
+        var template = BuildRemoteTemplate(stored, attached, userQuestionsV1);
         return StartRemoteTurn(conversationId, text, attachments, copyImages, template, stored, attached, firstTurn);
     }
 
@@ -179,7 +184,8 @@ public sealed partial class ComposerViewModel
         bool? thinking,
         string? effort,
         string text,
-        IReadOnlyList<Attachment>? attachments = null)
+        IReadOnlyList<Attachment>? attachments = null,
+        bool userQuestionsV1 = false)
     {
         if (_chat.ConversationExists(conversationId))
             throw new RemoteSendRefusedException("conflict", "对话已存在");
@@ -204,7 +210,7 @@ public sealed partial class ComposerViewModel
         _chat.CreateStoredConversation(draft, ConversationTitleText.GenerateTitle(text));
         try
         {
-            return SendFromRemote(conversationId, text, attachments, firstTurn: true);
+            return SendFromRemote(conversationId, text, attachments, firstTurn: true, userQuestionsV1);
         }
         catch
         {
@@ -231,7 +237,7 @@ public sealed partial class ComposerViewModel
 
     /// <summary>The request the conversation's next turn is sent with. On screen
     /// the live state is the truth; elsewhere, what the conversation stored.</summary>
-    private TurnTemplate BuildRemoteTemplate(StoredConversation stored, bool attached)
+    private TurnTemplate BuildRemoteTemplate(StoredConversation stored, bool attached, bool userQuestionsV1)
     {
         _subject = attached ? null : stored;
         try
@@ -239,7 +245,7 @@ public sealed partial class ComposerViewModel
             var provider = SubjectProvider!;
             var model = SubjectModel!;
             var messages = new List<ChatMessage>();
-            if (ResolveSystemPrompt() is { Length: > 0 } systemPrompt)
+            if (ResolveSystemPrompt(userQuestionsAllowed: userQuestionsV1) is { Length: > 0 } systemPrompt)
                 messages.Add(new ChatMessage(ChatMessage.RoleSystem, systemPrompt));
 
             var thinking = attached
@@ -257,7 +263,7 @@ public sealed partial class ComposerViewModel
                 ConversationId: stored.Row.Id,
                 UseThinking: thinking.Item1,
                 ReasoningEffort: thinking.Item2,
-                ExtraBody: BuildExtras(),
+                ExtraBody: BuildExtras(userQuestionsAllowed: userQuestionsV1),
                 ThinkingBudgetTokens: thinking.Item3,
                 ThinkingParamKind: thinking.Item4,
                 Temperature: model.SupportsTemperature ? profile?.Temperature : null,

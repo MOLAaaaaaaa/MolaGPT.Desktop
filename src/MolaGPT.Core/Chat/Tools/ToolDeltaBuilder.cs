@@ -92,6 +92,8 @@ public static class ToolDeltaBuilder
     private static string? BuildToolSummary(string name, string args, LocalToolOptions? options, out string label)
     {
         label = LocalToolPendingLabel(name);
+        if (name == UserQuestionDefaults.ToolName)
+            return UserQuestionHistory.Summary(args) ?? "等待问题…";
         if (!StreamingJson.CouldBeComplete(args) && !string.IsNullOrWhiteSpace(args))
             return name == PythonExecutionTool.ToolName ? "正在生成 Python 代码" : args;
         try
@@ -165,6 +167,9 @@ public static class ToolDeltaBuilder
             var err = ExtractToolErrorMessage(resultJson);
             if (!string.IsNullOrWhiteSpace(err)) return err;
         }
+
+        if (name == UserQuestionDefaults.ToolName)
+            return UserQuestionHistory.Detail(args, status, resultJson);
 
         if (name == "search_web")
         {
@@ -357,6 +362,7 @@ public static class ToolDeltaBuilder
         return toolName switch
         {
             "search_web" => "联网搜索",
+            UserQuestionDefaults.ToolName => "向你提问",
             "web_fetch" => "网页读取",
             "read_file" => "读取文件",
             "glob_files" => "查找文件",

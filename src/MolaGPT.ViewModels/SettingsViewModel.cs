@@ -278,6 +278,10 @@ public sealed partial class SettingsViewModel : ObservableObject
     [ObservableProperty] private bool _fileToolsEnabled;
     [ObservableProperty] private string? _pythonToolExecutablePath;
     [ObservableProperty] private int _pythonToolTimeoutSeconds = 60;
+    // Read at the moment a question group is published; editing never changes an
+    // already-waiting deadline or its timeout policy.
+    [ObservableProperty] private int _userQuestionTimeoutSeconds = UserQuestionDefaults.TimeoutSeconds;
+    [ObservableProperty] private int _userQuestionTimeoutPolicyIndex;
     [ObservableProperty] private int _pythonToolMaxOutputCharacters = 20000;
     [ObservableProperty] private bool _pythonToolAllowNetwork;
     [ObservableProperty] private ToolPermissionMode _imageGenerationPermissionMode = ToolPermissionMode.Approval;
@@ -568,6 +572,13 @@ public sealed partial class SettingsViewModel : ObservableObject
             PythonToolExecutablePath = _settingsRepo.Get(PythonToolExecutablePathKey);
             if (int.TryParse(_settingsRepo.Get(PythonToolTimeoutSecondsKey), out var pythonTimeout))
                 PythonToolTimeoutSeconds = Math.Clamp(pythonTimeout, 5, 300);
+            UserQuestionTimeoutSeconds = int.TryParse(_settingsRepo.Get(UserQuestionDefaults.TimeoutSecondsKey),
+                System.Globalization.NumberStyles.None, CultureInfo.InvariantCulture, out var questionTimeout)
+                && questionTimeout is > 0 and <= UserQuestionDefaults.MaxTimeoutSeconds
+                    ? questionTimeout : UserQuestionDefaults.TimeoutSeconds;
+            UserQuestionTimeoutPolicyIndex = UserQuestionWire.TryParseTimeoutPolicy(
+                _settingsRepo.Get(UserQuestionDefaults.TimeoutPolicyKey), out var questionPolicy)
+                && questionPolicy == UserQuestionTimeoutPolicy.Skipped ? 1 : 0;
             if (int.TryParse(_settingsRepo.Get(PythonToolMaxOutputCharactersKey), out var pythonMaxOutput))
                 PythonToolMaxOutputCharacters = Math.Clamp(pythonMaxOutput, 2000, 100000);
             PythonToolAllowNetwork = bool.TryParse(_settingsRepo.Get(PythonToolAllowNetworkKey), out var pythonAllowNetwork) && pythonAllowNetwork;
@@ -1238,6 +1249,30 @@ public sealed partial class SettingsViewModel : ObservableObject
     {
         if (_loadingSettings) return;
         SetOrRemove(PythonToolExecutablePathKey, value);
+    }
+
+    partial void OnUserQuestionTimeoutSecondsChanged(int value)
+    {
+        if (_loadingSettings || _settingsRepo is null) return;
+        if (value is < 1 or > UserQuestionDefaults.MaxTimeoutSeconds)
+        {
+            UserQuestionTimeoutSeconds = UserQuestionDefaults.TimeoutSeconds;
+            return;
+        }
+        _settingsRepo.Set(UserQuestionDefaults.TimeoutSecondsKey, value.ToString(CultureInfo.InvariantCulture));
+    }
+
+    partial void OnUserQuestionTimeoutPolicyIndexChanged(int value)
+    {
+        if (_loadingSettings || _settingsRepo is null) return;
+        var normalized = Math.Clamp(value, 0, 1);
+        if (normalized != value)
+        {
+            UserQuestionTimeoutPolicyIndex = normalized;
+            return;
+        }
+        _settingsRepo.Set(UserQuestionDefaults.TimeoutPolicyKey,
+            value == 1 ? "skipped" : "delegated");
     }
 
     partial void OnPythonToolTimeoutSecondsChanged(int value)

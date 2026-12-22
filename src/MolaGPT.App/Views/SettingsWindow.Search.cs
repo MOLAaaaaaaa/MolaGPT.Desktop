@@ -28,7 +28,7 @@ public partial class SettingsWindow
         ["PAGE_Account"] = "账号 账户 登录 退出 资料库 文件 图片 文档 存储 用量 额度 点数 次数 同步 云同步 Tracks 个性化 记忆 支持 赞助 捐赠 捐赠者 爱发电 afdian 感谢名单 GitHub Star 开源",
         ["PAGE_Appearance"] = "主题 深色 浅色 暗色 夜间 暗黑 外观 字体 字号 文字大小 缩放 圆角 直角 方角 边角 动画 红点 隐藏 账号 登录 网页版 简洁",
         ["PAGE_Chat"] = "Enter 回车 发送 换行 快捷键 输入 思考 推理 折叠 标题 画布 可视化 图表 HTML SVG Mermaid CSV",
-        ["PAGE_Tasks"] = "任务 后台 子 Agent 并发 插队 引导 排队 运行 唤醒 默认模型",
+        ["PAGE_Tasks"] = "任务 后台 子 Agent 并发 插队 引导 排队 运行 唤醒 默认模型 问答 提问 交互式 超时 等待 跳过 交给 Agent",
         ["PAGE_System"] = "通知 提醒 托盘 最小化 关闭 后台 系统",
         ["PAGE_Selection"] = "划词 选词 翻译 解释 提问 快捷键 快捷键执行 游戏 全屏 黑名单 剪贴板 位置 选区 右下角 左下角 右上角 左上角 暂停 排除",
         ["PAGE_Network"] = "代理 proxy 网络 梯子 VPN Clash v2ray SOCKS5 HTTP 端口 7890 连接 超时 直连 绕过 出口",

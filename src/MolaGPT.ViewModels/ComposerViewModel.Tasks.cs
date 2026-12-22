@@ -57,12 +57,19 @@ public sealed partial class ComposerViewModel
         _activeTask is { AcceptsMessages: true, IsRegeneration: false, IsContinuation: false }
         && _chat.ActiveProvider is PiWorkProvider
         && !_chat.IsAtmosphereMode
+        && !IsWaitingForAnswer
         && Attachments.Count == 0
         && ArtifactReferences.Count == 0;
 
     /// <summary>Show the running-turn send action beside 停止.</summary>
     public bool IsInjectAvailable => CanInject;
     public bool QueueDuringTaskByDefault => _settings?.RunningTaskSendModeIndex == 1;
+    // A pending question also disables injection. Use one text slot, not overlapping hints.
+    public string ComposerHint => IsWaitingForAnswer ? "请先完成上方问答"
+        : UserQuestions.ShowPhoneNotice ? "已在手机端回答"
+        : IsInjectAvailable ? RunningSendHint
+        : EnterToSend ? "Enter 发送 · Shift+Enter 换行" : "Enter 换行 · Ctrl+Enter 发送";
+
     public string RunningSendHint => EnterToSend
         ? QueueDuringTaskByDefault ? "Enter 排队 · Alt+Enter 插队" : "Enter 插队 · Alt+Enter 排队"
         : QueueDuringTaskByDefault ? "Ctrl+Enter 排队 · Alt+Enter 插队" : "Ctrl+Enter 插队 · Alt+Enter 排队";
@@ -72,6 +79,7 @@ public sealed partial class ComposerViewModel
     private void NotifyInjectState()
     {
         OnPropertyChanged(nameof(IsInjectAvailable));
+        OnPropertyChanged(nameof(ComposerHint));
         SendCommand.NotifyCanExecuteChanged();
         SendDuringTaskCommand.NotifyCanExecuteChanged();
         SteerCommand.NotifyCanExecuteChanged();
@@ -485,6 +493,32 @@ public sealed partial class ComposerViewModel
     /// answer; elsewhere it streams in the background, and its completion reaches the
     /// user through the same path every background answer does.
     /// </summary>
+    private static Dictionary<string, object>? WithoutUserQuestions(Dictionary<string, object>? source)
+    {
+        if (source is null) return null;
+        var clone = new Dictionary<string, object>(source, StringComparer.Ordinal);
+        if (clone.TryGetValue(InternalExtraBodyKeys.EnabledTools, out var raw)
+            && raw is IDictionary<string, object?> enabled)
+        {
+            var tools = new Dictionary<string, object?>(enabled);
+            tools["userQuestions"] = false;
+            clone[InternalExtraBodyKeys.EnabledTools] = tools;
+        }
+        return clone;
+    }
+
+    private static string WithoutUserQuestionPrompt(string prompt)
+    {
+        const string open = "<交互式问答>";
+        const string close = "</交互式问答>";
+        var start = prompt.IndexOf(open, StringComparison.Ordinal);
+        if (start < 0) return prompt;
+        var end = prompt.IndexOf(close, start + open.Length, StringComparison.Ordinal);
+        if (end < 0) return prompt;
+        var result = prompt.Remove(start, end + close.Length - start);
+        return result.TrimEnd();
+    }
+
     private async Task RunWakeTurnAsync(
         string conversationId,
         string notification,
@@ -538,11 +572,19 @@ public sealed partial class ComposerViewModel
             .Where(m => m.Role == ChatMessage.RoleSystem)
             .ToList();
         messages.Add(new ChatMessage(ChatMessage.RoleUser, notification));
+        // A wake is unattended: the copied request must not inherit either the
+        // question tool switch or its instructions. Clone the outer body and the
+        // enabled-tools dictionary so the cached template stays untouched.
+        messages = messages.Select(message => new ChatMessage(message.Role,
+            message.Role == ChatMessage.RoleSystem
+                ? WithoutUserQuestionPrompt(message.AsText()) : message.AsText())).ToList();
+        var wakeExtras = WithoutUserQuestions(template.Request.ExtraBody);
         var request = template.Request with
         {
             Messages = messages,
             ConversationId = conversationId,
             SessionId = generationId,
+            ExtraBody = wakeExtras,
             HistorySeed = null,
             HistoryRevision = null,
             RolePrompt = null

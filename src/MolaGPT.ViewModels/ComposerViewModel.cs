@@ -196,6 +196,7 @@ public sealed partial class ComposerViewModel : ObservableObject
     private readonly Services.MemoryConsolidator? _consolidator;
     private readonly MolaGPT.Storage.AttachmentStore? _attachmentStore;
     private readonly IActivityTracker _activity;
+    private readonly UserQuestionService? _userQuestions;
     private readonly Dictionary<MessageViewModel, List<PythonArtifactMarkdownRewriter.ArtifactContext>> _pythonArtifactContexts = new();
     private BackgroundStreamTask? _activeTask;
 
@@ -203,6 +204,11 @@ public sealed partial class ComposerViewModel : ObservableObject
     /// (active persona, conversation prompt, model labels) without going through
     /// the Main view model. ComposerView.DataContext is this VM.</summary>
     public ChatViewModel Chat => _chat;
+
+    /// <summary>Fixed just above the input box while this conversation waits for
+    /// an answer. It owns only local UI drafts; submitting goes through the shared
+    /// service and never through the ordinary message queue.</summary>
+    public UserQuestionCardViewModel UserQuestions { get; }
 
     /// <summary>Exposed to XAML so the PersonaPicker popup can render the full
     /// list. Null when no persona registry is wired (e.g. design-time data).</summary>
@@ -235,7 +241,9 @@ public sealed partial class ComposerViewModel : ObservableObject
         Services.MemoryConsolidator? consolidator = null,
         ApprovalModeState? approvalMode = null,
         IActivityTracker? activity = null,
-        Action<string>? slidesLog = null)
+        Action<string>? slidesLog = null,
+        UserQuestionService? userQuestions = null,
+        Action<Action>? uiDispatch = null)
     {
         _chat = chat;
         _backgroundStreams = backgroundStreams;
@@ -247,6 +255,10 @@ public sealed partial class ComposerViewModel : ObservableObject
         _attachmentStore = attachmentStore;
         _activity = activity ?? NullActivityTracker.Instance;
         _slidesLog = slidesLog;
+        _userQuestions = userQuestions;
+        UserQuestions = new UserQuestionCardViewModel(userQuestions, uiDispatch);
+        UserQuestions.StateChanged += OnUserQuestionStateChanged;
+        UserQuestions.ShowConversation(_chat.ConversationId);
         _skills = skills;
         _memory = memory;
         _consolidator = consolidator;
@@ -294,6 +306,7 @@ public sealed partial class ComposerViewModel : ObservableObject
                 }
                 OnPropertyChanged(nameof(IsMemoryChipVisible));
                 OnPropertyChanged(nameof(MemoryOnForConversation));
+                UserQuestions.ShowConversation(_chat.ConversationId);
             }
             if (e.PropertyName is nameof(ChatViewModel.ActiveProvider) or nameof(ChatViewModel.ActiveModel))
             {
@@ -374,11 +387,13 @@ public sealed partial class ComposerViewModel : ObservableObject
                 {
                     OnPropertyChanged(nameof(EnterToSend));
                     OnPropertyChanged(nameof(RunningSendHint));
+                    OnPropertyChanged(nameof(ComposerHint));
                 }
                 if (e.PropertyName is nameof(SettingsViewModel.RunningTaskSendModeIndex))
                 {
                     OnPropertyChanged(nameof(QueueDuringTaskByDefault));
                     OnPropertyChanged(nameof(RunningSendHint));
+                    OnPropertyChanged(nameof(ComposerHint));
                     OnPropertyChanged(nameof(DefaultInjectionTooltip));
                 }
 
@@ -428,7 +443,7 @@ public sealed partial class ComposerViewModel : ObservableObject
             OnPropertyChanged(nameof(HasAttachments));
             NotifyInjectState();
         };
-        ArtifactReferences.CollectionChanged += (_, _) =>
+            ArtifactReferences.CollectionChanged += (_, _) =>
         {
             OnPropertyChanged(nameof(HasArtifactReferences));
             NotifyInjectState();
@@ -1521,8 +1536,11 @@ public sealed partial class ComposerViewModel : ObservableObject
         await _chat.RetryUnsavedMessagesAsync().ConfigureAwait(false);
     }
 
-    private Dictionary<string, object> BuildExtras()
+    private Dictionary<string, object> BuildExtras(bool? userQuestionsAllowed = null)
     {
+        // The system prompt and this wire switch must agree. A turn started by an
+        // old phone sets this to false even though the desktop normally offers it.
+        var canAskUser = IsAgentWorkTurn && _userQuestions is not null && (userQuestionsAllowed ?? true);
         // 一个「网络访问」开关喂两个 wire 键：搜索与读页始终同进同退。
         var network = SubjectNetwork && AreNetworkToolsEnabled;
         var enabledTools = new Dictionary<string, object?>
@@ -1651,6 +1669,7 @@ public sealed partial class ComposerViewModel : ObservableObject
             {
                 enabledTools["backgroundTasks"] = CanRunPythonInBackground;
                 enabledTools["subagents"] = CanSpawnSubagents;
+                enabledTools["userQuestions"] = canAskUser;
             }
 
             // Rebuilt every turn from the global switches and this conversation's
@@ -2055,7 +2074,7 @@ public sealed partial class ComposerViewModel : ObservableObject
 
     private const string SystemHintDelimiter = "✝";
 
-    private string? ResolveSystemPrompt(string? rolePrompt = null)
+    private string? ResolveSystemPrompt(string? rolePrompt = null, bool? userQuestionsAllowed = null)
     {
         if (SubjectProvider?.Kind == ProviderKind.MolaGptProxy)
             return null;
@@ -2083,6 +2102,7 @@ public sealed partial class ComposerViewModel : ObservableObject
         var appendices = new[]
             {
                 BuildMemoryHint(), BuildPythonEnvironmentHint(), BuildBackgroundTaskHint(),
+                BuildUserQuestionHint(userQuestionsAllowed),
                 BuildBrowserProtocolHint(), BuildComputerUseProtocolHint(), BuildSkillCatalogHint(),
                 VisualAnswersEnabled ? VisualAnswerPrompt.Text : null
             }
@@ -2304,6 +2324,19 @@ public sealed partial class ComposerViewModel : ObservableObject
     /// on the wire this turn. Rules for a tool the model was not given are how it
     /// ends up narrating calls it never made.
     /// </summary>
+    private string? BuildUserQuestionHint(bool? userQuestionsAllowed = null)
+    {
+        if (!IsAgentWorkTurn || _userQuestions is null || !(userQuestionsAllowed ?? true)) return null;
+        return "<交互式问答>\n" + string.Join("\n", new[]
+        {
+            "只在用户需要亲自确认，或一项关键选择无法从上下文/工具查明且会影响最终结果时，单独调用 ask_user_question 提一小组问题（1–4 题）。可自行查明的事实先查，不要拿提问代替工作；普通进度说明、没有真实选择的问题与已有答案的确认不要调用。",
+            "每题给出稳定且组内唯一的 id、清晰可操作的 question，可选简短 header。能列举时给预设 options；逐题明确 multiSelect（单选 false、多选 true，缺省 false）。没有 options 就是纯文本题，不能多选。recommended 只做推荐标记，绝不预选。不要把「其他」「跳过」「交给 Agent 决定」写成模型选项。",
+            "调用后本轮停在这个工具调用上，等桌面按卡片收集结果；拿到结果后继续原任务。等待期间不要重复调用 ask_user_question；不要在同一批工具调用里并行发起依赖用户回答的操作。",
+            "结果的每个 status 才表示该题处理方式：answered 是真实回答；skipped 是未决，不猜同意、不重复催问，只做不依赖它的部分；delegated 可作业务取舍并说明理由。这些都不能授予工具权限，权限仍按正常审批规则。source 是来源（desktop/phone/timeout），不代表你的决定。",
+            "</交互式问答>"
+        }) + "\n";
+    }
+
     private string? BuildMemoryHint()
     {
         if (!MemoryAppliesHere || _memory is null) return null;
@@ -2345,6 +2378,7 @@ public sealed partial class ComposerViewModel : ObservableObject
             NotifyInjectState();
             return;
         }
+        if (_activeTask is { } active) _userQuestions?.CancelConversation(active.ConversationId);
         if (_activeTask is { SessionId: { } turn } stream)
             _chat.Tasks?.StopTurn(stream.ConversationId, turn);
         _activeTask?.Cts.Cancel();
@@ -2598,12 +2632,30 @@ public sealed partial class ComposerViewModel : ObservableObject
         assistantMsg.SetRequestError(error);
     }
 
-    private bool CanStartTurnHere => !IsSending && !_chat.IsConversationLoading
+    /// <summary>An answered card is still a running Work turn. Ordinary composer
+    /// sends and injections stay paused while this is true; Stop remains available.</summary>
+    public bool IsWaitingForAnswer => _userQuestions?.GetPending(_chat.ConversationId) is not null;
+
+    private void OnUserQuestionStateChanged()
+    {
+        OnPropertyChanged(nameof(IsWaitingForAnswer));
+        SendCommand.NotifyCanExecuteChanged();
+        SendDuringTaskCommand.NotifyCanExecuteChanged();
+        SteerCommand.NotifyCanExecuteChanged();
+        QueueCommand.NotifyCanExecuteChanged();
+        RetryCommand.NotifyCanExecuteChanged();
+        ContinueCommand.NotifyCanExecuteChanged();
+        StopCommand.NotifyCanExecuteChanged();
+        NotifyInjectState();
+    }
+
+    private bool CanStartTurnHere => !IsSending && !IsWaitingForAnswer && !_chat.IsConversationLoading
         && (_chat.ConversationId is not { } id
             || (StreamFor(id) is null && !IsReconcilingConversation(id) && !_chat.HasUnsettledOfficialRun(id)));
 
     private bool CanSend()
     {
+        if (IsWaitingForAnswer) return false;
         var providerReady = _chat.ActiveProvider is not null && _chat.ActiveModel is not null;
         return CanStartTurnHere
                && (SlidesMode is null || _chat.ActiveProvider?.Kind == ProviderKind.MolaGptProxy && AllowsSlidesModel(_chat.ActiveModel))

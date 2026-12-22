@@ -524,13 +524,13 @@ public sealed class TranscriptSource : ObservableCollection<TranscriptRow>, IDis
         void AddPendingTools(IReadOnlyList<ToolCallViewModel> tools)
         {
             if (tools.Count == 0) return;
-            // Keep the prerequisite visible when the following tool run folds up.
-            if (tools.Any(t => t.SkillName is SkillsViewModel.BrowserSkillName or SkillsViewModel.ComputerUseSkillName))
+            // Questions and prerequisite skills must stay visible when adjacent thinking/tools fold.
+            if (tools.Any(t => t.IsUserQuestion || t.SkillName is SkillsViewModel.BrowserSkillName or SkillsViewModel.ComputerUseSkillName))
             {
                 FlushProcess(hasFollowingBody: true);
-                foreach (var skill in tools)
+                foreach (var standalone in tools)
                 {
-                    pendingTools.Add([skill]);
+                    pendingTools.Add([standalone]);
                     FlushTools();
                 }
                 return;

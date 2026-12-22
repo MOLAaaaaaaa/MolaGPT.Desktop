@@ -278,6 +278,14 @@ internal static class AppServices
             sp.GetRequiredService<IActivityTracker>()));
         services.AddSingleton<AgentBridgeStatusViewModel>();
 
+        // One coordinator receives calls from the desktop card and every remote
+        // client. It reads the timeout on each publish, never from a cached copy.
+        services.AddSingleton(sp =>
+        {
+            var repo = sp.GetRequiredService<SettingsRepository>();
+            return new UserQuestionService(() => UserQuestionDefaults.FromStorage(key => repo.Get(key)));
+        });
+
         // ---- remote control of MolaGPT conversations ---------------------------
         services.AddSingleton(sp => new PairedPhoneStore(
             sp.GetRequiredService<CredentialStore>(),
@@ -306,7 +314,8 @@ internal static class AppServices
             anonApi: sp.GetRequiredService<AnonApiClient>(),
             grantStore: sp.GetRequiredService<IToolGrantStore>(),
             backgroundStreams: sp.GetRequiredService<BackgroundStreamService>(),
-            activity: sp.GetRequiredService<IActivityTracker>()));
+            activity: sp.GetRequiredService<IActivityTracker>(),
+            userQuestions: sp.GetRequiredService<UserQuestionService>()));
         services.AddSingleton(sp => new RemoteWorkSettingsViewModel(
             sp.GetRequiredService<RemoteControlHost>(),
             sp.GetRequiredService<SettingsRepository>(),
@@ -475,7 +484,8 @@ internal static class AppServices
             sp.GetRequiredService<ComputerUseRuntime>(),
             sp.GetRequiredService<ComputerUseGuard>(),
             sp.GetRequiredService<ComputerUseActivityLog>(),
-            () => sp.GetRequiredService<SettingsViewModel>().ComputerUseEnabled));
+            () => sp.GetRequiredService<SettingsViewModel>().ComputerUseEnabled,
+            userQuestions: sp.GetRequiredService<UserQuestionService>()));
 
         // ---- view models ---------------------------------------------------
         services.AddSingleton(sp =>
@@ -574,7 +584,9 @@ internal static class AppServices
             sp.GetRequiredService<MemoryConsolidator>(),
             sp.GetRequiredService<ApprovalModeState>(),
             sp.GetRequiredService<IActivityTracker>(),
-            slidesLog: message => DiagnosticLog.Write("slides", message))
+            slidesLog: message => DiagnosticLog.Write("slides", message),
+            userQuestions: sp.GetRequiredService<UserQuestionService>(),
+            uiDispatch: action => Avalonia.Threading.Dispatcher.UIThread.Post(action))
         {
             StreamRunRepo = sp.GetRequiredService<StreamRunRepository>(),
             ResolveComputerUseRuntime = () =>
@@ -596,7 +608,9 @@ internal static class AppServices
             sp.GetRequiredService<ComposerViewModel>(),
             sp.GetRequiredService<SettingsViewModel>(),
             sp.GetRequiredService<PersonaListViewModel>(),
-            sp.GetRequiredService<BackgroundStreamService>()));
+            sp.GetRequiredService<BackgroundStreamService>(),
+            sp.GetRequiredService<UserQuestionService>(),
+            action => Avalonia.Threading.Dispatcher.UIThread.Post(action)));
         services.AddSingleton<AccountSessionCoordinator>();
         services.AddSingleton(sp => new AppNotificationService(
             conversationId =>
