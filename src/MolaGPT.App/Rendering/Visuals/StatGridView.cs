@@ -19,7 +19,8 @@ public sealed class StatGridView : UserControl
 {
     public const double EstimatedHeight = 150;
 
-    public StatGridView(StatGridSpec spec)
+    /// <param name="embedded">Part of a mola-ui 2.0 interface, which supplies the frame.</param>
+    public StatGridView(StatGridSpec spec, bool embedded = false)
     {
         var root = new StackPanel();
         if (!string.IsNullOrWhiteSpace(spec.Title))
@@ -45,7 +46,7 @@ public sealed class StatGridView : UserControl
             grid.Children.Add(new StatCard(item, spec.Periods));
         root.Children.Add(grid);
 
-        Content = new Border { Classes = { "uiblockframe" }, Child = root };
+        Content = VisualTheme.Frame(this, root, embedded);
         HorizontalAlignment = HorizontalAlignment.Stretch;
     }
 }

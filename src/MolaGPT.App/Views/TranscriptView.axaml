@@ -6,11 +6,42 @@
              xmlns:cc="clr-namespace:MolaGPT.Core.Chat;assembly=MolaGPT.Core"
              xmlns:tools="clr-namespace:MolaGPT.Core.Chat.Tools;assembly=MolaGPT.Core"
              xmlns:views="clr-namespace:MolaGPT.App.Views"
+             r:MarkdownImageView.ProjectFolders="{CompiledBinding ActiveProject.Folders, DataType={x:Type vm:ChatViewModel}}"
              x:Class="MolaGPT.App.Views.TranscriptView">
 
   <!-- Rows share the composer width while the scroller spans the card. -->
 
   <UserControl.Resources>
+    <DataTemplate x:Key="QuestionReviewCard" x:DataType="tools:UserQuestionReview">
+      <Border Background="{DynamicResource Brush.Bg.Elevated}" CornerRadius="12"
+              BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1" Padding="14,2">
+        <ItemsControl ItemsSource="{Binding Items}">
+          <ItemsControl.ItemTemplate>
+            <DataTemplate x:DataType="tools:UserQuestionReviewItem">
+              <StackPanel>
+                <Border Height="1" IsVisible="{Binding HasSeparator}"
+                        Background="{DynamicResource Brush.Border.Subtle}" />
+                <Grid ColumnDefinitions="22,10,*" Margin="0,10">
+                  <Border CornerRadius="11" Height="22" VerticalAlignment="Top"
+                          Background="{DynamicResource Brush.Primary.Tint}">
+                    <TextBlock Text="{Binding Number}" FontSize="12" FontWeight="SemiBold"
+                               Foreground="{DynamicResource Brush.Primary}"
+                               HorizontalAlignment="Center" VerticalAlignment="Center" />
+                  </Border>
+                  <StackPanel Grid.Column="2" Spacing="5" Margin="0,2,0,0">
+                    <SelectableTextBlock Text="{Binding Question}" FontWeight="SemiBold"
+                                         FontSize="14" TextWrapping="Wrap" />
+                    <SelectableTextBlock Text="{Binding DisplayAnswer}" TextWrapping="Wrap"
+                                         FontSize="13" Foreground="{DynamicResource Brush.Text.Secondary}" />
+                  </StackPanel>
+                </Grid>
+              </StackPanel>
+            </DataTemplate>
+          </ItemsControl.ItemTemplate>
+        </ItemsControl>
+      </Border>
+    </DataTemplate>
+
     <ControlTheme x:Key="ToolExpanderTheme" TargetType="Expander">
       <Setter Property="Template">
         <ControlTemplate>
@@ -281,6 +312,16 @@
       </Border>
     </DataTemplate>
 
+    <DataTemplate DataType="r:QuestionRecordRow">
+      <Border Classes="assistantcol questions">
+        <StackPanel Spacing="6" Margin="0,4,0,10">
+          <TextBlock Text="{Binding Review.Caption}" FontSize="{DynamicResource Font.Size.Small}"
+                     Foreground="{DynamicResource Brush.Text.Secondary}" />
+          <ContentControl Content="{Binding Review}" ContentTemplate="{StaticResource QuestionReviewCard}" />
+        </StackPanel>
+      </Border>
+    </DataTemplate>
+
     <DataTemplate DataType="r:PendingRow">
       <Border Classes="pendingpill">
         <StackPanel Classes="inlinerow compact" Orientation="Horizontal" VerticalAlignment="Center">
@@ -348,7 +389,7 @@
     </DataTemplate>
 
     <DataTemplate DataType="r:ToolRunRow">
-      <Border Classes="assistantcol" MaxWidth="720" Margin="0,4">
+      <Border Classes="assistantcol toolrun" Classes.questions="{Binding Entries[0].Tool.IsUserQuestion}" Margin="0,4">
         <r:ToolRunView />
       </Border>
     </DataTemplate>
@@ -359,7 +400,7 @@
                   IsExpanded="{Binding IsExpanded, Mode=TwoWay}">
           <Expander.Resources>
             <DataTemplate x:Key="ToolBodyTemplate" x:DataType="r:ToolRow">
-              <StackPanel Margin="24,0,4,8">
+              <StackPanel Classes="toolcontent" Classes.questions="{Binding Tool.IsUserQuestion}">
               <StackPanel IsVisible="{Binding !IsGroup}">
                 <TextBlock Text="{Binding ErrorDetail}" IsVisible="{Binding HasErrorDetail}"
                            FontSize="11" Margin="0,4,0,0" TextWrapping="Wrap"
@@ -367,38 +408,9 @@
                 <TextBlock Text="{Binding Tool.ApprovalNote}" IsVisible="{Binding Tool.HasApprovalNote}"
                            FontSize="11" Margin="0,4,0,0" TextWrapping="Wrap"
                            Foreground="{DynamicResource Brush.Text.Secondary}" />
-              <Border IsVisible="{Binding Tool.HasQuestionReview}" Margin="0,5,0,2"
-                      Background="{DynamicResource Brush.Bg.Elevated}" CornerRadius="12"
-                      BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1" Padding="14,2">
-                <ItemsControl ItemsSource="{Binding Tool.QuestionReview.Items}">
-                  <ItemsControl.ItemTemplate>
-                    <DataTemplate x:DataType="tools:UserQuestionReviewItem">
-                      <StackPanel>
-                        <Border Height="1" IsVisible="{Binding HasSeparator}"
-                                Background="{DynamicResource Brush.Border.Subtle}" />
-                        <Grid ColumnDefinitions="22,10,*" Margin="0,10">
-                          <Border CornerRadius="11" Height="22" VerticalAlignment="Top"
-                                  Background="{DynamicResource Brush.Primary.Tint}">
-                            <TextBlock Text="{Binding Number}" FontSize="12" FontWeight="SemiBold"
-                                       Foreground="{DynamicResource Brush.Primary}"
-                                       HorizontalAlignment="Center" VerticalAlignment="Center" />
-                          </Border>
-                          <StackPanel Grid.Column="2" Spacing="5" Margin="0,2,0,0">
-                            <SelectableTextBlock Text="{Binding Question}" FontWeight="SemiBold"
-                                                 FontSize="14" TextWrapping="Wrap" />
-                            <Grid ColumnDefinitions="Auto,*">
-                              <TextBlock Text="回答" IsVisible="{Binding IsAnswered}" Margin="0,1,8,0"
-                                         FontSize="12" Foreground="{DynamicResource Brush.Text.Muted}" />
-                              <SelectableTextBlock Grid.Column="1" Text="{Binding DisplayAnswer}" TextWrapping="Wrap"
-                                                   FontSize="13" Foreground="{DynamicResource Brush.Text.Secondary}" />
-                            </Grid>
-                          </StackPanel>
-                        </Grid>
-                      </StackPanel>
-                    </DataTemplate>
-                  </ItemsControl.ItemTemplate>
-                </ItemsControl>
-              </Border>
+              <ContentControl IsVisible="{Binding Tool.HasQuestionReview}" Margin="0,5,0,2"
+                              Content="{Binding Tool.QuestionReview}"
+                              ContentTemplate="{StaticResource QuestionReviewCard}" />
               <Grid IsVisible="{Binding ShowStandardBody}">
               <StackPanel Spacing="8" Margin="0,10,0,0" IsVisible="{Binding !Tool.IsTaskCard}">
                 <!-- search_web: one chip per query -->
@@ -559,7 +571,7 @@
             </Grid>
           </Expander.Header>
 
-          <ContentControl Content="{Binding BodyContent}"
+          <ContentControl Content="{Binding BodyContent}" HorizontalContentAlignment="Stretch"
                           ContentTemplate="{StaticResource ToolBodyTemplate}" />
         </Expander>
       </Border>
@@ -914,6 +926,13 @@
       <Setter Property="HorizontalAlignment" Value="Left" />
     </Style>
 
+    <Style Selector="Border.toolrun:not(.questions)">
+      <Setter Property="MaxWidth" Value="720" />
+    </Style>
+    <Style Selector="Border.assistantcol.questions">
+      <Setter Property="HorizontalAlignment" Value="Stretch" />
+    </Style>
+
     <!-- prose -->
     <Style Selector="r|MarkdownTextBlock.prose">
       <Setter Property="FontSize" Value="{DynamicResource Font.Size.BodyLg}" />
@@ -1073,6 +1092,12 @@
       <Setter Property="FontSize" Value="{DynamicResource Font.Size.Small}" />
       <Setter Property="LineHeight" Value="20" />
       <Setter Property="TextWrapping" Value="NoWrap" />
+    </Style>
+    <Style Selector="StackPanel.toolcontent">
+      <Setter Property="Margin" Value="24,0,4,8" />
+    </Style>
+    <Style Selector="StackPanel.toolcontent.questions">
+      <Setter Property="Margin" Value="0,0,0,8" />
     </Style>
     <Style Selector="Border.toolrow">
       <Setter Property="Background" Value="Transparent" />
@@ -1293,6 +1318,59 @@
     <Style Selector="Button.uifilter.active /template/ Border#PART_Root">
       <Setter Property="Background" Value="{DynamicResource Brush.Primary.Tint}" />
       <Setter Property="BorderBrush" Value="{DynamicResource Brush.Primary.Border}" />
+    </Style>
+
+    <!-- mola-ui 2.0 (MolaUi2View): segments, choices, groups, actions -->
+    <Style Selector="Border.uisegments">
+      <Setter Property="Background" Value="{DynamicResource Brush.Bg.Tertiary}" />
+      <Setter Property="CornerRadius" Value="{DynamicResource Radius.Sm}" />
+      <Setter Property="Padding" Value="3" />
+    </Style>
+    <Style Selector="Button.uisegment">
+      <Setter Property="Padding" Value="12,4" />
+      <Setter Property="MinHeight" Value="26" />
+      <Setter Property="CornerRadius" Value="{DynamicResource Radius.Xs}" />
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Secondary}" />
+    </Style>
+    <Style Selector="Button.uisegment:pointerover">
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Primary}" />
+    </Style>
+    <Style Selector="Button.uisegment.active">
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Primary}" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+    </Style>
+    <Style Selector="Button.uisegment.active /template/ Border#PART_Root">
+      <Setter Property="Background" Value="{DynamicResource Brush.Segment.Active}" />
+    </Style>
+    <Style Selector="Button.uichoice">
+      <Setter Property="Padding" Value="12,8" />
+      <Setter Property="CornerRadius" Value="{DynamicResource Radius.Sm}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="HorizontalAlignment" Value="Stretch" />
+      <Setter Property="HorizontalContentAlignment" Value="Left" />
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Primary}" />
+    </Style>
+    <Style Selector="Button.uichoice:pointerover /template/ Border#PART_Root">
+      <Setter Property="Background" Value="{DynamicResource Brush.Bg.HoverOverlay}" />
+    </Style>
+    <Style Selector="Button.uichoice.active /template/ Border#PART_Root">
+      <Setter Property="Background" Value="{DynamicResource Brush.Primary.Tint}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource Brush.Primary}" />
+    </Style>
+    <Style Selector="Border.uigroup">
+      <Setter Property="Background" Value="{DynamicResource Brush.Bg.Secondary}" />
+      <Setter Property="CornerRadius" Value="{DynamicResource Radius.Sm}" />
+      <Setter Property="Padding" Value="14,12" />
+    </Style>
+    <Style Selector="Button.uiaction">
+      <Setter Property="Padding" Value="16,7" />
+      <Setter Property="CornerRadius" Value="{DynamicResource Radius.Sm}" />
+      <Setter Property="Background" Value="{DynamicResource Brush.Primary.Soft}" />
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Hover}" />
+    </Style>
+    <Style Selector="Button.uiaction:pointerover /template/ Border#PART_Root">
+      <Setter Property="Background" Value="{DynamicResource Brush.Primary.Border}" />
     </Style>
 
     <Style Selector="Button.sourcechip">

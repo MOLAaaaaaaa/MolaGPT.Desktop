@@ -1,6 +1,8 @@
 using System.ComponentModel;
+using MolaGPT.Core.Chat.Tools;
 using MolaGPT.Desktop.Services;
 using MolaGPT.Presentation;
+using MolaGPT.Presentation.Visuals;
 using MolaGPT.Presentation.Artifacts;
 using MolaGPT.ViewModels;
 
@@ -300,15 +302,30 @@ public sealed class UiBlockRow : TranscriptRow, INotifyPropertyChanged
     /// arrived, or the answer ended without one.</summary>
     public bool IsFinal => _block.IsClosed || _messageDone;
 
-    public void Refresh(UiBlockRow next)
+    /// <summary>The mola-ui 2.0 interface this fence describes, once there is one.</summary>
+    public MolaUi2Widget? Widget { get; set; }
+
+    /// <summary>True when the text changed: a 2.0 interface grows as it is
+    /// written, unlike a 1.0 component behind its fixed-height placeholder.</summary>
+    public bool Refresh(UiBlockRow next)
     {
-        if (ReferenceEquals(_block, next._block) && _messageDone == next._messageDone) return;
+        if (ReferenceEquals(_block, next._block) && _messageDone == next._messageDone) return false;
+        var grew = !string.Equals(_block.Code, next._block.Code, StringComparison.Ordinal);
         _block = next._block;
         _messageDone = next._messageDone;
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Block)));
+        return grew;
     }
 
     public event PropertyChangedEventHandler? PropertyChanged;
+}
+
+/// <summary>Questions MolaGPT Chat asked and what was answered. Written in one
+/// piece, so the row only ever appears complete.</summary>
+public sealed class QuestionRecordRow(MessageViewModel message, UserQuestionReview review, int segment, int sourceStart)
+    : TranscriptRow(message, $"{message.RowKey()}:{segment}:questions:{sourceStart}")
+{
+    public UserQuestionReview Review { get; } = review;
 }
 
 /// <summary>

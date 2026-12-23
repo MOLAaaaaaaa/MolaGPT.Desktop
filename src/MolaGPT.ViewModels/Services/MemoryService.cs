@@ -13,7 +13,7 @@ namespace MolaGPT.ViewModels.Services;
 /// user made in his own editor is live on the very next turn without anybody
 /// pressing refresh.
 /// </summary>
-public sealed class MemoryService : IMemoryToolBackend
+public sealed partial class MemoryService : IMemoryToolBackend
 {
     private readonly MemoryFileStore _files;
     private readonly MemoryIndexRepository _index;
@@ -215,8 +215,8 @@ public sealed class MemoryService : IMemoryToolBackend
     }
 
     /// <summary>
-    /// Delete the files, the tombstones and the candidates, and record a new
-    /// learning start line. The start line matters more than it looks: without
+    /// Delete the files, projects' included, the tombstones and the candidates, and
+    /// record a new learning start line. The start line matters more than it looks: without
     /// it the next scan re-reads the same old messages and learns everything
     /// straight back.
     /// </summary>
@@ -227,6 +227,7 @@ public sealed class MemoryService : IMemoryToolBackend
             if (File.Exists(_files.MemoryPath)) File.Delete(_files.MemoryPath);
             if (File.Exists(_files.ProfilePath)) File.Delete(_files.ProfilePath);
             if (File.Exists(_files.TopicsPath)) File.Delete(_files.TopicsPath);
+            DeleteProjectFiles();
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -243,6 +244,7 @@ public sealed class MemoryService : IMemoryToolBackend
         string toolName,
         string argumentsJson,
         string? conversationId,
+        string? projectId,
         string? currentUserMessage,
         CancellationToken ct)
     {
@@ -252,7 +254,7 @@ public sealed class MemoryService : IMemoryToolBackend
             return Task.FromResult(toolName switch
             {
                 MemoryTools.RecallToolName => ExecuteRecall(args, conversationId),
-                MemoryTools.WriteToolName => ExecuteWrite(args, currentUserMessage),
+                MemoryTools.WriteToolName => ExecuteWrite(args, currentUserMessage, projectId),
                 _ => MemoryTools.Error($"Unknown memory tool: {toolName}")
             });
         }
@@ -328,8 +330,13 @@ public sealed class MemoryService : IMemoryToolBackend
             terms.All(term => entry.Text.Contains(term, StringComparison.OrdinalIgnoreCase)));
     }
 
-    private string ExecuteWrite(MemoryToolArgs args, string? currentUserMessage)
+    private string ExecuteWrite(MemoryToolArgs args, string? currentUserMessage, string? projectId)
     {
+        if (args.Scope == MemoryTools.ProjectScope)
+            return projectId is null ? MemoryTools.Error("本对话不在项目中。") : ExecuteProjectWrite(args, projectId);
+        if (projectId is not null && args.Scope != MemoryTools.UserScope)
+            return MemoryTools.Error("scope 必须是 project 或 user。");
+
         var op = (args.Op ?? "add").Trim().ToLowerInvariant();
         var quote = args.Quote?.Trim() ?? string.Empty;
 
@@ -396,7 +403,7 @@ public sealed class MemoryService : IMemoryToolBackend
         if (MemoryGuards.RejectionReason(text, _settings.MemoryAllowSensitive) is { } reason)
             return MemoryTools.Error(reason);
 
-        if (ResolveTarget(args.Target) is not { } target)
+        if (ResolveTarget(args.Target, Entries()) is not { } target)
             return MemoryTools.Error("target 未唯一匹配到记忆。");
 
         // The memory page promises that hand-written entries are not rewritten
@@ -414,7 +421,7 @@ public sealed class MemoryService : IMemoryToolBackend
 
     private string WriteDelete(MemoryToolArgs args, string quote)
     {
-        if (ResolveTarget(args.Target) is not { } target)
+        if (ResolveTarget(args.Target, Entries()) is not { } target)
             return MemoryTools.Error("target 未唯一匹配到记忆。");
 
         if (target.Origin == MemoryOrigin.Manual)
@@ -439,22 +446,22 @@ public sealed class MemoryService : IMemoryToolBackend
     /// Find the one entry a write is aimed at, by id or by its text. Ambiguity
     /// is a failure, not a coin toss — guessing here edits the wrong memory.
     /// </summary>
-    private MemoryEntry? ResolveTarget(string? target)
+    private static MemoryEntry? ResolveTarget(string? target, IReadOnlyList<MemoryEntry> entries)
     {
         if (string.IsNullOrWhiteSpace(target)) return null;
         var needle = target.Trim();
 
-        var byId = Entries().FirstOrDefault(entry =>
+        var byId = entries.FirstOrDefault(entry =>
             string.Equals(entry.Id, needle, StringComparison.OrdinalIgnoreCase));
         if (byId is not null) return byId;
 
         var key = MemoryGuards.NormalizeKey(needle);
-        var exact = Entries()
+        var exact = entries
             .Where(entry => string.Equals(MemoryGuards.NormalizeKey(entry.Text), key, StringComparison.Ordinal))
             .ToArray();
         if (exact.Length == 1) return exact[0];
 
-        var contains = Entries()
+        var contains = entries
             .Where(entry => MemoryGuards.NormalizeKey(entry.Text).Contains(key, StringComparison.Ordinal))
             .ToArray();
         return contains.Length == 1 ? contains[0] : null;

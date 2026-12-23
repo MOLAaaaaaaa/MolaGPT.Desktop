@@ -32,7 +32,8 @@ public sealed record ChatRequest(
     IProgress<PendingStatusDelta>? WorkStatus = null,
     Action<string>? ResolvedEndpoint = null,
     Action<string>? ResolvedRoutesModelKey = null,
-    SlidesChatMode? SlidesMode = null);
+    SlidesChatMode? SlidesMode = null,
+    bool VisualAnswers = true);
 
 public sealed record SlidesChatMode(string? StyleId = null, bool Brand = true);
 

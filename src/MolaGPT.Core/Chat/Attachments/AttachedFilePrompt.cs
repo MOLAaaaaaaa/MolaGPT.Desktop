@@ -19,7 +19,10 @@ public sealed record AttachmentPromptOptions(
     /// <c>analyze_image</c> is the only way to learn what is in them — a difference
     /// worth one sentence, since "看清细节再用" and "不用就什么都看不到" are
     /// opposite instructions.</summary>
-    bool ModelSeesImages = true)
+    bool ModelSeesImages = true,
+    /// <summary>The conversation's own directory, when tools run somewhere else (a
+    /// project folder) and a path relative to it would not be found.</summary>
+    string? AttachmentRoot = null)
 {
     public static readonly AttachmentPromptOptions Default = new();
 
@@ -84,6 +87,8 @@ public static class AttachedFilePrompt
     public static string? Build(IReadOnlyList<Attachment> attachments, AttachmentPromptOptions? options = null)
     {
         var opts = options ?? AttachmentPromptOptions.Default;
+        if (opts.AttachmentRoot is { } root)
+            attachments = attachments.Select(a => WithFullPaths(a, root)).ToList();
 
         var files = attachments.Where(a => a.Kind == AttachmentKind.File).ToList();
         // Only images that actually landed in the workspace: without a path there
@@ -123,6 +128,21 @@ public static class AttachedFilePrompt
         }
 
         return sb.ToString();
+    }
+
+    private static Attachment WithFullPaths(Attachment attachment, string root)
+    {
+        string? Full(string? relative) => string.IsNullOrWhiteSpace(relative)
+            ? relative
+            : Path.GetFullPath(Path.Combine(root, relative));
+
+        return attachment with
+        {
+            WorkspaceRelativePath = Full(attachment.WorkspaceRelativePath),
+            Text = attachment.Text is { } text
+                ? text with { TextFileRelativePath = Full(text.TextFileRelativePath) }
+                : null
+        };
     }
 
     private static void AppendImages(StringBuilder sb, List<Attachment> images, AttachmentPromptOptions options)

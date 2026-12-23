@@ -159,7 +159,7 @@ public partial class SettingsWindow
         var confirmed = await Confirm.AskAsync(
             this,
             "清除全部记忆",
-            "将删除记忆文件和待确认内容，历史消息不会再次用于整理。",
+            "将删除全部记忆（包括各项目的记忆）和待确认内容，历史消息不会再次用于整理。",
             "清除");
         if (confirmed) _memoryPage.ClearAll();
     }

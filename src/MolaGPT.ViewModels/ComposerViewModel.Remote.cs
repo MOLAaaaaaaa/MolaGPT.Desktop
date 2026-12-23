@@ -154,6 +154,8 @@ public sealed partial class ComposerViewModel
             throw new RemoteSendRefusedException("unsupported", "此对话不支持手机端操作");
         if (attached ? _chat.IsAtmosphereMode : stored.IsAtmosphereMode)
             throw new RemoteSendRefusedException("read_only", "角色扮演对话仅支持在电脑端继续");
+        if (ForSubject(stored, attached, () => SubjectProject) is { } project && !Directory.Exists(project.Path))
+            throw new RemoteSendRefusedException("unsupported", $"项目「{project.Name}」的文件夹不存在，请在电脑端重新选择");
 
         // The model may have changed since the files were uploaded.
         var copyImages = false;
@@ -183,6 +185,7 @@ public sealed partial class ComposerViewModel
         string? providerId,
         string? modelId,
         string? personaId,
+        string? projectId,
         bool? network,
         bool? thinking,
         string? effort,
@@ -196,6 +199,12 @@ public sealed partial class ComposerViewModel
                     ?? throw new RemoteSendRefusedException("not_found", "模型不可用");
         if (draft.IsAtmosphereMode)
             throw new RemoteSendRefusedException("read_only", "角色扮演对话仅支持在电脑端开始");
+        if (projectId is not null)
+        {
+            if (_chat.Projects?.Find(projectId) is not { IsRemoved: false })
+                throw new RemoteSendRefusedException("unsupported", "所选项目已移除，请重新选择");
+            draft = draft with { Row = draft.Row with { ProjectId = projectId } };
+        }
         text = text.Trim();
         if (text.Length == 0 && attachments is not { Count: > 0 })
             throw new RemoteSendRefusedException("empty", "消息不能为空");
@@ -271,7 +280,8 @@ public sealed partial class ComposerViewModel
                 ThinkingParamKind: thinking.Item4,
                 Temperature: model.SupportsTemperature ? profile?.Temperature : null,
                 TopP: model.SupportsTopP ? profile?.TopP : null,
-                MaxTokens: maxTokens);
+                MaxTokens: maxTokens,
+                VisualAnswers: VisualAnswersEnabled);
 
             var labels = new MessageViewModel(ChatMessage.RoleAssistant, string.Empty, DateTimeOffset.UtcNow)
             {

@@ -39,6 +39,10 @@ public sealed partial record DataTableSpec(
 {
     public const int MaxColumns = 16;
     public const int MaxRows = 1000;
+
+    /// <summary>Rows as written, which may be more than were kept.</summary>
+    public int TotalRows { get; init; }
+
     public const int DefaultPageSize = 10;
 
     public static bool TryParse(JsonElement props, out DataTableSpec? spec, out string? error)
@@ -106,7 +110,7 @@ public sealed partial record DataTableSpec(
             .ToList();
 
         var pageSize = VisualJson.Number(props, "pageSize") is { } size ? (int)Math.Round(size) : DefaultPageSize;
-        spec = new DataTableSpec(VisualJson.String(props, "title"), typed, rows, Math.Clamp(pageSize, 5, 50));
+        spec = new DataTableSpec(VisualJson.String(props, "title"), typed, rows, Math.Clamp(pageSize, 5, 50)) { TotalRows = rowsNode.GetArrayLength() };
         return true;
     }
 

@@ -278,7 +278,8 @@ public partial class App : Application
                 uiServices.GetRequiredService<SponsorsService>(),
                 uiServices.GetRequiredService<MembershipService>(),
                 _services.GetRequiredService<SlidesEditorService>(),
-                _services.GetRequiredService<SlidesPageRenderer>());
+                _services.GetRequiredService<SlidesPageRenderer>(),
+                _services.GetRequiredService<MemoryService>());
             var powerMode = _services.GetRequiredService<AppPowerModeCoordinator>();
             _powerMode = powerMode;
             desktop.MainWindow = window;
@@ -306,7 +307,9 @@ public partial class App : Application
                 window,
                 () => main.IsImageWorkbenchVisible
                     ? window.DisplayedImageTaskId
-                    : main.Chat.ConversationId);
+                    : main.Chat.ConversationId,
+                main.Composer.UserQuestions,
+                main.Chat.ConversationTitleOf);
             restored.ReportFailures(notifications);
 
             main.UpdateActionRequested = async (version, notes, downloadUrl, actionText, installerSha256) =>

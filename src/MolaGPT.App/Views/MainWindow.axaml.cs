@@ -21,6 +21,7 @@ using MolaGPT.Core.Models;
 using MolaGPT.Desktop.Services;
 using MolaGPT.Storage;
 using MolaGPT.ViewModels;
+using MolaGPT.ViewModels.Services;
 
 namespace MolaGPT.App.Views;
 
@@ -31,6 +32,7 @@ public partial class MainWindow : MolaWindow
     private readonly ConversationListViewModel _conversations;
     private readonly ComposerViewModel _composer;
     private readonly SettingsViewModel _settings;
+    private readonly MemoryService _memory;
     private readonly UpdateCheckService _updateCheck;
     private readonly MolaGptAuthService _auth;
     private readonly CloudSyncService _cloudSync;
@@ -96,7 +98,8 @@ public partial class MainWindow : MolaWindow
         SponsorsService sponsors,
         MembershipService membership,
         SlidesEditorService slides,
-        SlidesPageRenderer slidesRenderer)
+        SlidesPageRenderer slidesRenderer,
+        MemoryService memory)
     {
         _main = main;
         _main.CopyTextRequested += OnCopyTextRequested;
@@ -114,18 +117,22 @@ public partial class MainWindow : MolaWindow
         _membership = membership;
         _slides = slides;
         _slidesRenderer = slidesRenderer;
+        _memory = memory;
         _pythonSetup = pythonSetup;
         _agentRuntime = agentRuntime;
         _createSettingsWindow = createSettingsWindow;
         _createLoginWindow = createLoginWindow;
         _remoteWork = remoteWork;
         _composer.EnsureAgentRuntimeAsync = EnsureAgentRuntimeForSendAsync;
+        _composer.RelocateProjectAsync = RelocateProjectAsync;
 
         InitializeComponent();
         PART_Sidebar.DataContext = _conversations;
         PART_Transcript.DataContext = _chat;
         PART_Transcript.AttachAttachmentStore(attachmentStore);
         PART_Composer.DataContext = _composer;
+        PART_Composer.ProjectFolderRequested += OnProjectFolderRequested;
+        PART_Composer.EditProjectRequested += OnEditProjectRequested;
         // The composer floats over the transcript; whatever height it has is kept
         // clear at the transcript's bottom.
         PART_ComposerOverlay.SizeChanged += (_, e) =>
@@ -209,6 +216,10 @@ public partial class MainWindow : MolaWindow
         PART_Header.ExpandSidebarRequested += (_, _) => SetSidebarCollapsed(false);
         PART_Header.NewConversationRequested += (_, _) => NewConversation();
         PART_Sidebar.NewConversationRequested += (_, _) => NewConversation();
+        PART_Sidebar.AddProjectRequested += async (_, _) => await AddProjectAsync();
+        PART_Sidebar.NewProjectConversationRequested += OnNewProjectConversationRequested;
+        PART_Sidebar.EditProjectRequested += OnEditProjectRequested;
+        PART_Sidebar.RemoveProjectRequested += OnRemoveProjectRequested;
         PART_Sidebar.NewImageTaskRequested += (_, _) => _main.OpenImageWorkbenchTask();
         PART_TitleBar.ModeRequested += (_, mode) => SwitchMode(mode);
 
@@ -318,12 +329,14 @@ public partial class MainWindow : MolaWindow
         errorActionTimer.Tick += (_, _) =>
         {
             if (!IsVisible || WindowState == WindowState.Minimized) return;
+            _conversations.RefreshDate();
             RefreshVisibleMessageErrors();
         };
         errorActionTimer.Start();
         Closed += (_, _) => errorActionTimer.Stop();
         Activated += (_, _) =>
         {
+            _conversations.RefreshDate();
             RefreshVisibleMessageErrors();
             _ = _main.RefreshUsageAsync(force: true);
         };
@@ -354,6 +367,7 @@ public partial class MainWindow : MolaWindow
             _main.SystemPromptRequested = null;
             _main.ImageWorkbenchRequested = null;
             _composer.EnsureAgentRuntimeAsync = null;
+            _composer.RelocateProjectAsync = null;
             _chat.ContextGauge.PropertyChanged -= OnContextGaugePropertyChanged;
             _main.PropertyChanged -= OnMainPropertyChanged;
             _main.CopyTextRequested -= OnCopyTextRequested;

@@ -626,7 +626,8 @@ public sealed partial class MessageViewModel : ObservableObject, IDisposable
     {
         if (_streamedMarkupCloseTag is null
             && !StreamedMarkupOpenRegex().IsMatch(delta)
-            && !StreamedImageMarkupRegex().IsMatch(delta))
+            && !StreamedImageMarkupRegex().IsMatch(delta)
+            && !delta.Contains("**问答记录", StringComparison.Ordinal))
         {
             _pacer.Enqueue(PacedStream.Answer, delta);
             SchedulePaceFrame();
@@ -2158,7 +2159,7 @@ public sealed partial class ToolCallViewModel : ObservableObject
 
     private string BuildHeaderArgPreview()
     {
-        if (QuestionReview is { } review) return $"{review.Items.Count} 题 · {review.Caption}";
+        if (QuestionReview is { } review) return $"{review.Items.Count} 题";
         if (ComputerUseOptions.TryStripPrefix(Name, out _)) return string.Empty;
         var view = ArgsView;
 
@@ -2249,7 +2250,9 @@ public sealed partial class ToolCallViewModel : ObservableObject
             "completed" when IsUserQuestion => QuestionReview?.Source switch
             {
                 "timeout" => "已超时",
-                "desktop" or "phone" => "已回答",
+                "desktop" or "phone" when QuestionReview.Items.All(i => i.Status == UserQuestionAnswerStatus.Skipped) => "已跳过",
+                "desktop" or "phone" when QuestionReview.Items.All(i => i.Status == UserQuestionAnswerStatus.Delegated) => "已委托",
+                "desktop" or "phone" when QuestionReview.Items.Any(i => i.IsAnswered) => "已回答",
                 _ => "已处理"
             },
             "cancelled" when Name == UserQuestionDefaults.ToolName => "已取消",

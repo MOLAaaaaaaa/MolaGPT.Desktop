@@ -35,7 +35,7 @@ public static partial class MemoryMarkdown
     [GeneratedRegex(@"\b(?<key>[a-z]+):(?<value>[^\s]+)")]
     private static partial Regex MetaFieldRegex();
 
-    public static IReadOnlyList<MemoryEntry> Parse(string? text)
+    public static IReadOnlyList<MemoryEntry> Parse(string? text, IReadOnlyList<MemorySection> sections)
     {
         if (string.IsNullOrWhiteSpace(text)) return Array.Empty<MemoryEntry>();
 
@@ -60,7 +60,7 @@ public static partial class MemoryMarkdown
 
             if (SectionHeadingRegex().Match(line) is { Success: true } heading)
             {
-                current = MemorySectionRules.TryParse(heading.Groups["heading"].Value, out var parsed)
+                current = MemorySectionRules.TryParse(heading.Groups["heading"].Value, sections, out var parsed)
                     ? parsed
                     : null;   // an unknown heading: its bullets are the user's own prose, left alone
                 continue;

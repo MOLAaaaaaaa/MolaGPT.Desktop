@@ -1,9 +1,13 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
 using Avalonia.Input;
 using Avalonia.Interactivity;
+using Avalonia.Media;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 using MolaGPT.Core.Chat;
 using MolaGPT.Core.Chat.Tools.PythonExecution;
 using MolaGPT.ViewModels;
@@ -12,15 +16,11 @@ namespace MolaGPT.App.Views;
 
 public partial class SidebarView : UserControl
 {
-    private const double ConversationGroupDefaultByokMaxHeight = 240;    private static readonly TimeSpan ConversationGroupRestoreDelay = TimeSpan.FromMilliseconds(1200);
+    private const double SectionHeight = 32;
+    private const double DayHeight = 26;
 
     private ConversationListViewModel? _vm;
     private bool _syncing;
-    private bool _conversationGroupLayoutFocused;
-    private readonly DispatcherTimer _conversationGroupLayoutRestoreTimer = new()
-    {
-        Interval = ConversationGroupRestoreDelay
-    };
 
     public event EventHandler? SlidesLibraryRequested;
 
@@ -28,154 +28,202 @@ public partial class SidebarView : UserControl
     {
         InitializeComponent();
 
-        PART_ByokList.SelectionChanged += OnSelectionChanged;
-        PART_MolaGptList.SelectionChanged += OnSelectionChanged;
-        PART_ByokList.AddHandler(
-            PointerWheelChangedEvent,
-            OnByokPointerWheelChanged,
-            RoutingStrategies.Tunnel);
-        PART_MolaGptList.AddHandler(
-            PointerWheelChangedEvent,
-            OnMolaGptPointerWheelChanged,
-            RoutingStrategies.Tunnel);
-        PART_ByokList.AddHandler(
-            ScrollViewer.ScrollChangedEvent,
-            OnByokScrollChanged,
-            RoutingStrategies.Bubble);
-        PART_MolaGptList.AddHandler(
-            ScrollViewer.ScrollChangedEvent,
-            OnMolaGptScrollChanged,
-            RoutingStrategies.Bubble);
-        PART_ConversationGroupsHost.PointerEntered += (_, _) =>
-            _conversationGroupLayoutRestoreTimer.Stop();
-        PART_ConversationGroupsHost.PointerExited += (_, _) =>
-            ScheduleConversationGroupLayoutRestore();
-        PART_ByokHeader.Click += OnConversationGroupHeaderClick;
-        PART_MolaGptHeader.Click += OnConversationGroupHeaderClick;
+        PART_List.SelectionChanged += OnSelectionChanged;
+        PART_List.ContainerPrepared += (_, e) => MarkRow(e.Container, e.Index);
+        PART_List.ContainerIndexChanged += (_, e) => MarkRow(e.Container, e.NewIndex);
+        PART_List.AddHandler(KeyDownEvent, OnListKeyDown, RoutingStrategies.Tunnel);
+        PART_List.AddHandler(ScrollViewer.ScrollChangedEvent, (_, _) => PinHeadings());
+        // The pinned headings lie over the list rather than in it.
+        PART_Sticky.PointerWheelChanged += (_, e) => ScrollTo(ScrollTop - e.Delta.Y * 50);
         PART_NewChat.Click += (_, _) => NewConversationRequested?.Invoke(this, EventArgs.Empty);
         PART_SlidesLibrary.Click += (_, _) => SlidesLibraryRequested?.Invoke(this, EventArgs.Empty);
         PART_NewImageTask.Click += (_, _) => NewImageTaskRequested?.Invoke(this, EventArgs.Empty);
         PART_Collapse.Click += (_, _) => CollapseRequested?.Invoke(this, EventArgs.Empty);
         DataContextChanged += (_, _) => Attach(DataContext as ConversationListViewModel);
-        _conversationGroupLayoutRestoreTimer.Tick += (_, _) =>
-        {
-            _conversationGroupLayoutRestoreTimer.Stop();
-            if (!PART_ConversationGroupsHost.IsPointerOver)
-                RestoreConversationGroupLayout();
-        };
     }
 
 
     public event EventHandler? NewConversationRequested;
     public event EventHandler? NewImageTaskRequested;
     public event EventHandler? CollapseRequested;
+    public event EventHandler? AddProjectRequested;
+    public event EventHandler<ProjectItemViewModel>? NewProjectConversationRequested;
+    public event EventHandler<ProjectItemViewModel>? EditProjectRequested;
+    public event EventHandler<ProjectItemViewModel>? RemoveProjectRequested;
 
-    private void OnByokPointerWheelChanged(object? sender, PointerWheelEventArgs e) =>
-        FocusConversationGroupLayout(byok: true);
-
-    private void OnMolaGptPointerWheelChanged(object? sender, PointerWheelEventArgs e) =>
-        FocusConversationGroupLayout(byok: false);
-
-    private void OnByokScrollChanged(object? sender, ScrollChangedEventArgs e)
+    private void OnToggleProjects(object? sender, RoutedEventArgs e)
     {
-        if (Math.Abs(e.OffsetDelta.Y) > 0.01)
-            FocusConversationGroupLayout(byok: true);
+        _vm?.ToggleProjectsCommand.Execute(null);
+        // The heading may be pinned over rows that are now gone.
+        ScrollTo(0);
     }
 
-    private void OnMolaGptScrollChanged(object? sender, ScrollChangedEventArgs e)
+    private void OnAddProject(object? sender, RoutedEventArgs e) =>
+        AddProjectRequested?.Invoke(this, EventArgs.Empty);
+
+    private void OnToggleProject(object? sender, RoutedEventArgs e) =>
+        _vm?.ToggleProjectCommand.Execute((sender as Control)?.DataContext as SidebarProject);
+
+    private void OnShowRest(object? sender, RoutedEventArgs e) =>
+        _vm?.ShowRestCommand.Execute((sender as Control)?.DataContext as SidebarRest);
+
+    private void OnProjectMore(object? sender, RoutedEventArgs e)
     {
-        if (Math.Abs(e.OffsetDelta.Y) > 0.01)
-            FocusConversationGroupLayout(byok: false);
+        e.Handled = true;
+        var row = (sender as Control)?.GetVisualAncestors().OfType<Button>().First();
+        row?.ContextMenu?.Open(row);
     }
 
-    private void OnConversationGroupHeaderClick(object? sender, RoutedEventArgs e)
+    private void OnPickSource(object? sender, RoutedEventArgs e)
     {
-        if (!_conversationGroupLayoutFocused || sender is not Control { Tag: string tag })
-            return;
-
-        Dispatcher.UIThread.Post(() =>
+        if (_vm is not { } vm || sender is not Button { DataContext: SidebarSection section } button) return;
+        var menu = new MenuFlyout { Placement = PlacementMode.BottomEdgeAlignedRight };
+        foreach (var source in Enum.GetValues<ConversationSource>())
         {
-            if (_vm is not null)
+            var item = new MenuItem
             {
-                _vm.IsByokGroupExpanded = true;
-                _vm.IsMolaGptGroupExpanded = true;
+                Header = $"{SidebarSection.LabelOf(source)}（{vm.CountOf(source)}）",
+                ToggleType = MenuItemToggleType.Radio,
+                IsChecked = source == vm.Source,
+            };
+            item.Click += (_, _) =>
+            {
+                vm.ShowSource(source);
+                if (PART_StickySection.Child is ContentControl { Content: { } pinned } && pinned == section)
+                    ScrollToTop(section);
+            };
+            menu.Items.Add(item);
+        }
+        menu.ShowAt(button);
+    }
+
+    private void OnNewProjectConversation(object? sender, RoutedEventArgs e)
+    {
+        // The button sits inside the project's row, which folds on click.
+        e.Handled = true;
+        if (ProjectOf(sender) is { } project) NewProjectConversationRequested?.Invoke(this, project);
+    }
+
+    private void OnEditProject(object? sender, RoutedEventArgs e)
+    {
+        if (ProjectOf(sender) is { } project) EditProjectRequested?.Invoke(this, project);
+    }
+
+    private void OnRemoveProject(object? sender, RoutedEventArgs e)
+    {
+        if (ProjectOf(sender) is { } project) RemoveProjectRequested?.Invoke(this, project);
+    }
+
+    private static ProjectItemViewModel? ProjectOf(object? sender) =>
+        ((sender as Control)?.DataContext as SidebarProject)?.Project;
+
+    // ---- rows --------------------------------------------------------------
+
+    private void MarkRow(Control container, int index)
+    {
+        var rows = PART_List.Items;
+        var heading = rows[index] is SidebarSection or SidebarDay;
+        container.Classes.Set("bare", rows[index] is not ConversationListItem);
+        container.Classes.Set("heading", heading);
+        container.Classes.Set("spaced", heading && index > 0 && rows[index - 1] is not SidebarSection);
+    }
+
+    private double ScrollTop => PART_List.Scroll?.Offset.Y ?? 0;
+
+    private void ScrollTo(double y)
+    {
+        if (PART_List.Scroll is not { } scroll) return;
+        PART_List.UpdateLayout();
+        scroll.Offset = new Vector(0, Math.Clamp(y, 0, Math.Max(0, scroll.Extent.Height - scroll.Viewport.Height)));
+    }
+
+    private double? TopOf(int index) =>
+        PART_List.ContainerFromIndex(index)?.TranslatePoint(default, PART_List)?.Y;
+
+    private void ScrollToTop(object row)
+    {
+        var index = PART_List.Items.IndexOf(row);
+        if (index < 0) return;
+        PART_List.UpdateLayout();
+        PART_List.ScrollIntoView(index);
+        if (TopOf(index) is { } top) ScrollTo(ScrollTop + top);
+    }
+
+    /// <summary>Scrolls as little as shows the row clear of the pinned headings.</summary>
+    private void Reveal(object row)
+    {
+        var index = PART_List.Items.IndexOf(row);
+        if (index < 0) return;
+        PART_List.UpdateLayout();
+        PART_List.ScrollIntoView(index);
+        if (TopOf(index) is { } top && top < SectionHeight + DayHeight)
+            ScrollTo(ScrollTop + top - SectionHeight - DayHeight);
+    }
+
+    /// <summary>
+    /// Draws the section and day the top rows belong to over the list. The next
+    /// heading of the same kind pushes its predecessor out as it comes up.
+    /// </summary>
+    private void PinHeadings()
+    {
+        var rows = PART_List.Items;
+        var tops = PART_List.GetRealizedContainers()
+            .Select(container => (Index: PART_List.IndexFromContainer(container),
+                Top: container.TranslatePoint(default, PART_List)?.Y ?? 0))
+            .Where(row => row.Index >= 0 && row.Index < rows.Count)
+            .OrderBy(row => row.Index)
+            .ToArray();
+
+        var section = Pin<SidebarSection>(PART_StickySection, 0, SectionHeight);
+        Pin<SidebarDay>(PART_StickyDay, section is null ? 0 : SectionHeight, DayHeight);
+
+        T? Pin<T>(Border host, double line, double height) where T : class
+        {
+            T? current = null;
+            var below = Array.FindIndex(tops, row => row.Top > line + 0.5);
+            var last = tops.Length == 0 ? -1 : below < 0 ? tops[^1].Index : tops[below].Index - 1;
+            for (var i = last; i >= 0 && current is null; i--)
+            {
+                current = rows[i] as T;
+                if (rows[i] is SidebarSection) break;
             }
 
-            FocusConversationGroupLayout(string.Equals(tag, "byok", StringComparison.Ordinal));
-        }, DispatcherPriority.Input);
+            var next = below < 0 ? 0 : tops.Skip(below).FirstOrDefault(row => rows[row.Index] is T).Top;
+            var shift = next > 0 ? Math.Min(0, next - line - height) : 0;
+            host.IsVisible = current is not null;
+            ((ContentControl)host.Child!).Content = current;
+            host.RenderTransform = shift < 0 ? new TranslateTransform(0, shift) : null;
+            return current;
+        }
     }
 
-    /// <summary>
-    /// Both lists are on screen and competing for height. Only then is there
-    /// anything for wheel-focus to trade; otherwise its restore step would also
-    /// re-expand a group the user collapsed, just because they scrolled.
-    /// </summary>
-    private bool ConversationGroupsShareSpace =>
-        _vm is { CanCollapseGroups: true, IsByokListVisible: true, IsMolaGptListVisible: true };
-
-    private void FocusConversationGroupLayout(bool byok)
+    /// <summary>Up and down go from conversation to conversation, stopping at the rows
+    /// between them that do something and passing over the headings.</summary>
+    private void OnListKeyDown(object? sender, KeyEventArgs e)
     {
-        if (!_conversationGroupLayoutFocused && !ConversationGroupsShareSpace)
+        if (e.Key is not (Key.Up or Key.Down) || e.KeyModifiers != KeyModifiers.None || _vm is null) return;
+        var focused = (e.Source as Visual)?.FindAncestorOfType<ListBoxItem>(includeSelf: true);
+        if (focused is null) return;
+
+        e.Handled = true;
+        var step = e.Key == Key.Down ? 1 : -1;
+        for (var i = PART_List.IndexFromContainer(focused) + step; i >= 0 && i < _vm.Rows.Count; i += step)
+        {
+            var row = _vm.Rows[i];
+            if (row is SidebarSection or SidebarDay) continue;
+            Reveal(row);
+            var container = PART_List.ContainerFromIndex(i);
+            if (row is ConversationListItem)
+            {
+                PART_List.SelectedItem = row;
+                container?.Focus(NavigationMethod.Directional);
+            }
+            else container?.FindDescendantOfType<Button>()?.Focus(NavigationMethod.Directional);
             return;
-
-        _conversationGroupLayoutRestoreTimer.Stop();
-        _conversationGroupLayoutFocused = true;
-
-        if (byok)
-        {
-            PART_ByokList.MaxHeight = double.PositiveInfinity;
-            PART_ConversationGroupsHost.RowDefinitions[1].Height = new GridLength(1, GridUnitType.Star);
-            PART_ConversationGroupsHost.RowDefinitions[3].Height = new GridLength(0);
         }
-        else
-        {
-            PART_ByokList.MaxHeight = ConversationGroupDefaultByokMaxHeight;
-            PART_ConversationGroupsHost.RowDefinitions[1].Height = new GridLength(0);
-            PART_ConversationGroupsHost.RowDefinitions[3].Height = new GridLength(1, GridUnitType.Star);
-        }
-
-        if (!PART_ConversationGroupsHost.IsPointerOver)
-            ScheduleConversationGroupLayoutRestore();
     }
 
-    private void ScheduleConversationGroupLayoutRestore()
-    {
-        if (!_conversationGroupLayoutFocused)
-            return;
-
-        _conversationGroupLayoutRestoreTimer.Stop();
-        _conversationGroupLayoutRestoreTimer.Start();
-    }
-
-    private void RestoreConversationGroupLayout()
-    {
-        _conversationGroupLayoutFocused = false;
-        if (_vm is not null)
-        {
-            _vm.IsByokGroupExpanded = true;
-            _vm.IsMolaGptGroupExpanded = true;
-        }
-
-        ApplyRestingConversationGroupLayout();
-    }
-
-    /// <summary>
-    /// The 240px BYOK cap exists only to keep the MolaGPT group on screen. With
-    /// no MolaGPT group below it — signed out, or that group collapsed — the cap
-    /// just leaves the lower half of the sidebar empty, so BYOK takes the space.
-    /// </summary>
-    private void ApplyRestingConversationGroupLayout()
-    {
-        if (_conversationGroupLayoutFocused) return;
-
-        var byokFills = _vm is { IsByokListVisible: true } vm
-                        && !(vm.ShowMolaGptGroup && vm.IsMolaGptListVisible);
-        var rows = PART_ConversationGroupsHost.RowDefinitions;
-
-        PART_ByokList.MaxHeight = byokFills ? double.PositiveInfinity : ConversationGroupDefaultByokMaxHeight;
-        rows[1].Height = byokFills ? new GridLength(1, GridUnitType.Star) : GridLength.Auto;
-        rows[3].Height = byokFills ? new GridLength(0) : new GridLength(1, GridUnitType.Star);
-    }
+    // ---- selection ---------------------------------------------------------
 
     /// <summary>
     /// The view model exposes SelectedId and SelectById rather than a
@@ -190,37 +238,34 @@ public partial class SidebarView : UserControl
         {
             _vm.PropertyChanged -= OnVmPropertyChanged;
             _vm.SelectionRestoreRequested -= OnSelectionRestoreRequested;
+            _vm.QueryApplied -= OnQueryApplied;
+            _vm.Rows.CollectionChanged -= OnRowsChanged;
         }
         _vm = vm;
-        ApplyRestingConversationGroupLayout();
         if (_vm is null) return;
 
         _vm.PropertyChanged += OnVmPropertyChanged;
         _vm.SelectionRestoreRequested += OnSelectionRestoreRequested;
+        _vm.QueryApplied += OnQueryApplied;
+        _vm.Rows.CollectionChanged += OnRowsChanged;
         SyncSelectionFromViewModel();
     }
 
     private void OnVmPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
-        switch (e.PropertyName)
-        {
-            case nameof(ConversationListViewModel.SelectedId):
-                SyncSelectionFromViewModel();
-                break;
-            case nameof(ConversationListViewModel.ShowMolaGptGroup):
-            case nameof(ConversationListViewModel.IsMolaGptListVisible):
-            case nameof(ConversationListViewModel.IsByokListVisible):
-                ApplyRestingConversationGroupLayout();
-                break;
-        }
+        if (e.PropertyName == nameof(ConversationListViewModel.SelectedId)) SyncSelectionFromViewModel();
     }
 
-    /// <summary>
-    /// Pushes the view model's selection into whichever group holds it, and
-    /// clears the other. Two ListBoxes each keep their own selection, so without
-    /// the clear a conversation stays highlighted in the BYOK group after the
-    /// user picks one from the MolaGPT group.
-    /// </summary>
+    // Rows can change places without the list growing or scrolling.
+    private void OnRowsChanged(object? sender, EventArgs e) =>
+        Dispatcher.UIThread.Post(PinHeadings, DispatcherPriority.Loaded);
+
+    private void OnQueryApplied(object? sender, EventArgs e)
+    {
+        ScrollTo(0);
+        if (!_vm!.HasSearchQuery && _vm.SelectedId is { } id && _vm.FindItem(id) is { } selected) Reveal(selected);
+    }
+
     private void SyncSelectionFromViewModel()
     {
         if (_vm is null || _syncing) return;
@@ -230,14 +275,10 @@ public partial class SidebarView : UserControl
         _syncing = true;
         try
         {
-            var inByok = target is not null && _vm.ByokItems.Contains(target);
-            PART_ByokList.SelectedItems!.Clear();
-            PART_MolaGptList.SelectedItems!.Clear();
-            if (target is not null)
-            {
-                if (inByok) PART_ByokList.SelectedItems!.Add(target);
-                else PART_MolaGptList.SelectedItems!.Add(target);
-            }
+            PART_List.SelectedItems!.Clear();
+            if (target is null || !PART_List.Items.Contains(target)) return;
+            PART_List.SelectedItems.Add(target);
+            Reveal(target);
         }
         finally { _syncing = false; }
     }
@@ -313,24 +354,27 @@ public partial class SidebarView : UserControl
     private void OnSelectionChanged(object? sender, SelectionChangedEventArgs e)
     {
         if (_syncing || _vm is null) return;
-        if (sender is not ListBox list) return;
+
+        // Shift-ranges and stray clicks reach the other rows too; those are no selection.
+        if (e.AddedItems.OfType<object>().Any(row => row is not ConversationListItem))
+            Dispatcher.UIThread.Post(DeselectOtherRows);
 
         _syncing = true;
         try
         {
-            var other = ReferenceEquals(list, PART_ByokList) ? PART_MolaGptList : PART_ByokList;
-            if (e.AddedItems.Count > 0) other.SelectedItems!.Clear();
-
-            var ids = PART_ByokList.SelectedItems!.OfType<ConversationListItem>()
-                .Concat(PART_MolaGptList.SelectedItems!.OfType<ConversationListItem>())
-                .Select(item => item.Id)
-                .ToArray();
-            _vm.SetSelectedIds(ids);
-
+            _vm.SetSelectedIds(PART_List.SelectedItems!.OfType<ConversationListItem>().Select(item => item.Id));
             if (e.AddedItems.Count > 0 && e.AddedItems[^1] is ConversationListItem clicked)
                 _vm.SelectById(clicked.Id);
         }
         finally { _syncing = false; }
+    }
+
+    private void DeselectOtherRows()
+    {
+        var selected = PART_List.SelectedItems!;
+        foreach (var row in selected.OfType<object>().Where(row => row is not ConversationListItem).ToArray())
+            selected.Remove(row);
+        if (selected.Count == 0) SyncSelectionFromViewModel();
     }
 
     private void OnSelectionRestoreRequested(object? sender, IReadOnlyList<string> selectedIds)
@@ -339,12 +383,9 @@ public partial class SidebarView : UserControl
         _syncing = true;
         try
         {
-            PART_ByokList.SelectedItems!.Clear();
-            PART_MolaGptList.SelectedItems!.Clear();
-            foreach (var item in PART_ByokList.Items!.OfType<ConversationListItem>())
-                if (selected.Contains(item.Id)) PART_ByokList.SelectedItems!.Add(item);
-            foreach (var item in PART_MolaGptList.Items!.OfType<ConversationListItem>())
-                if (selected.Contains(item.Id)) PART_MolaGptList.SelectedItems!.Add(item);
+            PART_List.SelectedItems!.Clear();
+            foreach (var item in PART_List.Items.OfType<ConversationListItem>())
+                if (selected.Contains(item.Id)) PART_List.SelectedItems.Add(item);
         }
         finally { _syncing = false; }
     }

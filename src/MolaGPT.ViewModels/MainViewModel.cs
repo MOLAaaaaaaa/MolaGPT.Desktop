@@ -88,8 +88,7 @@ public sealed partial class MainViewModel : ObservableObject
         SettingsViewModel settings,
         PersonaListViewModel personas,
         BackgroundStreamService? backgroundStreams = null,
-        UserQuestionService? userQuestions = null,
-        Action<Action>? uiDispatch = null)
+        UserQuestionService? userQuestions = null)
     {
         _conversationList = conversationList;
         _chat = chat;
@@ -101,17 +100,8 @@ public sealed partial class MainViewModel : ObservableObject
         _chat.AutoCollapseThinking = _settings.AutoCollapseThinking;
         _chat.CodeFenceKinds = _settings.CodeFenceKinds;
 
-        if (_userQuestions is not null)
-        {
-            void RefreshAwaiting(string conversationId) => _conversationList.SetAwaitingQuestion(
-                conversationId, _userQuestions.GetPendingCount(conversationId) > 0);
-            _userQuestions.Changed += change =>
-            {
-                if (uiDispatch is not null) uiDispatch(() => RefreshAwaiting(change.ConversationId));
-                else RefreshAwaiting(change.ConversationId);
-            };
-            foreach (var pending in _userQuestions.Snapshot()) RefreshAwaiting(pending.ConversationId);
-        }
+        _composer.UserQuestions.PendingChanged += id =>
+            _conversationList.SetAwaitingQuestion(id, _composer.UserQuestions.HasPending(id));
 
         _conversationList.ConversationSelected += async (_, id) =>
         {

@@ -58,6 +58,16 @@ public static class WorkspaceImageResolver
     public static string? ResolveApprovalTarget(string? workspaceRoot, string? requestedPath) =>
         Locate(workspaceRoot, requestedPath).Path;
 
+    /// <summary>The full path of an existing file named relative to
+    /// <paramref name="folder"/>; null for anything else.</summary>
+    internal static string? InFolder(string folder, string? requestedPath)
+    {
+        var raw = requestedPath?.Trim().Trim('"', '\'');
+        if (string.IsNullOrWhiteSpace(raw) || Path.IsPathRooted(raw)) return null;
+        var full = Path.GetFullPath(Path.Combine(folder, raw));
+        return File.Exists(full) ? full : null;
+    }
+
     /// <summary>Finds the file without reading it. Returns exactly one of a path
     /// or a model-facing error. The path is link-resolved: a link in the
     /// workspace is judged, and read, as the file it leads to.</summary>

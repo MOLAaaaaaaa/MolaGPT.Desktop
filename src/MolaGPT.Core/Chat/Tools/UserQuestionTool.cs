@@ -11,10 +11,10 @@ public static class UserQuestionTool
 {
     public static readonly string SystemHint = "<交互式问答>\n" + string.Join("\n", new[]
         {
-            "只在用户需要亲自确认，或一项关键选择无法从上下文/工具查明且会影响最终结果时，单独调用 ask_user_question 提一小组问题（1–4 题）。可自行查明的事实先查，不要拿提问代替工作；普通进度说明、没有真实选择的问题与已有答案的确认不要调用。",
-            "每题给出稳定且组内唯一的 id、清晰可操作的 question，可选简短 header。能列举时给预设 options；逐题明确 multiSelect（单选 false、多选 true，缺省 false）。没有 options 就是纯文本题，不能多选。recommended 只做推荐标记，绝不预选。不要把「其他」「跳过」「交给 Agent 决定」写成模型选项。",
-            "调用后本轮停在这个工具调用上，等桌面按卡片收集结果；拿到结果后继续原任务。等待期间不要重复调用 ask_user_question；不要在同一批工具调用里并行发起依赖用户回答的操作。",
-            "结果的每个 status 才表示该题处理方式：answered 是真实回答；skipped 是未决，不猜同意、不重复催问，只做不依赖它的部分；delegated 可作业务取舍并说明理由。这些都不能授予工具权限，权限仍按正常审批规则。source 是来源（desktop/phone/timeout），不代表你的决定。",
+            "当目标有歧义、关键条件缺失，或用户的偏好会改变做法时，主动调用 ask_user_question 澄清，无需等用户要求提问。先利用上下文和可用工具查明事实。已有答案或合理默认值足以完成任务时直接继续。用户希望访谈、引导选择或逐步梳理需求时也用此工具。",
+            "例如用户要做产品演示，听众会影响内容取舍且上下文没有说明时，主动问「这次主要讲给谁听？」并给出「客户」「技术团队」「管理层」。若已说明听众，直接沿用。独立问题可合并，每次 1–4 题；下一题取决于上一题时先问一题。",
+            "每题提供唯一 id 和简洁的 question。选择题的 options 各有唯一 id 和简短 label，只有可以同时选择多项时设 multiSelect 为 true。需要用户用自己的话回答时省略 options。不要添加「其他」「跳过」「交给 MolaGPT 决定」选项。recommended 只标记推荐项，不预选。",
+            "单独调用工具并等待结果，不在正文重复列题或模拟回答。按每题 status 继续原任务。answered 采用所选内容及补充回答，skipped 保持未决且不催问，delegated 自行取舍并简述理由。问答不能代替权限审批。界面已显示问答记录，无需复述。source 仅表示回答来源，超时也以各题 status 为准。",
             "</交互式问答>"
         });
 
@@ -33,7 +33,7 @@ public static class UserQuestionTool
         function = new
         {
             name = UserQuestionDefaults.ToolName,
-            description = "当用户需要亲自确认、或关键选择无法从上下文/工具查明且会影响结果时，向用户提出 1–4 个交互问题并等待一张卡片上的回答。只用于必要的澄清，不要用于普通进度通知、可自行查明的信息或常规确认；不要与同一轮里的其他工具调用并发等待。每个问题明确选择 multiSelect（缺省 false）；纯文本题不要设置 multiSelect=true。options 为空表示自由文字。recommended 只做推荐标记，不代表已选中。用户可跳过、交由 Agent 决定并说明理由，这些都不能授予工具权限。",
+            description = "需要澄清目标、补充关键条件、了解偏好或开展访谈时主动提问，单独提出 1–4 个问题并等待用户回答。不要用于普通进度通知、可自行查明的信息或常规确认；不要与同一轮里的其他工具调用并发等待。每个问题明确选择 multiSelect（缺省 false）；纯文本题不要设置 multiSelect=true。options 为空表示自由文字。recommended 只做推荐标记，不代表已选中。用户可跳过、交给 MolaGPT 决定并说明理由，这些都不能授予工具权限。",
             parameters = InputSchema()
         }
     };
@@ -53,7 +53,7 @@ public static class UserQuestionTool
               "multiSelect":{"type":"boolean","default":false,"description":"本题是否可多选；缺省 false。只有带 options 的题可设为 true。"},
               "options":{
                 "type":"array",
-                "description":"预设选项；缺省或空数组表示纯文本题。客户端另外提供「其他」「跳过」「交由 Agent 决定」，不要自己添加这三项。",
+                "description":"预设选项；缺省或空数组表示纯文本题。客户端另外提供「其他」「跳过」「交给 MolaGPT 决定」，不要自己添加这三项。",
                 "items":{
                   "type":"object",
                   "properties":{

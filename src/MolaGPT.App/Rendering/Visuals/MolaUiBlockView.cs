@@ -44,6 +44,7 @@ public sealed class MolaUiBlockView : UserControl
     {
         base.OnPropertyChanged(change);
         if (change.Property != RowProperty) return;
+        _lastRaw = null;
         Subscribe(Row);
         Refresh();
     }
@@ -87,6 +88,13 @@ public sealed class MolaUiBlockView : UserControl
         _lastRaw = raw;
         _lastFinal = final;
 
+        var document = MolaUiReader.Read(raw, final);
+        if (MolaUi2Widget.Accepts(document.Value))
+        {
+            ShowInterface(row, document, raw, final);
+            return;
+        }
+
         var result = MolaUiParser.Parse(raw, final);
         switch (result.Status)
         {
@@ -114,6 +122,23 @@ public sealed class MolaUiBlockView : UserControl
             "card-grid" or "cards" => Build<CardGridSpec>(key, envelope, raw, CardGridSpec.TryParse, s => new CardGridView(s)),
             _ => Fallback($"不认识的组件 {envelope.Component}（可用 function-plot、chart、data-table、stat-grid、card-grid）", raw),
         };
+    }
+
+    /// <summary>mola-ui 2.0. The widget lives on the row, so it outlasts this
+    /// control being recycled, and grows with the text while it streams.</summary>
+    private void ShowInterface(UiBlockRow row, MolaUiDocument document, string raw, bool final)
+    {
+        _shownKey = null;
+        if (final && !document.Done)
+        {
+            Content = Fallback("内容没有写完", raw);
+            return;
+        }
+
+        var widget = row.Widget ??= new MolaUi2Widget();
+        widget.Load(document, raw, final);
+        if (Content is MolaUi2View view && view.Widget == widget) view.Sync();
+        else Content = new MolaUi2View(widget);
     }
 
     private delegate bool SpecParser<T>(JsonElement props, out T? spec, out string? error);
@@ -251,6 +276,17 @@ internal static class VisualTheme
         Color.Parse("#BE727F"), Color.Parse("#3B82A0"), Color.Parse("#C9832F"),
         Color.Parse("#4E9A6B"), Color.Parse("#7A6AB8"), Color.Parse("#5B6B7A"),
     ];
+
+    /// <summary>The border every component draws around itself, except inside a
+    /// mola-ui 2.0 interface: there the interface has the only one, and the
+    /// component's own side margins line up with it.</summary>
+    public static Control Frame(Control owner, Control content, bool embedded)
+    {
+        if (!embedded) return new Border { Classes = { "uiblockframe" }, Child = content };
+        // On the component itself: it clips whatever its content pushes past its edge.
+        owner.Margin = new Thickness(-14, -4);
+        return content;
+    }
 
     public static Color Series(Control owner, int index)
     {

@@ -43,9 +43,17 @@ public sealed class DataTableView : UserControl
     private int _page;
     private List<IReadOnlyList<TableCell>> _view = new();
 
-    public DataTableView(DataTableSpec spec)
+    /// <param name="embedded">Part of a mola-ui 2.0 interface, which supplies the frame.</param>
+    /// <param name="previous">The table this one replaces; its search, sort and page carry over.</param>
+    public DataTableView(DataTableSpec spec, bool embedded = false, DataTableView? previous = null)
     {
         _spec = spec;
+        if (previous is not null)
+        {
+            (_query, _page) = (previous._query, previous._page);
+            if (previous._sortColumn < spec.Columns.Count) (_sortColumn, _descending) = (previous._sortColumn, previous._descending);
+        }
+
         // Title and row count as one line, so a narrow column trims the line
         // instead of running it under the search box.
         _count = new TextBlock { TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
@@ -69,8 +77,18 @@ public sealed class DataTableView : UserControl
         _next = PageButton("下一页", 1);
         _footer = BuildFooter();
         root.Children.Add(_footer);
+        if (spec.TotalRows > DataTableSpec.MaxRows)
+        {
+            root.Children.Add(new TextBlock
+            {
+                Text = $"共 {spec.TotalRows} 行，表中为前 {DataTableSpec.MaxRows} 行",
+                Classes = { "muted" },
+                FontSize = 11,
+                Margin = new Thickness(14, 4, 14, 8),
+            });
+        }
 
-        Content = new Border { Classes = { "uiblockframe" }, Child = root };
+        Content = VisualTheme.Frame(this, root, embedded);
         HorizontalAlignment = HorizontalAlignment.Stretch;
         Rebuild();
     }
@@ -95,6 +113,7 @@ public sealed class DataTableView : UserControl
             var search = new TextBox
             {
                 Classes = { "field", "uisearch" },
+                Text = _query,
                 PlaceholderText = "搜索",
                 VerticalAlignment = VerticalAlignment.Center,
                 Margin = new Thickness(0, 0, 4, 0),

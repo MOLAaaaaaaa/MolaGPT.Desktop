@@ -455,7 +455,8 @@ public sealed partial class ChatViewModel
             SystemPrompt = source.SystemPrompt,
             PersonaId = source.PersonaId,
             SystemPromptMode = source.SystemPromptMode,
-            RoleContextJson = source.RoleContextJson
+            RoleContextJson = source.RoleContextJson,
+            ProjectId = source.ProjectId
         };
         _conversationRepo.CreateWithMessages(row, kept
             .Select(item => new MessageRow(

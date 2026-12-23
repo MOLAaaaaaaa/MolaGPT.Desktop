@@ -140,8 +140,8 @@
         </Grid>
       </Border>
 
-      <StackPanel Orientation="Horizontal" Spacing="7" Margin="2,22,2,8">
-        <TextBlock Classes="section" Text="语音输入" Margin="0" VerticalAlignment="Center" />
+      <StackPanel Classes="sectionrow">
+        <TextBlock Classes="section" Text="语音输入" />
         <Border Name="PART_VoiceNewBadge" Classes="newbadge" IsVisible="False"><TextBlock Text="新增" /></Border>
       </StackPanel>
       <Border Name="PART_VoiceSection" Classes="settingscard">
@@ -155,7 +155,7 @@
           </StackPanel>
           <Border Classes="divider" />
           <Grid Classes="settingrow" ColumnDefinitions="*,Auto" IsVisible="{Binding IsVoiceOfficial}">
-            <StackPanel Grid.Column="0" Margin="0,0,20,0">
+            <StackPanel Grid.Column="0" Margin="0,0,20,0" VerticalAlignment="Center">
               <TextBlock Classes="rowtitle" Text="官方服务额度" />
               <TextBlock Classes="hint" Text="{Binding VoiceAllowanceText}" />
             </StackPanel>
@@ -170,7 +170,7 @@
             </StackPanel>
             <TextBlock Classes="hint" TextWrapping="Wrap"
                        Text="在火山引擎控制台创建 API Key，所在项目需开通「流式语音识别 2.0」。" />
-            <StackPanel Orientation="Horizontal" Spacing="16" Margin="0,4,0,0">
+            <StackPanel Orientation="Horizontal" Spacing="12" Margin="-4,6,0,0">
               <Button Classes="textlink" Content="火山引擎控制台" Click="OnOpenVoiceConsole" />
               <Button Classes="textlink" Content="API Key 管理" Click="OnOpenVoiceApiKeys" />
             </StackPanel>
@@ -188,12 +188,12 @@
                        IsVisible="{Binding VoiceKeyStatus, Converter={x:Static ObjectConverters.IsNotNull}}" />
           </StackPanel>
           <Border Classes="divider" />
-          <Grid Classes="settingrow">
-            <TextBlock Classes="hint" TextWrapping="Wrap" Text="{Binding VoicePrivacyText}" />
-          </Grid>
-          <StackPanel Orientation="Horizontal" Spacing="12" Margin="10,2">
-            <Button Classes="textlink" Content="火山引擎隐私政策" Click="OnVoicePrivacy" />
-            <Button Classes="textlink" Content="服务条款" Click="OnVoiceTerms" />
+          <StackPanel Classes="fieldrow">
+            <TextBlock Classes="hint flush" TextWrapping="Wrap" Text="{Binding VoicePrivacyText}" />
+            <StackPanel Orientation="Horizontal" Spacing="12" Margin="-4,6,0,0">
+              <Button Classes="textlink" Content="火山引擎隐私政策" Click="OnVoicePrivacy" />
+              <Button Classes="textlink" Content="服务条款" Click="OnVoiceTerms" />
+            </StackPanel>
           </StackPanel>
         </StackPanel>
       </Border>
@@ -362,29 +362,36 @@
           </Grid>
         </StackPanel>
       </Border>
-      <TextBlock Classes="section" Text="交互式问答" />
+
+      <StackPanel Classes="sectionheader">
+        <TextBlock Classes="section" Text="交互式问答" />
+        <TextBlock Classes="hint" TextWrapping="Wrap"
+                   Text="以下设置适用于 MolaGPT Work 模式。" />
+      </StackPanel>
       <Border Classes="settingscard">
         <StackPanel>
-          <Grid Classes="settingrow" ColumnDefinitions="220,*">
-            <StackPanel Grid.Column="0" Margin="0,0,20,0">
+          <Grid Classes="settingrow" ColumnDefinitions="*,220">
+            <StackPanel Grid.Column="0" Margin="0,0,20,0" VerticalAlignment="Center">
               <TextBlock Classes="rowtitle" Text="等待时长（秒）" />
               <TextBlock Classes="hint" TextWrapping="Wrap"
                          Text="仅对新提问生效。" />
             </StackPanel>
             <NumericUpDown Grid.Column="1" Classes="settingsinput"
+                           HorizontalAlignment="Stretch" VerticalAlignment="Center"
                            Minimum="1" Maximum="4294967" Increment="10" FormatString="0"
                            Value="{Binding UserQuestionTimeoutSeconds, Mode=TwoWay}" />
           </Grid>
           <Border Classes="divider" />
-          <Grid Classes="settingrow" ColumnDefinitions="220,*">
-            <StackPanel Grid.Column="0" Margin="0,0,20,0">
+          <Grid Classes="settingrow" ColumnDefinitions="*,220">
+            <StackPanel Grid.Column="0" Margin="0,0,20,0" VerticalAlignment="Center">
               <TextBlock Classes="rowtitle" Text="超时后" />
               <TextBlock Classes="hint" TextWrapping="Wrap"
                          Text="超时后，未提交的回答将被忽略。" />
             </StackPanel>
-            <ComboBox Grid.Column="1" Classes="settingsinput" HorizontalAlignment="Stretch"
+            <ComboBox Grid.Column="1" Classes="settingsinput"
+                      HorizontalAlignment="Stretch" VerticalAlignment="Center"
                       SelectedIndex="{Binding UserQuestionTimeoutPolicyIndex, Mode=TwoWay}">
-              <ComboBoxItem Content="交给 Agent 决定" />
+              <ComboBoxItem Content="交给 MolaGPT 决定" />
               <ComboBoxItem Content="跳过问题" />
             </ComboBox>
           </Grid>
@@ -1883,14 +1890,14 @@
     <ControlTemplate x:Key="PAGE_System.Content" x:DataType="vm:SettingsViewModel">
       <StackPanel>
         <TextBlock Classes="pagetitle" Text="通知与托盘" />
-        <TextBlock Classes="pagesubtitle" Text="回答完成时的提醒，以及关闭窗口后软件的去向。" />
+        <TextBlock Classes="pagesubtitle" Text="回答完成和提问时的提醒，以及关闭窗口后软件的去向。" />
 
         <TextBlock Classes="section" Text="通知" Margin="2,4,2,8" />
         <Border Classes="settingscard">
           <Grid Classes="settingrow" ColumnDefinitions="*,Auto">
             <StackPanel Grid.Column="0" Margin="0,0,20,0">
-              <TextBlock Classes="rowtitle" Text="后台回答完成时通知" />
-              <TextBlock Classes="hint" Text="窗口不在前台时，回答生成结束会发出系统通知。" />
+              <TextBlock Classes="rowtitle" Text="后台回答完成或提问时通知" />
+              <TextBlock Classes="hint" Text="窗口不在前台时发出系统通知。" />
             </StackPanel>
             <ToggleButton Grid.Column="1" Classes="settingtoggle"
                           IsChecked="{Binding EnableCompletionNotification, Mode=TwoWay}"
@@ -2243,7 +2250,7 @@
               <Grid Classes="settingrow" ColumnDefinitions="*,Auto">
                 <StackPanel Grid.Column="0" Margin="0,0,20,0">
                   <TextBlock Classes="rowtitle" Text="清除全部记忆" />
-                  <TextBlock Classes="hint" Text="删除记忆文件和待确认内容，历史消息不会再次用于整理。" />
+                  <TextBlock Classes="hint" Text="删除全部记忆（包括各项目的记忆）和待确认内容，历史消息不会再次用于整理。" />
                 </StackPanel>
                 <Button Grid.Column="1" Classes="outline" Content="清除" Padding="12,6"
                         Foreground="{DynamicResource Brush.Error}"
@@ -4179,6 +4186,28 @@
       <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Muted}" />
       <Setter Property="Margin" Value="2,22,2,8" />
     </Style>
+    <Style Selector="StackPanel.sectionheader">
+      <Setter Property="Margin" Value="2,22,2,8" />
+      <Setter Property="Spacing" Value="4" />
+    </Style>
+    <Style Selector="StackPanel.sectionheader > TextBlock.section">
+      <Setter Property="Margin" Value="0" />
+    </Style>
+    <Style Selector="StackPanel.sectionheader > TextBlock.hint">
+      <Setter Property="Margin" Value="0" />
+    </Style>
+    <Style Selector="StackPanel.sectionrow">
+      <Setter Property="Orientation" Value="Horizontal" />
+      <Setter Property="Spacing" Value="7" />
+      <Setter Property="Margin" Value="2,22,2,8" />
+    </Style>
+    <Style Selector="StackPanel.sectionrow > TextBlock.section">
+      <Setter Property="Margin" Value="0" />
+      <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
+    <Style Selector="TextBlock.hint.flush">
+      <Setter Property="Margin" Value="0" />
+    </Style>
     <Style Selector="TextBlock.rowtitle">
       <Setter Property="FontWeight" Value="SemiBold" />
     </Style>
@@ -4341,46 +4370,6 @@
     <Style Selector="CheckBox:checked:pointerover /template/ Border#NormalRectangle">
       <Setter Property="Background" Value="{DynamicResource Brush.Primary.Hover}" />
       <Setter Property="BorderBrush" Value="{DynamicResource Brush.Primary.Hover}" />
-    </Style>
-    <Style Selector="ToggleButton.settingtoggle">
-      <Setter Property="Width" Value="40" />
-      <Setter Property="Height" Value="22" />
-      <Setter Property="MinWidth" Value="40" />
-      <Setter Property="Background" Value="{DynamicResource Brush.Border.Strong}" />
-      <Setter Property="BorderBrush" Value="Transparent" />
-      <Setter Property="BorderThickness" Value="0" />
-      <Setter Property="CornerRadius" Value="{DynamicResource Radius.Pill}" />
-      <Setter Property="Padding" Value="3" />
-      <Setter Property="Template">
-        <ControlTemplate>
-          <Border Name="PART_Track"
-                  Background="{TemplateBinding Background}"
-                  BorderBrush="{TemplateBinding BorderBrush}"
-                  BorderThickness="{TemplateBinding BorderThickness}"
-                  CornerRadius="{TemplateBinding CornerRadius}"
-                  Padding="{TemplateBinding Padding}">
-            <!-- 轨道 22、内边距 3、圆点 16:圆点中心落在 3 逻辑像素 = 4.5 物理
-                 像素(150% 缩放)。布局取整会把 4.5 上取成 5,于是上间隙 5、下
-                 间隙 4,总间隙 9 物理像素是奇数,任何整数像素布局都无法均分。
-                 关掉圆点自身的取整,保留 4.5 的亚像素位置,上下各得半行抗锯齿
-                 → 视觉上真正垂直居中。 -->
-            <Ellipse Name="PART_Thumb"
-                     Width="16" Height="16"
-                     UseLayoutRounding="False"
-                     Fill="{DynamicResource Brush.Bg.Elevated}"
-                     HorizontalAlignment="Left" />
-          </Border>
-        </ControlTemplate>
-      </Setter>
-    </Style>
-    <Style Selector="ToggleButton.settingtoggle:checked">
-      <Setter Property="Background" Value="{DynamicResource Brush.Primary}" />
-    </Style>
-    <Style Selector="ToggleButton.settingtoggle:checked:pointerover">
-      <Setter Property="Background" Value="{DynamicResource Brush.Primary.Hover}" />
-    </Style>
-    <Style Selector="ToggleButton.settingtoggle:checked /template/ Ellipse#PART_Thumb">
-      <Setter Property="HorizontalAlignment" Value="Right" />
     </Style>
     <Style Selector="TextBox.settingsinput">
       <Setter Property="Background" Value="{DynamicResource Brush.Bg.Secondary}" />

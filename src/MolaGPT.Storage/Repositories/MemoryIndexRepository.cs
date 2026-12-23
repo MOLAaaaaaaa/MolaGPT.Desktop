@@ -339,6 +339,14 @@ public sealed class MemoryIndexRepository
             new { conversationId, watermark });
     }
 
+    public bool IsInProject(string conversationId)
+    {
+        using var conn = _db.Open();
+        return conn.ExecuteScalar<bool>(
+            "SELECT project_id IS NOT NULL FROM conversations WHERE id = @conversationId",
+            new { conversationId });
+    }
+
     public bool? GetConversationMemoryOverride(string conversationId)
     {
         using var conn = _db.Open();

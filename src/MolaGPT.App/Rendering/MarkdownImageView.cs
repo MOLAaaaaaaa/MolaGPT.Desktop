@@ -30,6 +30,12 @@ public sealed class MarkdownImageView : TemplatedControl
     private const double AiMaxSize = 480;
     private const double AspectRatio = 16d / 9d;
 
+    public static readonly AttachedProperty<IReadOnlyList<string>?> ProjectFoldersProperty =
+        AvaloniaProperty.RegisterAttached<Control, IReadOnlyList<string>?>("ProjectFolders", typeof(MarkdownImageView), inherits: true);
+
+    public static IReadOnlyList<string>? GetProjectFolders(Control control) => control.GetValue(ProjectFoldersProperty);
+    public static void SetProjectFolders(Control control, IReadOnlyList<string>? value) => control.SetValue(ProjectFoldersProperty, value);
+
     public static readonly StyledProperty<string?> UrlProperty =
         AvaloniaProperty.Register<MarkdownImageView, string?>(nameof(Url));
 
@@ -106,6 +112,7 @@ public sealed class MarkdownImageView : TemplatedControl
 
     static MarkdownImageView()
     {
+        ProjectFoldersProperty.Changed.AddClassHandler<MarkdownImageView>((x, _) => x.Reload());
         UrlProperty.Changed.AddClassHandler<MarkdownImageView>((x, _) => x.Reload());
         AltProperty.Changed.AddClassHandler<MarkdownImageView>((x, _) => x.UpdateFallbackText());
         BackgroundProperty.Changed.AddClassHandler<MarkdownImageView>((x, e) =>
@@ -250,7 +257,7 @@ public sealed class MarkdownImageView : TemplatedControl
 
         try
         {
-            var bitmap = await ImageSourceLoader.LoadAsync(url, decodeWidth, cts.Token);
+            var bitmap = await ImageSourceLoader.LoadAsync(url, decodeWidth, cts.Token, GetProjectFolders(this));
             if (cts.IsCancellationRequested) return;
 
             await Dispatcher.UIThread.InvokeAsync(() =>
@@ -295,6 +302,6 @@ public sealed class MarkdownImageView : TemplatedControl
 
         if (Url is not { Length: > 0 } url) return;
         var caption = Alt is { Length: > 0 } alt ? alt : null;
-        _ = Views.ImagePreviewWindow.ShowAsync(owner, url, caption, _bitmap);
+        _ = Views.ImagePreviewWindow.ShowAsync(owner, url, caption, _bitmap, GetProjectFolders(this));
     }
 }

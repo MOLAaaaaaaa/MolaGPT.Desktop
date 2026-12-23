@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 
 using MemorySections = MolaGPT.Core.Personalization.MemorySections;
 
@@ -17,6 +18,8 @@ public static class MemoryTools
 {
     public const string RecallToolName = "recall";
     public const string WriteToolName = "memory_write";
+    public const string UserScope = "user";
+    public const string ProjectScope = "project";
 
     public static object BuildRecallDefinition() => new
     {
@@ -46,7 +49,36 @@ public static class MemoryTools
         }
     };
 
-    public static object BuildWriteDefinition() => new
+    /// <summary>In a project the tool writes to either memory, and has to say which.</summary>
+    public static object BuildWriteDefinition(bool inProject = false) =>
+        inProject ? WithProjectScope(UserWriteDefinition()) : UserWriteDefinition();
+
+    private static JsonNode WithProjectScope(object definition)
+    {
+        var node = JsonSerializer.SerializeToNode(definition, ResultJson)!;
+        var function = node["function"]!;
+        function["description"] =
+            "按需维护长期记忆，普通对话不必调用。scope=project 记录本项目的决策、约定、进度和资料位置；"
+            + "scope=user 仅保存有长期价值的用户自述或明确记忆请求。先查重，同一主题优先更新已有内容。";
+
+        var parameters = function["parameters"]!;
+        parameters["required"] = new JsonArray("op", "scope");
+        var properties = parameters["properties"]!.AsObject();
+        properties["scope"] = new JsonObject
+        {
+            ["type"] = "string",
+            ["enum"] = new JsonArray(ProjectScope, UserScope),
+            ["description"] = "project=本项目的记忆；user=关于用户本人的记忆。topic、group、summary、profile_key 仅用于 user。"
+        };
+        var project = MemorySectionRules.ForProject.Select(MemorySectionRules.Heading).ToArray();
+        var section = properties["section"]!;
+        foreach (var heading in project) section["enum"]!.AsArray().Add(heading);
+        section["description"] = $"记忆分类，add 时必填。scope=project 只能用{string.Join("、", project)}，其余用于 user。";
+        properties["quote"]!["description"] = "scope=user 时必填：用户本轮原话，必须逐字引用；delete 时还须明确表达否认或删除意图。";
+        return node;
+    }
+
+    private static object UserWriteDefinition() => new
     {
         type = "function",
         function = new
@@ -189,10 +221,12 @@ public interface IMemoryToolBackend
     /// per-conversation override, and the turn is the only place that knows
     /// which conversation it belongs to.
     /// </summary>
+    /// <param name="projectId">The project the conversation works in, if any.</param>
     Task<string> ExecuteAsync(
         string toolName,
         string argumentsJson,
         string? conversationId,
+        string? projectId,
         string? currentUserMessage,
         CancellationToken ct);
 }

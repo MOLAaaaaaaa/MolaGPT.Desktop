@@ -11,18 +11,11 @@
       header      "对话历史" at Font.Size.Title / ExtraBold, collapse button right
       new chat    PillPrimaryButton, Margin 20,4,16,8
       search      Bg.Tertiary, Radius.Sm, Padding 14,8, brand border on focus
-      list        Margin 14,4,12,8, rows Padding 12,7 / Margin 0,1
+      list        rows Padding 12,7 / Margin 0,1
 
-    The list is split into a BYOK group and a MolaGPT group, each with a
-    collapsible header carrying a chevron and a count, exactly as the original.
-    Two separate ListBoxes rather than one list with grouping: the view model
-    already publishes ByokItems and MolaGptConversationItems as distinct
-    collections, and a grouped list would have to re-derive what it already knows.
-
-    The BYOK list is capped at 240px so a heavy BYOK user cannot push the
-    MolaGPT group off the bottom; the MolaGPT list takes the remaining height.
-    With no MolaGPT group to protect (signed out, or collapsed) the code-behind
-    lifts the cap and gives BYOK the remaining height instead.
+    Projects and conversations scroll as one ListBox over ConversationListViewModel.Rows,
+    which carries the headings as rows of their own. The headings in force are drawn
+    again on top of the list (PART_Sticky*), since a virtualized panel cannot pin rows.
   -->
 
   <DockPanel LastChildFill="True">
@@ -162,109 +155,37 @@
       </DockPanel>
     </Border>
 
-    <!-- Conversations, grouped -->
-    <Grid Name="PART_ConversationGroupsHost" Margin="14,4,12,8">
-      <Grid.RowDefinitions>
-        <RowDefinition Height="Auto" />
-        <RowDefinition Height="Auto" />
-        <RowDefinition Height="Auto" />
-        <RowDefinition Height="*" />
-      </Grid.RowDefinitions>
-
-      <!-- ===== BYOK group ===== -->
-      <Button Grid.Row="0"
-              Name="PART_ByokHeader"
-              Tag="byok"
-              Classes="groupheader"
-              IsVisible="{Binding HasByokConversations}"
-              IsHitTestVisible="{Binding CanCollapseGroups}"
-              Focusable="{Binding CanCollapseGroups}"
-              Command="{Binding ToggleByokGroupCommand}">
-        <Grid ColumnDefinitions="Auto,*,Auto">
-          <TextBlock Grid.Column="0" Classes="icon"
-                     IsVisible="{Binding CanCollapseGroups}"
-                     Text="{Binding ByokGroupChevron}"
-                     FontSize="9" Opacity="0.7"
-                     VerticalAlignment="Center"
-                     Margin="0,0,8,0" />
-          <TextBlock Grid.Column="1" Text="BYOK 模型"
-                     FontSize="{DynamicResource Font.Size.XSmall}"
-                     FontWeight="SemiBold"
-                     VerticalAlignment="Center"
-                     Foreground="{DynamicResource Brush.Text.Secondary}" />
-          <Border Grid.Column="2" Classes="countpill">
-            <TextBlock Text="{Binding ByokCount}" FontSize="11" FontWeight="SemiBold"
-                       Foreground="{DynamicResource Brush.Text.Muted}" />
-          </Border>
-        </Grid>
-      </Button>
-
-      <ListBox Grid.Row="1"
-               Name="PART_ByokList"
-               ItemsSource="{Binding ByokItems}"
+    <!-- Projects, then conversations. The right margin of the rows is the
+         scrollbar's lane, which the pinned headings leave free. -->
+    <Panel Margin="14,4,4,8" ClipToBounds="True">
+      <ListBox Name="PART_List"
+               ItemsSource="{Binding Rows}"
                SelectionMode="Multiple"
-               IsVisible="{Binding IsByokListVisible}"
-               MaxHeight="240"
+               AutoScrollToSelectedItem="False"
                Background="Transparent"
                BorderThickness="0"
                Padding="0"
                ItemContainerTheme="{StaticResource ConversationItemTheme}"
-               ItemTemplate="{StaticResource ConversationRowTemplate}"
                ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                ScrollViewer.VerticalScrollBarVisibility="Auto" />
 
-      <!-- ===== MolaGPT group ===== -->
-      <Button Grid.Row="2"
-              Name="PART_MolaGptHeader"
-              Tag="molagpt"
-              Classes="groupheader"
-              IsVisible="{Binding ShowMolaGptGroup}"
-              IsHitTestVisible="{Binding CanCollapseGroups}"
-              Focusable="{Binding CanCollapseGroups}"
-              Command="{Binding ToggleMolaGptGroupCommand}">
-        <Grid ColumnDefinitions="Auto,*,Auto">
-          <TextBlock Grid.Column="0" Classes="icon"
-                     IsVisible="{Binding CanCollapseGroups}"
-                     Text="{Binding MolaGptGroupChevron}"
-                     FontSize="9" Opacity="0.7"
-                     VerticalAlignment="Center"
-                     Margin="0,0,8,0" />
-          <TextBlock Grid.Column="1" Text="MolaGPT 对话"
-                     FontSize="{DynamicResource Font.Size.XSmall}"
-                     FontWeight="SemiBold"
-                     VerticalAlignment="Center"
-                     Foreground="{DynamicResource Brush.Text.Secondary}" />
-          <Border Grid.Column="2" Classes="countpill">
-            <TextBlock Text="{Binding MolaGptConversationCount}" FontSize="11" FontWeight="SemiBold"
-                       Foreground="{DynamicResource Brush.Text.Muted}" />
-          </Border>
-        </Grid>
-      </Button>
+      <Grid Name="PART_Sticky" RowDefinitions="Auto,Auto" Margin="0,0,8,0" VerticalAlignment="Top">
+        <Border Name="PART_StickyDay" Grid.Row="1" IsHitTestVisible="False"
+                Background="{DynamicResource Brush.Bg.Secondary}">
+          <ContentControl HorizontalContentAlignment="Stretch" />
+        </Border>
+        <Border Name="PART_StickySection" Background="{DynamicResource Brush.Bg.Secondary}">
+          <ContentControl HorizontalContentAlignment="Stretch" />
+        </Border>
+      </Grid>
 
-      <ListBox Grid.Row="3"
-               Name="PART_MolaGptList"
-               ItemsSource="{Binding MolaGptConversationItems}"
-               SelectionMode="Multiple"
-               IsVisible="{Binding IsMolaGptListVisible}"
-               Background="Transparent"
-               BorderThickness="0"
-               Padding="0"
-               ItemContainerTheme="{StaticResource ConversationItemTheme}"
-               ItemTemplate="{StaticResource ConversationRowTemplate}"
-               ScrollViewer.HorizontalScrollBarVisibility="Disabled"
-               ScrollViewer.VerticalScrollBarVisibility="Auto" />
-
-      <!-- Nothing to list. Both group headers hide when their group is empty,
-           so a first launch (or a search that matches nothing) would otherwise
-           leave a blank column. Spans every row so it is centred in the whole
-           list area whichever row currently holds the star. Flat on purpose:
-           no card or tint, the same weight as the other empty lines in the app.
-           Sits above centre by its bottom margin, where the eye lands first in
+      <!-- Nothing to list: a first launch, or a search that matches nothing. Flat on
+           purpose: no card or tint, the same weight as the other empty lines in the
+           app. Sits above centre by its bottom margin, where the eye lands first in
            a tall, mostly empty column. -->
-      <StackPanel Grid.Row="0" Grid.RowSpan="4"
-                  IsVisible="{Binding IsSidebarEmpty}"
+      <StackPanel IsVisible="{Binding IsSidebarEmpty}"
                   HorizontalAlignment="Center" VerticalAlignment="Center"
-                  Margin="12,0,12,96" Spacing="6">
+                  Margin="12,0,20,96" Spacing="6">
         <TextBlock Classes="icon" Text="{Binding EmptyStateGlyph}" FontSize="26"
                    HorizontalAlignment="Center" Margin="0,0,0,4"
                    Foreground="{DynamicResource Brush.Text.Muted}" />
@@ -275,13 +196,99 @@
                    HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap"
                    Foreground="{DynamicResource Brush.Text.Muted}" />
       </StackPanel>
-    </Grid>
+    </Panel>
   </DockPanel>
 
-  <UserControl.Resources>
-    <!-- One row, shared by both groups — the WPF ConversationRowTemplate. -->
-    <DataTemplate x:Key="ConversationRowTemplate" DataType="vm:ConversationListItem">
-      <Grid ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto,Auto" Background="Transparent">
+  <UserControl.DataTemplates>
+    <!-- Heights of the two headings are SectionHeight and DayHeight in the code-behind. -->
+    <DataTemplate DataType="vm:SidebarSection">
+      <Grid ColumnDefinitions="Auto,*,Auto" Height="32" Background="Transparent">
+        <TextBlock Classes="sectiontitle" Text="{Binding Title}" Margin="12,0,0,0"
+                   IsVisible="{Binding !IsFoldable}" />
+        <Button Classes="sectionfold" Classes.folded="{Binding !IsOpen}"
+                IsVisible="{Binding IsFoldable}" Click="OnToggleProjects">
+          <StackPanel Orientation="Horizontal">
+            <TextBlock Classes="sectiontitle" Text="{Binding Title}" />
+            <TextBlock Classes="icon chevron" Text="{Binding Chevron}" FontSize="9"
+                       Margin="6,0,0,0" VerticalAlignment="Center" />
+          </StackPanel>
+        </Button>
+        <Button Grid.Column="2" Classes="headericon" Width="26" Height="24" Margin="0,0,5,0"
+                IsVisible="{Binding IsFoldable}" Click="OnAddProject" ToolTip.Tip="添加项目">
+          <TextBlock Classes="icon" Text="&#xE710;" FontSize="11" />
+        </Button>
+        <Button Grid.Column="2" Classes="sourcepick" Classes.filtered="{Binding IsFiltered}"
+                IsVisible="{Binding HasSourceChoice}" Click="OnPickSource" ToolTip.Tip="按来源筛选">
+          <StackPanel Orientation="Horizontal">
+            <TextBlock Text="{Binding SourceLabel}" FontSize="{DynamicResource Font.Size.XSmall}"
+                       VerticalAlignment="Center" />
+            <TextBlock Classes="icon" Text="&#xE70D;" FontSize="8" Margin="5,0,0,0"
+                       VerticalAlignment="Center" />
+          </StackPanel>
+        </Button>
+      </Grid>
+    </DataTemplate>
+
+    <DataTemplate DataType="vm:SidebarDay">
+      <TextBlock Text="{Binding Title}" Height="26" Padding="12,5,12,0"
+                 FontSize="{DynamicResource Font.Size.XSmall}"
+                 Foreground="{DynamicResource Brush.Text.Muted}" />
+    </DataTemplate>
+
+    <DataTemplate DataType="vm:SidebarProject">
+      <Button Classes="rowbutton project" Classes.current="{Binding HidesSelected}"
+              Click="OnToggleProject" ToolTip.Tip="{Binding Project.Path}">
+        <Button.ContextMenu>
+          <ContextMenu>
+            <MenuItem Header="新建对话" Click="OnNewProjectConversation" />
+            <MenuItem Header="项目设置" Click="OnEditProject" />
+            <Separator />
+            <MenuItem Header="移除项目" Classes="danger" Click="OnRemoveProject" />
+          </ContextMenu>
+        </Button.ContextMenu>
+        <Grid ColumnDefinitions="Auto,*,Auto">
+          <Panel Width="13" Margin="0,0,10,0" VerticalAlignment="Center">
+            <TextBlock Classes="icon folder" Text="{Binding FolderGlyph}" FontSize="13" />
+            <TextBlock Classes="icon fold" Text="{Binding Chevron}" FontSize="9"
+                       HorizontalAlignment="Center" VerticalAlignment="Center" />
+          </Panel>
+          <TextBlock Grid.Column="1" Text="{Binding Project.Name}" FontSize="13" FontWeight="Medium"
+                     TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+          <!-- One fixed slot, like the time and delete button of a conversation. -->
+          <Panel Grid.Column="2" Width="54" Height="18" VerticalAlignment="Center">
+            <Panel Classes="rowtime" HorizontalAlignment="Right" VerticalAlignment="Center">
+              <TextBlock Text="{Binding ConversationCount}" IsVisible="{Binding !HidesGenerating}"
+                         FontSize="{DynamicResource Font.Size.XSmall}"
+                         Foreground="{DynamicResource Brush.Text.Muted}" />
+              <StackPanel Orientation="Horizontal" Spacing="3" IsVisible="{Binding HidesGenerating}">
+                <Ellipse Width="4" Height="4" Fill="{DynamicResource Brush.Primary}" Opacity="0.6" />
+                <Ellipse Width="4" Height="4" Fill="{DynamicResource Brush.Primary}" Opacity="0.6" />
+                <Ellipse Width="4" Height="4" Fill="{DynamicResource Brush.Primary}" Opacity="0.6" />
+              </StackPanel>
+            </Panel>
+            <StackPanel Classes="rowactions" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="4">
+              <Button Classes="rowaction" Click="OnNewProjectConversation" ToolTip.Tip="在项目中新建对话">
+                <TextBlock Classes="icon" Text="&#xE710;" FontSize="11" />
+              </Button>
+              <Button Classes="rowaction" Click="OnProjectMore" ToolTip.Tip="更多">
+                <TextBlock Classes="icon" Text="&#xE712;" FontSize="11" />
+              </Button>
+            </StackPanel>
+          </Panel>
+        </Grid>
+      </Button>
+    </DataTemplate>
+
+    <DataTemplate DataType="vm:SidebarRest">
+      <Button Classes="rowbutton" Click="OnShowRest">
+        <TextBlock Text="{Binding Count, StringFormat='显示其余 {0} 个对话'}" Margin="23,0,0,0"
+                   FontSize="{DynamicResource Font.Size.XSmall}"
+                   Foreground="{DynamicResource Brush.Text.Muted}" />
+      </Button>
+    </DataTemplate>
+
+    <DataTemplate DataType="vm:ConversationListItem">
+      <Grid ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto" Background="Transparent">
 
         <!-- Right-click menu. The hover trash button stays as the fast path;
              this exists because actions the user cannot see do not exist, and
@@ -296,37 +303,49 @@
           </ContextMenu>
         </Grid.ContextMenu>
 
-        <!-- Icon rides the title row only. Spanning both rows pulled it down
-             half the metadata line on two-line rows, so it sat between the
-             lines instead of beside the title. -->
+        <!-- Under a project the icon only keeps its place, so the title lines up
+             with the project's name. -->
         <TextBlock Grid.Column="0" Grid.Row="0"
-                   Classes="icon"
+                   Classes="icon rowicon" Classes.blank="{Binding IsUnderProject}"
                    Text="{Binding IconGlyph}"
                    FontSize="13"
-                   Opacity="0.7"
                    VerticalAlignment="Center"
                    Margin="0,0,10,0" />
 
-        <Grid Grid.Column="1" Grid.Row="0" ColumnDefinitions="*,Auto">
+        <Grid Grid.Column="1" Grid.Row="0" ColumnDefinitions="*,Auto,Auto">
           <r:SearchHighlightTextBlock Grid.Column="0"
                      SourceText="{Binding Title}"
                      Query="{Binding SearchQuery}"
-                     ToolTip.Tip="{Binding Title}"
+                     ToolTip.Tip="{Binding Hint}"
                      TextTrimming="CharacterEllipsis"
                      TextWrapping="NoWrap"
                      VerticalAlignment="Center"
                      FontSize="13"
                      FontWeight="Medium" />
 
-          <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center"
-                      IsVisible="{Binding !HasSidebarMetadata}">
-            <StackPanel Orientation="Horizontal" Margin="0,0,4,0" VerticalAlignment="Center"
-                        IsVisible="{Binding IsGenerating}">
+          <Border Grid.Column="1" Classes="rowtag" IsVisible="{Binding HasTag}">
+            <TextBlock Text="{Binding Tag}" FontSize="11" MaxWidth="96"
+                       TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
+                       Foreground="{DynamicResource Brush.Text.Muted}" />
+          </Border>
+
+          <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+            <StackPanel Orientation="Horizontal" Margin="0,0,4,0" VerticalAlignment="Center">
+              <StackPanel.IsVisible>
+                <MultiBinding Converter="{x:Static BoolConverters.And}">
+                  <Binding Path="IsGenerating" />
+                  <Binding Path="!IsAwaitingQuestion" />
+                </MultiBinding>
+              </StackPanel.IsVisible>
               <Ellipse Width="4" Height="4" Fill="{DynamicResource Brush.Primary}" Margin="0,0,3,0" Opacity="0.6" />
               <Ellipse Width="4" Height="4" Fill="{DynamicResource Brush.Primary}" Margin="0,0,3,0" Opacity="0.6" />
               <Ellipse Width="4" Height="4" Fill="{DynamicResource Brush.Primary}" Opacity="0.6" />
             </StackPanel>
 
+            <TextBlock Text="待回答" IsVisible="{Binding IsAwaitingQuestion}"
+                       FontSize="{DynamicResource Font.Size.XSmall}"
+                       Foreground="{DynamicResource Brush.Warning}"
+                       Margin="6,0,0,0" VerticalAlignment="Center" />
             <!-- Time and delete share one fixed 54×16 slot. Swapping them must
                  never change the row's desired size, or every row would shift
                  as the pointer travels down the list.
@@ -354,43 +373,7 @@
           </StackPanel>
         </Grid>
 
-        <!-- BYOK and Work rows carry a provider/mode badge; plain MolaGPT chat
-             rows have nothing to say and collapse the second line entirely. -->
-        <Grid Grid.Column="1" Grid.Row="1" ColumnDefinitions="*,Auto"
-              Height="16" Margin="0,2,0,0" IsVisible="{Binding HasSidebarMetadata}">
-          <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
-            <TextBlock Text="{Binding BadgeLabel}" IsVisible="{Binding IsByok}"
-                       FontSize="{DynamicResource Font.Size.XSmall}"
-                       Foreground="{DynamicResource Brush.Text.Muted}"
-                       MaxWidth="110" TextTrimming="CharacterEllipsis" />
-            <TextBlock Text="{Binding ModeBadgeLabel}" IsVisible="{Binding IsWork}"
-                       FontSize="{DynamicResource Font.Size.XSmall}"
-                       Foreground="{DynamicResource Brush.Text.Secondary}" />
-            <StackPanel Orientation="Horizontal" Margin="3,0,0,0"
-                        VerticalAlignment="Center" IsVisible="{Binding IsGenerating}">
-              <Ellipse Width="4" Height="4" Fill="{DynamicResource Brush.Primary}" Margin="0,0,3,0" Opacity="0.6" />
-              <Ellipse Width="4" Height="4" Fill="{DynamicResource Brush.Primary}" Margin="0,0,3,0" Opacity="0.6" />
-              <Ellipse Width="4" Height="4" Fill="{DynamicResource Brush.Primary}" Opacity="0.6" />
-            </StackPanel>
-            <TextBlock Text="待回答" IsVisible="{Binding IsAwaitingQuestion}"
-                       FontSize="{DynamicResource Font.Size.XSmall}"
-                       Foreground="{DynamicResource Brush.Warning}"
-                       Margin="6,0,0,0" VerticalAlignment="Center" />
-          </StackPanel>
-          <Panel Grid.Column="1" Width="54" Height="16">
-            <TextBlock Classes="rowtime" Text="{Binding TimeLabel}"
-                       FontSize="{DynamicResource Font.Size.XSmall}"
-                       Foreground="{DynamicResource Brush.Text.Muted}"
-                       HorizontalAlignment="Right" VerticalAlignment="Center"
-                       TextWrapping="NoWrap" />
-            <Button Classes="rowdelete" Width="22" Height="16" Padding="0"
-                    HorizontalAlignment="Right" Click="OnDeleteConversation"
-                    Tag="{Binding Id}" ToolTip.Tip="删除对话">
-              <TextBlock Classes="icon" Text="&#xE74D;" FontSize="11" />
-            </Button>
-          </Panel>
-        </Grid>
-        <r:SearchHighlightTextBlock Grid.Column="1" Grid.Row="2"
+        <r:SearchHighlightTextBlock Grid.Column="1" Grid.Row="1"
                    SourceText="{Binding SearchSnippet}"
                    Query="{Binding SearchQuery}"
                    IsVisible="{Binding HasSearchSnippet}"
@@ -400,12 +383,16 @@
                    TextWrapping="Wrap" MaxLines="2" TextTrimming="CharacterEllipsis" />
       </Grid>
     </DataTemplate>
+  </UserControl.DataTemplates>
 
+  <UserControl.Resources>
     <!-- ConversationListItemStyle: Padding 12,7 / Margin 0,1 / Radius.Sm,
-         hover = Bg.HoverOverlay, selected = Primary.Soft + Primary.Hover text. -->
+         hover = Bg.HoverOverlay, selected = Primary.Soft + Primary.Hover text.
+         Classes are set as rows are prepared: "bare" for every row that is not a
+         conversation, "heading" for those that do nothing themselves. -->
     <ControlTheme x:Key="ConversationItemTheme" TargetType="ListBoxItem">
       <Setter Property="Padding" Value="12,7" />
-      <Setter Property="Margin" Value="0,1" />
+      <Setter Property="Margin" Value="0,1,8,1" />
       <Setter Property="MinHeight" Value="0" />
       <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Primary}" />
       <Setter Property="HorizontalContentAlignment" Value="Stretch" />
@@ -428,6 +415,22 @@
       <Style Selector="^:selected /template/ Border#PART_Root">
         <Setter Property="Background" Value="{DynamicResource Brush.Primary.Soft}" />
       </Style>
+      <Style Selector="^.bare">
+        <Setter Property="Padding" Value="0" />
+      </Style>
+      <Style Selector="^.bare:selected /template/ Border#PART_Root">
+        <Setter Property="Background" Value="Transparent" />
+      </Style>
+      <Style Selector="^.heading">
+        <Setter Property="Margin" Value="0,0,8,0" />
+        <Setter Property="Cursor" Value="Arrow" />
+      </Style>
+      <Style Selector="^.heading.spaced">
+        <Setter Property="Margin" Value="0,8,8,0" />
+      </Style>
+      <Style Selector="^.heading:pointerover /template/ Border#PART_Root">
+        <Setter Property="Background" Value="Transparent" />
+      </Style>
       <!-- The selected row's text colour lives in UserControl.Styles below: a
            ControlTheme may not contain a descendant selector, and that only
            fails when the theme is first resolved at runtime, not at build. -->
@@ -436,7 +439,7 @@
 
   <UserControl.Styles>
     <!-- Selected conversation: brand text, matching the WPF trigger. -->
-    <Style Selector="ListBoxItem:selected TextBlock">
+    <Style Selector="ListBoxItem:selected:not(.bare) TextBlock, Button.project.current TextBlock">
       <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Hover}" />
     </Style>
 
@@ -451,9 +454,55 @@
                      ListBoxItem:selected Button.rowdelete">
       <Setter Property="IsVisible" Value="True" />
     </Style>
-    <Style Selector="ListBoxItem:pointerover TextBlock.rowtime,
-                     ListBoxItem:selected TextBlock.rowtime">
+    <Style Selector="ListBoxItem:pointerover :is(Control).rowtime,
+                     ListBoxItem:selected:not(.bare) :is(Control).rowtime">
       <Setter Property="IsVisible" Value="False" />
+    </Style>
+    <Style Selector="TextBlock.rowicon">
+      <Setter Property="Opacity" Value="0.7" />
+    </Style>
+    <Style Selector="TextBlock.rowicon.blank">
+      <Setter Property="Opacity" Value="0" />
+    </Style>
+    <Style Selector="Border.rowtag">
+      <Setter Property="Background" Value="{DynamicResource Brush.Bg.Tertiary}" />
+      <Setter Property="CornerRadius" Value="4" />
+      <Setter Property="Padding" Value="5,1" />
+      <Setter Property="Margin" Value="8,0,0,0" />
+      <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
+    <Style Selector="Button.rowbutton">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Primary}" />
+      <Setter Property="Padding" Value="12,7" />
+      <Setter Property="HorizontalAlignment" Value="Stretch" />
+      <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+    </Style>
+    <Style Selector="TextBlock.folder">
+      <Setter Property="Opacity" Value="0.7" />
+    </Style>
+    <Style Selector="TextBlock.fold, ListBoxItem:pointerover TextBlock.folder">
+      <Setter Property="Opacity" Value="0" />
+    </Style>
+    <Style Selector="ListBoxItem:pointerover TextBlock.fold">
+      <Setter Property="Opacity" Value="0.8" />
+    </Style>
+    <Style Selector="StackPanel.rowactions">
+      <Setter Property="IsVisible" Value="False" />
+    </Style>
+    <Style Selector="ListBoxItem:pointerover StackPanel.rowactions">
+      <Setter Property="IsVisible" Value="True" />
+    </Style>
+    <Style Selector="Button.rowaction">
+      <Setter Property="Width" Value="22" />
+      <Setter Property="Height" Value="18" />
+      <Setter Property="Padding" Value="0" />
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Secondary}" />
+      <Setter Property="CornerRadius" Value="{DynamicResource Radius.Sm}" />
+    </Style>
+    <Style Selector="Button.rowaction:pointerover">
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary}" />
     </Style>
     <Style Selector="Button.rowdelete:pointerover">
       <Setter Property="Foreground" Value="{DynamicResource Brush.Error}" />
@@ -568,30 +617,42 @@
       <Setter Property="Opacity" Value="1" />
     </Style>
 
-    <!-- SidebarGroupHeaderButton: Bg.Tertiary chip, Radius.Sm, Padding 9,7,
-         Margin 0,8,0,4, hover lifts to the overlay tint. -->
-    <Style Selector="Button.groupheader">
-      <Setter Property="Background" Value="{DynamicResource Brush.Bg.Tertiary}" />
-      <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border.Subtle}" />
-      <Setter Property="BorderThickness" Value="1" />
-      <Setter Property="CornerRadius" Value="{DynamicResource Radius.Sm}" />
-      <Setter Property="Padding" Value="9,7" />
-      <Setter Property="Margin" Value="0,8,0,4" />
-      <Setter Property="HorizontalAlignment" Value="Stretch" />
-      <Setter Property="HorizontalContentAlignment" Value="Stretch" />
-    </Style>
-    <Style Selector="Button.groupheader:pointerover /template/ Border#PART_Root">
-      <Setter Property="Background" Value="{DynamicResource Brush.Bg.HoverOverlay}" />
-      <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
-    </Style>
-
-    <Style Selector="Border.countpill">
-      <Setter Property="Background" Value="{DynamicResource Brush.Bg.Primary}" />
-      <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border.Subtle}" />
-      <Setter Property="BorderThickness" Value="1" />
-      <Setter Property="CornerRadius" Value="{DynamicResource Radius.Sm}" />
-      <Setter Property="Padding" Value="6,1" />
+    <Style Selector="TextBlock.sectiontitle">
+      <Setter Property="FontSize" Value="{DynamicResource Font.Size.XSmall}" />
+      <Setter Property="FontWeight" Value="SemiBold" />
       <Setter Property="VerticalAlignment" Value="Center" />
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Secondary}" />
+    </Style>
+    <Style Selector="Button.sectionfold">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Secondary}" />
+      <Setter Property="CornerRadius" Value="{DynamicResource Radius.Sm}" />
+      <Setter Property="Padding" Value="12,4,8,4" />
+      <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
+    <Style Selector="Button.sectionfold TextBlock.chevron">
+      <Setter Property="Opacity" Value="0" />
+    </Style>
+    <Style Selector="Button.sectionfold:pointerover TextBlock.chevron,
+                     Button.sectionfold.folded TextBlock.chevron">
+      <Setter Property="Opacity" Value="0.7" />
+    </Style>
+    <Style Selector="Button.sourcepick">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Muted}" />
+      <Setter Property="CornerRadius" Value="{DynamicResource Radius.Sm}" />
+      <Setter Property="Padding" Value="8,4" />
+      <Setter Property="Margin" Value="0,0,4,0" />
+      <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
+    <Style Selector="Button.sourcepick:pointerover /template/ Border#PART_Root">
+      <Setter Property="Background" Value="{DynamicResource Brush.Bg.HoverOverlay}" />
+    </Style>
+    <Style Selector="Button.sourcepick.filtered">
+      <Setter Property="Background" Value="{DynamicResource Brush.Primary.Soft}" />
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Hover}" />
     </Style>
 
     <Style Selector="Border.searchbox">

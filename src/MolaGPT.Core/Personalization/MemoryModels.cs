@@ -63,7 +63,14 @@ public enum MemorySection
     Preference,
     Project,
     Context,
-    Prohibition
+    Prohibition,
+
+    // Desktop's project memory only. The server has no such sections, so they are
+    // not in MemorySections.Ordered.
+    Decision,
+    Convention,
+    Progress,
+    Reference
 }
 
 public static class MemorySections

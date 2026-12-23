@@ -73,13 +73,14 @@ public partial class ImagePreviewWindow : MolaWindow
     /// so the same http / file:// / bare-Windows-path / data: handling the
     /// transcript already does applies here too.
     /// </summary>
-    public static async Task ShowAsync(Window? owner, string? url, string? caption, Bitmap? fallback = null)
+    public static async Task ShowAsync(
+        Window? owner, string? url, string? caption, Bitmap? fallback = null, IReadOnlyList<string>? projectFolders = null)
     {
         if (owner is null || string.IsNullOrWhiteSpace(url)) return;
 
         // Full width: this is the "see it properly" path, so decoding to the
         // thumbnail size the transcript used would defeat the point.
-        var bitmap = await ImageSourceLoader.LoadAsync(url, decodeWidth: 0).ConfigureAwait(true);
+        var bitmap = await ImageSourceLoader.LoadAsync(url, decodeWidth: 0, projectFolders: projectFolders).ConfigureAwait(true);
         if (bitmap is null)
         {
             if (fallback is not null)
@@ -87,7 +88,7 @@ public partial class ImagePreviewWindow : MolaWindow
             return;
         }
 
-        var bytes = ImageSourceLoader.TryResolveLocalPath(url, out var path)
+        var bytes = ImageSourceLoader.TryResolveLocalPath(url, out var path, projectFolders)
             ? await TryReadAllBytesAsync(path)
             : null;
 

@@ -60,7 +60,12 @@ public sealed record LocalToolOptions(
     ComputerUseOptions? ComputerUse = null,
     ToolPermissionMode ComputerUsePermissionMode = ToolPermissionMode.Approval,
     string? BrowserSkillPath = null,
-    string? ComputerUseSkillPath = null)
+    string? ComputerUseSkillPath = null,
+    // The user's folders this conversation works in, when it belongs to a project,
+    // the main one first. WorkspaceRoot stays the conversation's own directory
+    // either way.
+    IReadOnlyList<string>? ProjectFolders = null,
+    string? ProjectId = null)
 {
     public bool HasAny =>
         Network
@@ -104,6 +109,13 @@ public sealed record LocalToolOptions(
             ? Array.Empty<string>()
             : ReadableRootPrefixes.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
+    /// <summary>The project's main folder.</summary>
+    public string? ProjectRoot => ProjectFolders?[0];
+
+    /// <summary>Where file tools start and relative paths resolve: the same folder
+    /// Python runs in.</summary>
+    public string? FilesRoot => ProjectRoot ?? WorkspaceRoot;
+
     public static LocalToolOptions FromExtraBody(IReadOnlyDictionary<string, object>? extraBody)
     {
         if (extraBody is null || !extraBody.TryGetValue("enabled_tools", out var raw) || raw is null)
@@ -145,6 +157,8 @@ public sealed record LocalToolOptions(
             FetchBaseUrl: ReadString(raw, "fetchBaseUrl"),
             BrowserSkillPath: ReadString(raw, "browserSkillPath"),
             ComputerUseSkillPath: ReadString(raw, "computerUseSkillPath"),
+            ProjectFolders: ReadStringList(raw, "projectFolders"),
+            ProjectId: ReadString(raw, "projectId"),
             ComputerUse: ReadComputerUse(raw),
             ComputerUsePermissionMode: ReadEnum(raw, "computerUsePermissionMode", ToolPermissionMode.Approval));
     }

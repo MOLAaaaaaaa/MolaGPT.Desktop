@@ -30,6 +30,16 @@ public partial class ComposerView : UserControl
         // saw the key at all: "Enter 发送" was on, and Enter still broke the line.
         // This is the phase WPF's PreviewKeyDown gave for free.
         PART_Input.AddHandler(KeyDownEvent, OnInputKeyDown, RoutingStrategies.Tunnel);
+        PART_Questions.PropertyChanged += (_, e) =>
+        {
+            if (e.Property != IsVisibleProperty) return;
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (!IsEffectivelyVisible || _voiceShown || TopLevel.GetTopLevel(this) is not Window { IsActive: true } window) return;
+                var focused = window.FocusManager?.GetFocusedElement() as Visual;
+                if (focused is null || this.IsVisualAncestorOf(focused)) FocusInput();
+            }, DispatcherPriority.Loaded);
+        };
         PART_Input.AddHandler(TextInputEvent, (_, e) =>
         {
             if (string.IsNullOrWhiteSpace(PART_Input.Text) && !string.IsNullOrWhiteSpace(e.Text)
@@ -128,6 +138,32 @@ public partial class ComposerView : UserControl
 
     public event EventHandler? ApprovalSettingsRequested;
 
+    public event EventHandler? ProjectFolderRequested;
+
+    public event EventHandler<ProjectItemViewModel>? EditProjectRequested;
+
+    private void OnEditProject(object? sender, RoutedEventArgs e)
+    {
+        PART_Project.Flyout?.Hide();
+        if ((DataContext as ComposerViewModel)?.Chat.ActiveProject is { } project)
+            EditProjectRequested?.Invoke(this, project);
+    }
+
+    private void OnPickProject(object? sender, RoutedEventArgs e)
+    {
+        // Read before the flyout closes and takes the row's data context with it.
+        var project = (sender as Control)?.DataContext as ProjectItemViewModel;
+        PART_Project.Flyout?.Hide();
+        if (DataContext is ComposerViewModel { CanChooseProject: true } vm)
+            vm.Chat.ActiveProjectId = project?.Id;
+    }
+
+    private void OnPickProjectFolder(object? sender, RoutedEventArgs e)
+    {
+        PART_Project.Flyout?.Hide();
+        ProjectFolderRequested?.Invoke(this, EventArgs.Empty);
+    }
+
     public event EventHandler? SearchSettingsRequested;
 
     public event EventHandler<string?>? ProviderToolsRequested;
@@ -177,16 +213,18 @@ public partial class ComposerView : UserControl
 
     private void OnFocusRequested() => Dispatcher.UIThread.Post(() =>
     {
+        if (PART_Questions.IsVisible) { PART_Questions.FocusAnswer(); return; }
         PART_Input.Focus();
         PART_Input.CaretIndex = PART_Input.Text?.Length ?? 0;
     });
 
     private void OnInspectTask(object? sender, RoutedEventArgs e) => PART_Tasks.Flyout?.Hide();
 
-    /// <summary>Left-hand hint text in the action bar.</summary>
-    public void SetHint(string? hint) => PART_Hint.Text = hint ?? string.Empty;
-
-    public void FocusInput() => PART_Input.Focus();
+    public void FocusInput()
+    {
+        if (PART_Questions.IsVisible) PART_Questions.FocusAnswer();
+        else PART_Input.Focus();
+    }
 
     public void FocusInputAtEnd() => OnFocusRequested();
 
@@ -460,7 +498,7 @@ public partial class ComposerView : UserControl
     private void OnDragOver(object? sender, DragEventArgs e)
     {
         var isFileDrop = e.DataTransfer.Contains(DataFormat.File);
-        e.DragEffects = isFileDrop ? DragDropEffects.Copy : DragDropEffects.None;
+        e.DragEffects = isFileDrop && !PART_Questions.IsVisible ? DragDropEffects.Copy : DragDropEffects.None;
         e.Handled = isFileDrop;
     }
 
@@ -470,6 +508,7 @@ public partial class ComposerView : UserControl
         if (e.DataTransfer.TryGetFiles() is not { Length: > 0 } files) return;
 
         e.Handled = true;
+        if (PART_Questions.IsVisible) return;
         foreach (var item in files)
         {
             if (item.TryGetLocalPath() is not { Length: > 0 } path) continue;
@@ -596,13 +635,13 @@ public partial class ComposerView : UserControl
         // Back to the box when the take ended from inside the composer (panel, 取消, 舍弃),
         // whose controls are hiding; focus elsewhere in the window stays where it is.
         var focused = TopLevel.GetTopLevel(this)?.FocusManager?.GetFocusedElement() as Visual;
-        if (focused is null || this.IsVisualAncestorOf(focused)) PART_Input.Focus();
+        if (focused is null || this.IsVisualAncestorOf(focused)) FocusInput();
     }
 
     /// <summary>Puts the caret right after the inserted words, not at the end the way FocusRequested does.</summary>
     private void OnVoiceCaret(int caret) => Dispatcher.UIThread.Post(() =>
     {
-        PART_Input.Focus();
+        FocusInput();
         var index = Math.Min(caret, PART_Input.Text?.Length ?? 0);
         PART_Input.SelectionStart = index;
         PART_Input.SelectionEnd = index;

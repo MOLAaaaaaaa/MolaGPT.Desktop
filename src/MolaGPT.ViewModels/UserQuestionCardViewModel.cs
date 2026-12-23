@@ -10,9 +10,10 @@ public sealed class UserQuestionOptionViewModel : ObservableObject
     private bool _isSelected;
 
     internal UserQuestionOptionViewModel(
-        UserQuestionCardViewModel owner, UserQuestionOption option, bool selected, string groupName)
+        UserQuestionCardViewModel owner, UserQuestionOption option, bool selected, string groupName, int index)
     {
         _owner = owner;
+        Shortcut = index < 9 ? (index + 1).ToString() : null;
         Id = option.Id;
         Label = option.Label;
         Description = option.Description;
@@ -21,6 +22,7 @@ public sealed class UserQuestionOptionViewModel : ObservableObject
         _isSelected = selected;
     }
 
+    public string? Shortcut { get; }
     public string Id { get; }
     public string Label { get; }
     public string? Description { get; }
@@ -63,6 +65,35 @@ public sealed partial class UserQuestionCardViewModel : ObservableObject
     }
 
     private readonly UserQuestionService? _service;
+    private sealed record ChatQuestion(string RunId, PendingUserQuestionSet Pending,
+        Func<string, IReadOnlyList<UserQuestionAnswerInput>, Task> Send);
+    private readonly Dictionary<string, ChatQuestion> _chatQuestions = new();
+
+    internal void SetChatQuestion(string conversation, string runId, PendingUserQuestionSet? pending,
+        Func<string, IReadOnlyList<UserQuestionAnswerInput>, Task>? send = null)
+    {
+        Dispatch(() =>
+        {
+            _chatQuestions.TryGetValue(conversation, out var old);
+            if (pending is null && old?.RunId != runId) return;
+            if (old?.Pending.RequestId == pending?.RequestId) return;
+            if (old is not null) _drafts.Remove(old.Pending.RequestId);
+            if (pending is null) _chatQuestions.Remove(conversation);
+            else _chatQuestions[conversation] = new(runId, pending, send!);
+            if (_conversationId == conversation) ShowConversation(conversation);
+            PendingChanged?.Invoke(conversation);
+        });
+    }
+
+    /// <summary>Raised on the UI thread when any conversation, open or not, starts
+    /// or stops waiting for an answer. Covers both Chat and Work questions.</summary>
+    public event Action<string>? PendingChanged;
+
+    public bool HasPending(string conversationId) => PendingFor(conversationId) is not null;
+
+    private PendingUserQuestionSet? PendingFor(string? id) =>
+        id is not null && _chatQuestions.TryGetValue(id, out var chat) ? chat.Pending : _service?.GetPending(id);
+
     private readonly Action<Action> _dispatch;
     private readonly ITimer _timer;
     private long _phoneNoticeUntil;
@@ -119,13 +150,15 @@ public sealed partial class UserQuestionCardViewModel : ObservableObject
     [ObservableProperty] private bool _isCurrentDelegated;
     [ObservableProperty] private bool _isLastQuestion;
     [ObservableProperty] private bool _isInteractionEnabled;
-    [ObservableProperty] private string? _submissionHint;
+    [ObservableProperty] private bool _hasPreviousQuestion;
+    [ObservableProperty] private string _selectionLabel = string.Empty;
     [ObservableProperty] [NotifyPropertyChangedFor(nameof(HasError))] private string? _errorText;
     public bool HasError => !string.IsNullOrWhiteSpace(ErrorText);
     [ObservableProperty] private string _customText = string.Empty;
     [ObservableProperty] private bool _isSubmitting;
     private bool CanGoPrevious() => IsVisible && IsInteractionEnabled && _draft is { Index: > 0 };
-    private bool CanGoNext() => IsVisible && IsInteractionEnabled && _pending is { } p && _draft is { } d && d.Index < p.Questions.Count - 1;
+    private bool CanGoNext() => IsVisible && IsInteractionEnabled && !IsLastQuestion
+        && _current is { } question && _draft is { } group && IsComplete(question, DraftFor(group, question.Id));
     private bool CanSubmitNow() => IsVisible && !IsSubmitting && IsInteractionEnabled && _pending is { } p && _draft is { } d
         && d.Index == p.Questions.Count - 1 && p.Questions.All(q => IsComplete(q, DraftFor(d, q.Id)));
 
@@ -158,9 +191,12 @@ public sealed partial class UserQuestionCardViewModel : ObservableObject
             draft.Selected.Clear();
             draft.Custom = string.Empty;
             draft.Mode = QuestionMode.Answered;
+            draft.OtherExpanded = false;
         }
-        draft.OtherExpanded = true;
-        RefreshState();
+        draft.OtherExpanded = !draft.OtherExpanded;
+        if (!draft.OtherExpanded) draft.Custom = string.Empty;
+        else if (!_current.MultiSelect) draft.Selected.Clear();
+        LoadCurrent();
     }
 
     [RelayCommand]
@@ -178,9 +214,9 @@ public sealed partial class UserQuestionCardViewModel : ObservableObject
     }
 
     [RelayCommand(CanExecute = nameof(CanSubmitNow))]
-    private void Submit()
+    private async Task SubmitAsync()
     {
-        if (!CanSubmitNow() || _service is null || _pending is not { } pending || _draft is not { } group) return;
+        if (!CanSubmitNow() || _pending is not { } pending || _draft is not { } group) return;
         var answers = new List<UserQuestionAnswerInput>(pending.Questions.Count);
         foreach (var question in pending.Questions)
         {
@@ -208,6 +244,14 @@ public sealed partial class UserQuestionCardViewModel : ObservableObject
         RefreshCommands();
         try
         {
+            if (_chatQuestions.TryGetValue(pending.ConversationId, out var chat) && chat.Pending.RequestId == pending.RequestId)
+            {
+                await chat.Send(pending.RequestId, answers);
+                if (_chatQuestions.GetValueOrDefault(pending.ConversationId) == chat)
+                    SetChatQuestion(pending.ConversationId, chat.RunId, null);
+                return;
+            }
+            if (_service is null) return;
             var outcome = _service.Submit(pending.ConversationId, pending.RequestId, answers, UserQuestionSource.Desktop);
             if (outcome.Kind == UserQuestionSubmitKind.Invalid)
             {
@@ -223,7 +267,7 @@ public sealed partial class UserQuestionCardViewModel : ObservableObject
         }
         catch (Exception)
         {
-            ErrorText = "提交失败，回答已保留。请重试。";
+            if (_pending?.RequestId == pending.RequestId) ErrorText = "提交失败，回答已保留。请重试。";
         }
         finally
         {
@@ -233,7 +277,11 @@ public sealed partial class UserQuestionCardViewModel : ObservableObject
         }
     }
 
-    private void OnServiceChanged(UserQuestionChange change) => Dispatch(() => ApplyChange(change));
+    private void OnServiceChanged(UserQuestionChange change) => Dispatch(() =>
+    {
+        ApplyChange(change);
+        PendingChanged?.Invoke(change.ConversationId);
+    });
 
     private void Dispatch(Action action) => _dispatch(action);
 
@@ -248,7 +296,7 @@ public sealed partial class UserQuestionCardViewModel : ObservableObject
         // Events are dispatched asynchronously to the UI. Read the coordinator's
         // current state so a delayed old resolution can never hide a new group
         // and a stale question event cannot bring a resolved one back.
-        var pending = _service?.GetPending(_conversationId);
+        var pending = PendingFor(_conversationId);
         if (pending is not null) ShowPending(pending);
         else
         {
@@ -268,7 +316,7 @@ public sealed partial class UserQuestionCardViewModel : ObservableObject
             StateChanged?.Invoke();
         }
         _conversationId = conversationId;
-        var pending = _service?.GetPending(conversationId);
+        var pending = PendingFor(conversationId);
         if (pending is not null) ShowPending(pending);
         else HidePending();
     }
@@ -337,18 +385,19 @@ public sealed partial class UserQuestionCardViewModel : ObservableObject
             IsCurrentMultiSelect = question.MultiSelect && !IsCurrentTextOnly;
             IsCurrentSingleSelect = !question.MultiSelect && !IsCurrentTextOnly;
             var answering = draft.Mode == QuestionMode.Answered;
-            SetOptions(question.Options.Select(option => new UserQuestionOptionViewModel(this, option,
-                answering && draft.Selected.Contains(option.Id), $"uq_{pending.RequestId}_{question.Id}")).ToArray());
+            SetOptions(question.Options.Select((option, index) => new UserQuestionOptionViewModel(this, option,
+                answering && draft.Selected.Contains(option.Id), $"uq_{pending.RequestId}_{question.Id}", index)).ToArray());
             CustomText = answering ? draft.Custom : string.Empty;
         }
         finally { _loading = false; }
         CustomPlaceholder = IsCurrentTextOnly ? "输入你的回答…" : "输入其他答案…";
         HeaderText = question.Header ?? string.Empty;
         QuestionText = question.Question;
-        ProgressText = $"第 {group.Index + 1} / {pending.Questions.Count} 题 · "
-            + (IsCurrentTextOnly ? "文字回答" : IsCurrentMultiSelect ? "可多选" : "单选");
+        HasPreviousQuestion = group.Index > 0;
+        ProgressText = pending.Questions.Count > 1 ? $"{group.Index + 1} / {pending.Questions.Count}" : string.Empty;
+        SelectionLabel = IsCurrentTextOnly ? "文字回答" : IsCurrentMultiSelect ? "可多选" : "单选";
         TimeoutLabel = pending.TimeoutPolicy == UserQuestionTimeoutPolicy.Skipped
-            ? "超时后跳过" : "超时后由 Agent 决定";
+            ? "超时后跳过" : "超时后交给 MolaGPT 决定";
         IsLastQuestion = group.Index == pending.Questions.Count - 1;
         ErrorText = null;
         RefreshState();
@@ -412,23 +461,20 @@ public sealed partial class UserQuestionCardViewModel : ObservableObject
         var hasCustom = !string.IsNullOrWhiteSpace(draft.Custom);
         var selected = question.Options.Count(option => draft.Selected.Contains(option.Id));
         if (question.Options.Count == 0) return hasCustom && selected == 0;
+        if (draft.OtherExpanded && !hasCustom) return false;
         if (question.MultiSelect) return selected > 0 || hasCustom;
         return (selected == 1 && !hasCustom) || (selected == 0 && hasCustom);
     }
 
     private void RefreshState()
     {
-        if (_pending is not { } pending || _draft is not { } group || _current is not { } question) return;
+        if (_draft is not { } group || _current is not { } question) return;
         var draft = DraftFor(group, question.Id);
         IsCurrentAnswered = draft.Mode == QuestionMode.Answered;
         IsCurrentSkipped = draft.Mode == QuestionMode.Skipped;
         IsCurrentDelegated = draft.Mode == QuestionMode.Delegated;
-        ShowCustomInput = IsCurrentTextOnly || (IsCurrentAnswered && draft.OtherExpanded);
-        ShowOtherButton = HasOptions && !ShowCustomInput;
-        var missing = IsLastQuestion ? pending.Questions.Take(group.Index)
-            .Select((item, index) => IsComplete(item, DraftFor(group, item.Id)) ? 0 : index + 1)
-            .FirstOrDefault(index => index != 0) : 0;
-        SubmissionHint = missing == 0 ? null : $"第 {missing} 题尚未回答，可返回作答或跳过。";
+        ShowCustomInput = IsCurrentAnswered && (IsCurrentTextOnly || draft.OtherExpanded);
+        ShowOtherButton = HasOptions;
         RefreshCommands();
     }
 
@@ -464,7 +510,7 @@ public sealed partial class UserQuestionCardViewModel : ObservableObject
             var seconds = (int)Math.Min(int.MaxValue, (remaining + 999) / 1000);
             CountdownText = $"{(seconds / 60):00}:{(seconds % 60):00}";
         }
-        else CountdownText = "正在结算…";
+        else CountdownText = "已超时";
         var enabled = remaining > 0 && !IsSubmitting;
         if (IsInteractionEnabled != enabled)
         {

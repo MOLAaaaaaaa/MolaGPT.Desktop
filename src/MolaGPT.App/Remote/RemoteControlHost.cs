@@ -1012,6 +1012,7 @@ public sealed partial class RemoteControlHost : IRemoteApprovalChannel, IAsyncDi
                 ["title"] = TitleOf(row),
                 ["modelLabel"] = settings?.Model.DisplayName ?? stored?.Model.DisplayName ?? row.ModelId,
                 ["providerLabel"] = settings?.Provider.DisplayName ?? stored?.Provider.DisplayName,
+                ["projectName"] = _chat.Projects?.Find(row.ProjectId)?.Name,
                 ["busy"] = busy,
                 ["pendingQuestions"] = pendingQuestions,
                 ["readOnly"] = readOnly,
@@ -1258,7 +1259,7 @@ public sealed partial class RemoteControlHost : IRemoteApprovalChannel, IAsyncDi
         var questionsV1 = UserQuestionWire.DeclaresV1(args);
         var reply = await RunMessageAsync(pairId, conversationId, args,
             (id, text, attachments) => _composer.CreateFromRemote(
-                id, Text(args, "providerId"), Text(args, "modelId"), Text(args, "personaId"),
+                id, Text(args, "providerId"), Text(args, "modelId"), Text(args, "personaId"), Text(args, "projectId"),
                 Bool(args, "network"), Bool(args, "thinking"), Text(args, "effort"), text, attachments,
                 questionsV1)).ConfigureAwait(false);
         reply["conversationId"] = conversationId;
@@ -1272,7 +1273,7 @@ public sealed partial class RemoteControlHost : IRemoteApprovalChannel, IAsyncDi
 
     /// <summary>
     /// The settings a new conversation would start with on this desktop, for the model
-    /// and persona the phone picked, and the personas it may pick from.
+    /// and persona the phone picked, and the personas and projects it may pick from.
     /// </summary>
     private async Task<JsonObject> NewDefaultsAsync(JsonObject args)
     {
@@ -1284,6 +1285,8 @@ public sealed partial class RemoteControlHost : IRemoteApprovalChannel, IAsyncDi
                            ?? throw new RemoteError("not_found", "该模型不能在电脑上新建对话");
             var personas = _chat.RemotePersonas();
             var picked = _chat.DraftConversation(string.Empty, settings.Provider.Id, settings.Model.Id, personaId)?.Persona;
+            // As in the composer: a project is offered only to a model that can use its files.
+            var projects = settings.Model.SupportsToolCalling ? _chat.Projects?.Projects : null;
             reply = new JsonObject
             {
                 ["settings"] = SettingsJson(settings),
@@ -1293,6 +1296,11 @@ public sealed partial class RemoteControlHost : IRemoteApprovalChannel, IAsyncDi
                     ["id"] = p.Id,
                     ["name"] = p.Name,
                     ["preview"] = p.Preview
+                }).ToArray()),
+                ["projects"] = new JsonArray((projects ?? []).Select(p => (JsonNode)new JsonObject
+                {
+                    ["id"] = p.Id,
+                    ["name"] = p.Name
                 }).ToArray())
             };
             return Task.CompletedTask;
@@ -2045,18 +2053,20 @@ public sealed partial class RemoteControlHost : IRemoteApprovalChannel, IAsyncDi
             {
                 if (conversations.Count >= ListLimit) break;
                 if (_providers.GetById(row.ProviderId ?? string.Empty) is not PiWorkProvider provider) continue;
-                var pendingQuestions = _userQuestions?.GetPendingCount(row.Id) ?? 0;
-                var busy = _composer.IsConversationBusy(row.Id) || pendingQuestions > 0;
+                var pendingQuestion = _userQuestions?.GetPending(row.Id);
+                var busy = _composer.IsConversationBusy(row.Id) || pendingQuestion is not null;
                 conversations.Add(new JsonObject
                 {
                     ["id"] = row.Id,
                     ["title"] = TitleOf(row),
                     ["modelLabel"] = provider.Models.FirstOrDefault(m => m.Id == row.ModelId)?.DisplayName ?? row.ModelId,
                     ["providerLabel"] = provider.DisplayName,
+                    ["projectName"] = _chat.Projects?.Find(row.ProjectId)?.Name,
                     ["updatedAtMs"] = row.UpdatedAt,
                     ["busy"] = busy,
                     ["pendingApprovals"] = ApprovalsFor(row.Id).Count,
-                    ["pendingQuestions"] = pendingQuestions
+                    ["pendingQuestions"] = pendingQuestion is null ? 0 : 1,
+                    ["pendingQuestionId"] = pendingQuestion?.RequestId
                 });
                 listed.Add(row.Id);
                 lock (_gate) _busy[row.Id] = busy;

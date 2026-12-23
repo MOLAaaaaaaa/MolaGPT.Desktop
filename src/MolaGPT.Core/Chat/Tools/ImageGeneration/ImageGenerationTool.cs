@@ -141,11 +141,14 @@ public sealed class ImageGenerationTool
         return await ParseImagesAsync(http, doc.RootElement, ct).ConfigureAwait(false);
     }
 
+    /// <param name="absolutePaths">Report full paths: other tools run in a project
+    /// folder, where a bare file name would not be found.</param>
     public async Task<string> ExecuteToolAsync(
         string argumentsJson,
         ImageGenerationOptions? options,
         string? workspaceRoot,
-        CancellationToken ct)
+        CancellationToken ct,
+        bool absolutePaths = false)
     {
         if (options?.Enabled != true)
             return Error("Image generation is not enabled.");
@@ -172,7 +175,7 @@ public sealed class ImageGenerationTool
                 return new
                 {
                     local_name = localName,
-                    image_path = fileName,
+                    image_path = absolutePaths ? Path.Combine(workspaceRoot, fileName) : fileName,
                     file_name = fileName,
                     mime_type = image.MimeType,
                     revised_prompt = image.RevisedPrompt

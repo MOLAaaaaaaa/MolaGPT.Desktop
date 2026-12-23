@@ -2,8 +2,9 @@ using System.Text.Json;
 
 namespace MolaGPT.Core.Chat.Tools;
 
-public sealed record UserQuestionReviewItem(int Number, string Question, string Answer, bool IsAnswered, string? Other = null)
+public sealed record UserQuestionReviewItem(int Number, string Question, string Answer, UserQuestionAnswerStatus? Status, string? Other = null)
 {
+    public bool IsAnswered => Status == UserQuestionAnswerStatus.Answered;
     public bool HasSeparator => Number > 1;
     public string DisplayAnswer => Other is null ? Answer : $"{Answer}\n其他：{Other}";
 }
@@ -20,6 +21,23 @@ public sealed record UserQuestionReview(string Caption, IReadOnlyList<UserQuesti
 /// result is never treated as an answerable pending group.</summary>
 public static class UserQuestionHistory
 {
+    public static UserQuestionReview? ReadRecord(string heading, string list)
+    {
+        var title = heading.Trim();
+        if (title is not ("**问答记录**" or "**问答记录 · 已超时**")) return null;
+        var items = new List<UserQuestionReviewItem>();
+        foreach (var line in list.TrimEnd().Split('\n'))
+        {
+            var split = line.IndexOf("**：", StringComparison.Ordinal);
+            if (!line.StartsWith("- **", StringComparison.Ordinal) || split <= 4 || items.Count == 4) return null;
+            var question = System.Net.WebUtility.HtmlDecode(line[4..split]);
+            var answer = System.Net.WebUtility.HtmlDecode(line[(split + 3)..].TrimEnd('\r'));
+            if (answer.Length == 0) return null;
+            items.Add(new(items.Count + 1, question, answer, null));
+        }
+        return new(title[2..^2], items, title.Contains("已超时") ? "timeout" : "user");
+    }
+
     public static string? Summary(string argsJson)
     {
         if (!UserQuestionTool.TryParseQuestions(argsJson, out var questions, out _)) return null;
@@ -34,7 +52,7 @@ public static class UserQuestionHistory
     public static UserQuestionReview Read(string argsJson, string status, string? resultJson)
     {
         if (status == "preparing") return new("正在准备问题。", []);
-        if (status == "running") return new("请在输入框上方卡片作答。", []);
+        if (status == "running") return new("请在下方回答。", []);
         if (status == "cancelled") return new("已取消，未采用任何答案。", []);
         if (status == "interrupted") return new("已中断，未采用任何答案。", []);
         if (string.IsNullOrWhiteSpace(resultJson))
@@ -56,13 +74,7 @@ public static class UserQuestionHistory
                 return new("已处理。", []);
 
             var source = ReadString(root, "source");
-            var caption = source switch
-            {
-                "desktop" => "由电脑作答",
-                "phone" => "由手机作答",
-                "timeout" => "等待超时，未采用草稿",
-                _ => "已处理"
-            };
+            var caption = source == "timeout" ? "等待超时" : "问答记录";
             // Never pair by position: saved results may be in a different order.
             var byId = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
             foreach (var answer in answers.EnumerateArray())
@@ -79,20 +91,21 @@ public static class UserQuestionHistory
             {
                 if (!byId.Remove(question.Id, out var answer))
                 {
-                    items.Add(new(items.Count + 1, question.Question, "未保留回答", false));
+                    items.Add(new(items.Count + 1, question.Question, "未保留回答", null));
                     continue;
                 }
-                var state = ReadString(answer, "status");
+                if (!UserQuestionWire.TryParseStatus(ReadString(answer, "status") ?? string.Empty, out var state))
+                    return new("问答记录不完整。", []);
                 string? other = null;
                 var outcome = state switch
                 {
-                    "skipped" => source == "timeout" ? "已超时 · 跳过（未决）" : "已跳过（未决）",
-                    "delegated" => source == "timeout" ? "已超时 · 交给 Agent 决定" : "交给 Agent 决定",
-                    "answered" when source != "timeout" => AnswerText(question, answer, out other),
+                    UserQuestionAnswerStatus.Skipped => source == "timeout" ? "已超时 · 跳过" : "已跳过",
+                    UserQuestionAnswerStatus.Delegated => source == "timeout" ? "已超时 · 交给 MolaGPT 决定" : "交给 MolaGPT 决定",
+                    UserQuestionAnswerStatus.Answered when source != "timeout" => AnswerText(question, answer, out other),
                     _ => null
                 };
                 if (outcome is null) return new("问答记录不完整。", []);
-                items.Add(new(items.Count + 1, question.Question, outcome, state == "answered", other));
+                items.Add(new(items.Count + 1, question.Question, outcome, state, other));
             }
             if (byId.Count != 0) return new("问答记录不完整。", []);
             if (items.Count != answers.GetArrayLength() && source != "timeout")

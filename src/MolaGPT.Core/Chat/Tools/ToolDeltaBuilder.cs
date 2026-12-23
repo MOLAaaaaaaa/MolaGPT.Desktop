@@ -215,7 +215,9 @@ public static class ToolDeltaBuilder
         if (name == MemoryTools.RecallToolName)
             return "检索本机记忆和历史对话";
         if (name == MemoryTools.WriteToolName)
-            return "维护本机长期记忆";
+            return MemoryTools.ParseArgs(args).Scope == MemoryTools.ProjectScope
+                ? ReadResultMessage(resultJson) ?? "维护项目记忆"
+                : "维护本机长期记忆";
         if (name == CodemodeToolName)
             return "脚本内调用工具";
         if (name == ToolSearchToolName)
@@ -234,6 +236,20 @@ public static class ToolDeltaBuilder
             .FirstOrDefault(l => !string.IsNullOrWhiteSpace(l));
         if (string.IsNullOrWhiteSpace(line)) return null;
         return line!.Length <= 96 ? line : line[..96] + "...";
+    }
+
+    private static string? ReadResultMessage(string? resultJson)
+    {
+        if (string.IsNullOrWhiteSpace(resultJson)) return null;
+        try
+        {
+            using var doc = JsonDocument.Parse(resultJson);
+            return ReadString(doc.RootElement, "message");
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
     }
 
     private static string? ReadPythonResultMeta(string? resultJson)

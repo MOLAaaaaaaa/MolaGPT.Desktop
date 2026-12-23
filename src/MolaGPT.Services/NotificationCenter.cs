@@ -48,10 +48,17 @@ public sealed record AppNotification
     public string? ConversationId { get; init; }
 
     /// <summary>
-    /// The only category allowed to escalate to a Windows toast, and only while
-    /// the app is in the background. Everything else stays in-app.
+    /// Together with <see cref="IsAwaitingAnswer"/>, the only categories allowed to
+    /// escalate to a Windows toast, and only while the app is in the background.
+    /// Everything else stays in-app.
     /// </summary>
     public bool IsAnswerCompleted { get; init; }
+
+    /// <summary>
+    /// The model has asked the user something and the turn is paused. Allowed out as
+    /// a toast because the question expires in minutes and is then decided without them.
+    /// </summary>
+    public bool IsAwaitingAnswer { get; init; }
 
     /// <summary>Overrides the per-kind default; ignored when <see cref="Sticky"/> is set.</summary>
     public TimeSpan? Duration { get; init; }

@@ -20,9 +20,12 @@ public sealed class CardGridView : UserControl
 
     private readonly List<(Control Card, string? Tag)> _cards = new();
     private readonly List<(Button Chip, string? Tag)> _chips = new();
+    private string? _tag;
     private readonly TextBlock _count = new() { Classes = { "muted" }, FontSize = 11.5, VerticalAlignment = VerticalAlignment.Center };
 
-    public CardGridView(CardGridSpec spec)
+    /// <param name="embedded">Part of a mola-ui 2.0 interface, which supplies the frame.</param>
+    /// <param name="previous">The grid this one replaces, whose filter carries over.</param>
+    public CardGridView(CardGridSpec spec, bool embedded = false, CardGridView? previous = null)
     {
         var filtered = spec.Tags.Count > 1;
 
@@ -71,9 +74,9 @@ public sealed class CardGridView : UserControl
         }
 
         root.Children.Add(grid);
-        Content = new Border { Classes = { "uiblockframe" }, Child = root };
+        Content = VisualTheme.Frame(this, root, embedded);
         HorizontalAlignment = HorizontalAlignment.Stretch;
-        Filter(null);
+        Filter(previous?._tag is { } kept && spec.Tags.Contains(kept) ? kept : null);
     }
 
     private Button Chip(string text, string? tag)
@@ -86,6 +89,7 @@ public sealed class CardGridView : UserControl
 
     private void Filter(string? tag)
     {
+        _tag = tag;
         var shown = 0;
         foreach (var (card, cardTag) in _cards)
         {

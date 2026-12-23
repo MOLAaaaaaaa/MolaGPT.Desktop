@@ -100,6 +100,9 @@
       <SolidColorBrush x:Key="Brush.Bg.Tertiary" Color="{StaticResource Color.Bg.Tertiary}" />
       <SolidColorBrush x:Key="Brush.Bg.Elevated" Color="{StaticResource Color.Bg.Elevated}" />
       <SolidColorBrush x:Key="Brush.Bg.HoverOverlay" Color="{StaticResource Color.Bg.HoverOverlay}" />
+      <!-- The chosen one in a row of segments. Elevated is lighter than the track in
+           light and darker than it in dark, so it cannot serve both. -->
+      <SolidColorBrush x:Key="Brush.Segment.Active" Color="{StaticResource Color.Bg.Elevated}" />
       <SolidColorBrush x:Key="Brush.Text.Primary" Color="{StaticResource Color.Text.Primary}" />
       <SolidColorBrush x:Key="Brush.Text.Secondary" Color="{StaticResource Color.Text.Secondary}" />
       <SolidColorBrush x:Key="Brush.Text.Muted" Color="{StaticResource Color.Text.Muted}" />
@@ -192,6 +195,7 @@
       <SolidColorBrush x:Key="Brush.Bg.Tertiary" Color="{StaticResource Color.Bg.Tertiary}" />
       <SolidColorBrush x:Key="Brush.Bg.Elevated" Color="{StaticResource Color.Bg.Elevated}" />
       <SolidColorBrush x:Key="Brush.Bg.HoverOverlay" Color="{StaticResource Color.Bg.HoverOverlay}" />
+      <SolidColorBrush x:Key="Brush.Segment.Active" Color="{StaticResource Color.Border.Strong}" />
       <SolidColorBrush x:Key="Brush.Text.Primary" Color="{StaticResource Color.Text.Primary}" />
       <SolidColorBrush x:Key="Brush.Text.Secondary" Color="{StaticResource Color.Text.Secondary}" />
       <SolidColorBrush x:Key="Brush.Text.Muted" Color="{StaticResource Color.Text.Muted}" />

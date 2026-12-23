@@ -173,4 +173,7 @@
           StandardErrorImportance="low" />
   </Target>
 
+  <ItemGroup>
+    <EmbeddedResource Include="Rendering/Visuals/mola-icons.txt" LogicalName="mola-icons.txt" />
+  </ItemGroup>
 </Project>

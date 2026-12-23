@@ -222,6 +222,7 @@ public sealed class MemoryConsolidator
 
         var client = _clientFactory();
         var transcript = Render(window);
+        var scope = _index.IsInProject(conversationId) ? MemoryPrompts.OutsideProject : string.Empty;
 
         string gateReply;
         try
@@ -229,7 +230,7 @@ public sealed class MemoryConsolidator
             gateReply = await client.CompleteAsync(
                 resolved.Target, resolved.Model,
                 [
-                    new ChatMessage(ChatMessage.RoleSystem, GatePrompt),
+                    new ChatMessage(ChatMessage.RoleSystem, GatePrompt + scope),
                     new ChatMessage(ChatMessage.RoleUser, transcript)
                 ],
                 // Mandatory reasoning shares the output budget with the short gate result.
@@ -258,7 +259,7 @@ public sealed class MemoryConsolidator
             extractReply = await client.CompleteAsync(
                 resolved.Target, resolved.Model,
                 [
-                    new ChatMessage(ChatMessage.RoleSystem, ExtractPrompt(_memory.Entries(), _memory.Topics())),
+                    new ChatMessage(ChatMessage.RoleSystem, ExtractPrompt(_memory.Entries(), _memory.Topics()) + scope),
                     new ChatMessage(ChatMessage.RoleUser, transcript)
                 ],
                 maxTokens: 1024, useThinking: false, ct: ct)

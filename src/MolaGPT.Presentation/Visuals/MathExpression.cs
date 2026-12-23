@@ -95,6 +95,10 @@ public sealed class MathExpression
     internal sealed record Neg(Node Operand) : Node;
     internal sealed record Bin(char Op, Node Left, Node Right, bool Implicit = false) : Node;
     internal sealed record Call(string Name, IReadOnlyList<Node> Args) : Node;
+    /// <summary>A comparison: 1 when it holds, 0 when not, NaN when either side is.</summary>
+    internal sealed record Cmp(string Op, Node Left, Node Right) : Node;
+    /// <summary>Piecewise functions: <c>x &lt; 0 ? -x : x^2</c>.</summary>
+    internal sealed record If(Node Test, Node Yes, Node No) : Node;
     /// <summary>Sum (<see cref="Product"/> false) or product: <see cref="Index"/>
     /// takes each integer from <see cref="From"/> to <see cref="To"/>.</summary>
     internal sealed record Iter(bool Product, string Index, Node From, Node To, Node Body) : Node;
@@ -107,6 +111,8 @@ public sealed class MathExpression
             case Neg n: Collect(n.Operand, names, bound); break;
             case Bin b: Collect(b.Left, names, bound); Collect(b.Right, names, bound); break;
             case Call c: foreach (var a in c.Args) Collect(a, names, bound); break;
+            case Cmp c: Collect(c.Left, names, bound); Collect(c.Right, names, bound); break;
+            case If f: Collect(f.Test, names, bound); Collect(f.Yes, names, bound); Collect(f.No, names, bound); break;
             case Iter it:
                 Collect(it.From, names, bound);
                 Collect(it.To, names, bound);
@@ -122,6 +128,8 @@ public sealed class MathExpression
             case Neg n: CollectCounting(n.Operand, names); break;
             case Bin b: CollectCounting(b.Left, names); CollectCounting(b.Right, names); break;
             case Call c: foreach (var a in c.Args) CollectCounting(a, names); break;
+            case Cmp c: CollectCounting(c.Left, names); CollectCounting(c.Right, names); break;
+            case If f: CollectCounting(f.Test, names); CollectCounting(f.Yes, names); CollectCounting(f.No, names); break;
             case Iter it:
                 var bounds = new List<string>();
                 Collect(it.From, bounds, new HashSet<string>());
@@ -153,6 +161,7 @@ public sealed class MathExpression
         ["ln"] = (1, 1), ["log"] = (1, 2), ["lg"] = (1, 1), ["log2"] = (1, 1),
         ["floor"] = (1, 1), ["ceil"] = (1, 1), ["round"] = (1, 1), ["sign"] = (1, 1),
         ["min"] = (2, 8), ["max"] = (2, 8), ["pow"] = (2, 2), ["mod"] = (2, 2), ["hypot"] = (2, 2),
+        ["rad"] = (1, 1), ["deg"] = (1, 1), ["clamp"] = (3, 3),
         ["fact"] = (1, 1), ["sum"] = (4, 4), ["prod"] = (4, 4),
     };
 
@@ -231,10 +240,22 @@ public sealed class MathExpression
         public Node ParseAll()
         {
             if (Peek.Kind == TokenKind.End) throw new MathSyntaxException("表达式为空");
-            var node = ParseAdditive();
+            var node = ParsePiecewise();
             if (Peek.Kind != TokenKind.End)
                 throw new MathSyntaxException($"无法理解「{Peek.Text}」");
             return node;
+        }
+
+        private Node ParsePiecewise()
+        {
+            var left = ParseAdditive();
+            if (Peek is { Kind: TokenKind.Op, Text: "<" or ">" or "<=" or ">=" or "==" or "!=" })
+                left = new Cmp(Next().Text, left, ParseAdditive());
+            if (!IsOp("?")) return left;
+            Next();
+            var yes = ParsePiecewise();
+            Expect(":");
+            return new If(left, yes, ParsePiecewise());
         }
 
         private Node ParseAdditive()
@@ -303,7 +324,7 @@ public sealed class MathExpression
                     return ParseIdentifier(token.Text);
                 case TokenKind.Op when token.Text == "(":
                 {
-                    var inner = ParseAdditive();
+                    var inner = ParsePiecewise();
                     Expect(")");
                     return inner;
                 }
@@ -322,6 +343,8 @@ public sealed class MathExpression
 
         private Node ParseIdentifier(string name)
         {
+            // A variable may share a function's name; the bracket tells them apart.
+            if (_known.Contains(name) && !IsOp("(")) return new Var(name);
             if (ResolveFunction(name) is { } function)
                 return ParseCall(name, function);
 
@@ -497,9 +520,16 @@ public sealed class MathExpression
                     continue;
                 }
 
+                if (i + 1 < text.Length && text[i + 1] == '=' && (c is '=' or '!' or '<' or '>'))
+                {
+                    tokens.Add(new Token(TokenKind.Op, text.Substring(i, 2)));
+                    i += 2;
+                    continue;
+                }
+
                 // "=" only means something inside sum(k=1, …); an equation's
                 // equals sign is split off before the text gets here.
-                if ("+-*/^(),|!=".IndexOf(c) >= 0)
+                if ("+-*/^(),|!=<>?:".IndexOf(c) >= 0)
                 {
                     tokens.Add(new Token(TokenKind.Op, c.ToString()));
                     i++;
@@ -556,6 +586,14 @@ public sealed class MathExpression
                 var args = call.Args.Select(a => Emit(a, values, order)).ToArray();
                 return EmitCall(call.Name, args);
             }
+            case Cmp c:
+                return Expression.Call(
+                    typeof(MathExpression).GetMethod(nameof(Compare), BindingFlags.NonPublic | BindingFlags.Static)!,
+                    Expression.Constant(c.Op), Emit(c.Left, values, order), Emit(c.Right, values, order));
+            case If f:
+                return Expression.Condition(
+                    Expression.GreaterThan(Emit(f.Test, values, order), Expression.Constant(0d)),
+                    Emit(f.Yes, values, order), Emit(f.No, values, order));
             case Iter it:
             {
                 // The body is its own delegate over the values plus one slot for the index.
@@ -634,6 +672,9 @@ public sealed class MathExpression
             "mod" => H(nameof(Mod), args),
             "hypot" => H(nameof(Hypot), args),
             "fact" => H(nameof(Factorial), args),
+            "rad" => Expression.Multiply(args[0], Expression.Constant(Math.PI / 180)),
+            "deg" => Expression.Multiply(args[0], Expression.Constant(180 / Math.PI)),
+            "clamp" => M("Min", args[2], M("Max", args[1], args[0])),
             _ => throw new MathSyntaxException($"未知函数 {name}"),
         };
     }
@@ -682,6 +723,12 @@ public sealed class MathExpression
         return double.NaN;
     }
 
+    private static double Compare(string op, double a, double b)
+    {
+        if (double.IsNaN(a) || double.IsNaN(b)) return double.NaN;
+        return op switch { "<" => a < b, ">" => a > b, "<=" => a <= b, ">=" => a >= b, "==" => a == b, _ => a != b } ? 1 : 0;
+    }
+
     private static double Mod(double a, double b) => a - b * Math.Floor(a / b);
     private static double Hypot(double a, double b) => Math.Sqrt(a * a + b * b);
     private static double Sign(double a) => double.IsNaN(a) ? double.NaN : Math.Sign(a);
@@ -724,12 +771,36 @@ public sealed class MathExpression
             Call c => CallLatex(c),
             Iter it => (it.Product ? @"\prod" : @"\sum") + "_{" + VariableLatex(it.Index) + "=" + Latex(it.From, 0)
                 + "}^{" + Latex(it.To, 0) + "} " + Latex(it.Body, 2),
+            Cmp c => Latex(c.Left, 0) + c.Op switch { "<=" => @" \le ", ">=" => @" \ge ", "==" => " = ", "!=" => @" \ne ", _ => " " + c.Op + " " } + Latex(c.Right, 0),
+            If f => PiecewiseLatex(f),
             _ => "?",
         };
 
         return Precedence(node) < parent && (node is not Bin { Op: '/' } || parent >= 5)
             ? @"\left(" + text + @"\right)"
             : text;
+    }
+
+    private static string PiecewiseLatex(If f)
+    {
+        var rows = new List<string>();
+        Node node = f;
+        while (node is If branch)
+        {
+            rows.Add(Latex(branch.Yes, 0) + ", & " + Latex(branch.Test, 0));
+            // The last branch gets the opposite condition when there is just one to negate.
+            if (branch.No is not If)
+            {
+                var rest = rows.Count == 1 && branch.Test is Cmp c
+                    ? c with { Op = c.Op switch { "<" => ">=", ">" => "<=", "<=" => ">", ">=" => "<", "==" => "!=", _ => "==" } }
+                    : null;
+                rows.Add(Latex(branch.No, 0) + (rest is null ? string.Empty : ", & " + Latex(rest, 0)));
+            }
+
+            node = branch.No;
+        }
+
+        return @"\begin{cases} " + string.Join(@" \\ ", rows) + @" \end{cases}";
     }
 
     /// <summary>Brackets a ∑ on the left, or a following "+ 1" reads as part of its body.</summary>

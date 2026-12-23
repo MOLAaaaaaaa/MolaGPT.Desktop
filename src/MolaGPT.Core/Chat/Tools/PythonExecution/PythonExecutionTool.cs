@@ -72,10 +72,13 @@ public sealed class PythonExecutionTool
     /// timeout as a move to the background rather than a kill, and say in the tool's
     /// own description that code may outlive the turn — a parameter description is
     /// read too late to change whether the model takes the job on.</param>
-    public static object BuildOpenAiToolDefinition(PythonExecutionOptions options, bool allowBackground = false)
+    /// <param name="inProject">The code runs in the user's project folder, which it
+    /// may read but has to ask to write.</param>
+    public static object BuildOpenAiToolDefinition(
+        PythonExecutionOptions options, bool allowBackground = false, bool inProject = false)
     {
         if (allowBackground)
-            return WithBackground(BuildOpenAiToolDefinition(options));
+            return WithBackground(BuildOpenAiToolDefinition(options, inProject: inProject));
         // The definition stays the same when the approval mode changes.
         var descriptionHint = "REQUIRED. One concise sentence, in the user's language, stating what this code does and why. It is shown to the user in an approval dialog before the code runs, so it must be specific (e.g. '用最小二乘法拟合这组散点并画出回归线'), not generic like 'run code'.";
 
@@ -117,7 +120,7 @@ public sealed class PythonExecutionTool
                         {
                             type = "array",
                             items = new { type = "string" },
-                            description = "Folders outside the working directory this code needs to read or write, including the user's own folders such as the desktop, documents or downloads (optional, but declare them whenever you already know them). Only the working directory is readable and writable by default, plus the system and program folders the interpreter itself needs; declaring a folder turns what would otherwise be a failed run into one up-front question, and the user's answer is remembered. An undeclared access fails with the refused path named — relay that to the user instead of retrying."
+                            description = inProject ? ProjectPathsDescription : "Folders outside the working directory this code needs to read or write, including the user's own folders such as the desktop, documents or downloads (optional, but declare them whenever you already know them). Only the working directory is readable and writable by default, plus the system and program folders the interpreter itself needs; declaring a folder turns what would otherwise be a failed run into one up-front question, and the user's answer is remembered. An undeclared access fails with the refused path named — relay that to the user instead of retrying."
                         }
                     },
                     required = new[] { "code", "description" }
@@ -125,6 +128,9 @@ public sealed class PythonExecutionTool
             }
         };
     }
+
+    private const string ProjectPathsDescription =
+        "Folders this code needs to write, and folders outside the project it needs to read. The current directory is the user's project folder: it is readable, but writing to it needs the user's permission, so declare it (\".\" or its full path) whenever the code creates or changes files there. Declaring a folder turns what would otherwise be a failed run into one up-front question, and the user's answer can be remembered. An undeclared access fails with the refused path named — relay that to the user instead of retrying.";
 
     private static object WithBackground(object definition)
     {
@@ -180,7 +186,13 @@ public sealed class PythonExecutionTool
         // The analyzer needs the working directory to tell "writes a chart next to
         // its own script" from "writes into the user's Documents folder".
         var workspaceRoot = ResolveSessionDirectory(conversationId);
-        var risk = PythonExecutionRiskAnalyzer.Analyze(code!, effectiveOptions, workspaceRoot);
+        // The run starts in the main folder, so that one has to be there. Another one
+        // that is not (an unplugged drive) is left out: the runner cannot resolve it.
+        var workspace = new PythonWorkspace(workspaceRoot,
+            run?.ProjectFolders?.Where((folder, index) => index == 0 || Directory.Exists(folder)).ToArray());
+        if (workspace.ProjectRoot is { } missing && !Directory.Exists(missing))
+            return Error($"项目文件夹不存在：{missing}");
+        var risk = PythonExecutionRiskAnalyzer.Analyze(code!, effectiveOptions, workspaceRoot, workspace.ProjectFolders);
 
         // Which declared folders the run cannot already write to. Anything the
         // seed or an earlier grant already covers is not worth a question — the
@@ -191,7 +203,7 @@ public sealed class PythonExecutionTool
         var newScopeRequests = effectiveOptions.PermissionMode == PythonPermissionMode.FullAccess
             ? Array.Empty<string>()
             : declaredPaths
-                .Select(ResolveDeclaredPath)
+                .Select(p => ResolveDeclaredPath(p, workspace.ProjectRoot))
                 .Where(p => p is not null)
                 .Select(p => p!)
                 .Where(p => !seededWritable.Any(root => WorkspaceScope.Covers(root, p)))
@@ -199,7 +211,7 @@ public sealed class PythonExecutionTool
                 .ToArray();
 
         var permission = await ResolvePermissionAsync(
-            code!, description, effectiveOptions, risk, newScopeRequests, workspaceRoot,
+            code!, description, effectiveOptions, risk, newScopeRequests, workspace,
             run?.Unattended == true, run?.Review, ct).ConfigureAwait(false);
         if (!permission.Approved)
         {
@@ -232,7 +244,7 @@ public sealed class PythonExecutionTool
             // Every run keeps its own scripts, logs and audit report. The user
             // script stays at the workspace root so __file__-relative outputs
             // continue to land with other conversation artifacts.
-            var files = PythonRunFiles.ForRun(sessionDir);
+            var files = PythonRunFiles.ForRun(workspace);
             Directory.CreateDirectory(Path.GetDirectoryName(files.ScriptPath)!);
             Directory.CreateDirectory(Path.GetDirectoryName(files.ReportPath)!);
             await File.WriteAllTextAsync(files.ScriptPath, code!, new UTF8Encoding(false), ct).ConfigureAwait(false);
@@ -272,6 +284,7 @@ public sealed class PythonExecutionTool
                             : _grants?.WritablePathPrefixes ?? Array.Empty<string>())
                         .Concat(newScopeRequests),
                     grantedReadable: (permission.Reviewed ? ApprovedLiteralPaths(risk) : Array.Empty<string>())
+                        .Concat(workspace.ProjectFolders ?? [])
                         .Concat(run?.Unattended == true
                             ? Array.Empty<string>()
                             : _grants?.ReadablePathPrefixes ?? Array.Empty<string>()));
@@ -285,7 +298,7 @@ public sealed class PythonExecutionTool
             var process = StartPython(
                 python,
                 runnerScriptPath,
-                sessionDir,
+                workspace,
                 maxOutput,
                 options.AllowNetwork,
                 scope,
@@ -296,7 +309,7 @@ public sealed class PythonExecutionTool
                 AgentTask task;
                 try
                 {
-                    task = HandOff(process, run!.Owner!, backgroundReservation!, label, sessionDir, runStartUtc, files);
+                    task = HandOff(process, run!.Owner!, backgroundReservation!, label, workspace, runStartUtc, files);
                 }
                 catch
                 {
@@ -305,7 +318,7 @@ public sealed class PythonExecutionTool
                     process.Dispose();
                     throw;
                 }
-                return BackgroundStarted(task, description, sessionDir, files, permissionMeta, moved: false);
+                return BackgroundStarted(task, description, workspace.WorkingDirectory, files, permissionMeta, moved: false);
             }
 
             PythonRunResult outcome;
@@ -342,7 +355,7 @@ public sealed class PythonExecutionTool
                         AgentTask task;
                         try
                         {
-                            task = HandOff(process, run!.Owner!, timeoutReservation!, label, sessionDir, runStartUtc, files);
+                            task = HandOff(process, run!.Owner!, timeoutReservation!, label, workspace, runStartUtc, files);
                         }
                         catch
                         {
@@ -352,7 +365,7 @@ public sealed class PythonExecutionTool
                         }
 
                         handedOff = true;
-                        return BackgroundStarted(task, description, sessionDir, files, permissionMeta, moved: true, timeout);
+                        return BackgroundStarted(task, description, workspace.WorkingDirectory, files, permissionMeta, moved: true, timeout);
                     }
                 }
 
@@ -372,7 +385,7 @@ public sealed class PythonExecutionTool
             var sandbox = ReadSandboxReport(files.ReportPath);
             var runOutcome = outcome;
 
-            var scannedArtifacts = ScanArtifacts(sessionDir, runStartUtc);
+            var scannedArtifacts = CollectArtifacts(workspace, runStartUtc, sandbox);
             var artifacts = scannedArtifacts
                 .Select(artifact => new
                 {
@@ -391,7 +404,7 @@ public sealed class PythonExecutionTool
                 source = "local_python",
                 description,
                 python = python.DisplayName,
-                working_directory = sessionDir,
+                working_directory = workspace.WorkingDirectory,
                 permission = permissionMeta,
                 artifacts,
                 display_instructions = BuildDisplayInstructions(scannedArtifacts),
@@ -399,8 +412,9 @@ public sealed class PythonExecutionTool
                 stderr = runOutcome.Stderr,
                 stdout_truncated = runOutcome.StdoutTruncated,
                 stderr_truncated = runOutcome.StderrTruncated,
-                // Present only when output was cut. Relative to this conversation's
-                // working directory, so read_file / grep_files can open it directly.
+                // Present only when output was cut. A path read_file / grep_files can
+                // open directly: relative to the working directory, or absolute when
+                // that is a project folder and the log is not in it.
                 stdout_full_file = runOutcome.StdoutTruncated ? runOutcome.StdoutFullFile : null,
                 stderr_full_file = runOutcome.StderrTruncated ? runOutcome.StderrFullFile : null,
                 exit_code = runOutcome.ExitCode,
@@ -424,7 +438,7 @@ public sealed class PythonExecutionTool
     private static IEnumerable<string> ApprovedLiteralPaths(PythonExecutionRiskAnalysis risk) =>
         risk.Flags
             .Where(flag => flag.Code == "outside_workspace" && flag.Subject is not null)
-            .Select(flag => ResolveDeclaredPath(flag.Subject!))
+            .Select(flag => ResolveDeclaredPath(flag.Subject!, null))
             .Where(path => path is not null)
             .Select(path => path!);
 
@@ -432,8 +446,9 @@ public sealed class PythonExecutionTool
     /// Expands a declared path into an absolute one. <c>~</c> is resolved against
     /// the real profile — the same place the interpreter now resolves it — so a
     /// model writing "~/Desktop" asks for the folder the user would recognise.
+    /// A relative one means something only in a project, whose folder it names.
     /// </summary>
-    private static string? ResolveDeclaredPath(string declared)
+    private static string? ResolveDeclaredPath(string declared, string? projectRoot)
     {
         var value = declared.Trim().Trim('"', '\'');
         if (value.Length == 0) return null;
@@ -446,7 +461,8 @@ public sealed class PythonExecutionTool
         }
 
         var expanded = Environment.ExpandEnvironmentVariables(value);
-        return Path.IsPathRooted(expanded) ? WorkspaceScope.Normalize(expanded) : null;
+        if (Path.IsPathRooted(expanded)) return WorkspaceScope.Normalize(expanded);
+        return projectRoot is null ? null : WorkspaceScope.Normalize(Path.Combine(projectRoot, expanded));
     }
 
     private async Task<PermissionDecision> ResolvePermissionAsync(
@@ -455,7 +471,7 @@ public sealed class PythonExecutionTool
         PythonExecutionOptions options,
         PythonExecutionRiskAnalysis risk,
         IReadOnlyList<string> newScopeRequests,
-        string workspaceRoot,
+        PythonWorkspace workspace,
         bool unattended,
         PythonReviewContext? review,
         CancellationToken ct)
@@ -476,7 +492,7 @@ public sealed class PythonExecutionTool
         if (risk.Flags.Any(flag => string.Equals(flag.Code, "package_install", StringComparison.Ordinal)))
         {
             return await AskAsync(
-                code, description, options, risk, newScopeRequests, workspaceRoot, unattended, review,
+                code, description, options, risk, newScopeRequests, workspace, unattended, review,
                 "用户已批准包安装", "用户拒绝了包安装", "包安装需要审批，但审批服务不可用", ct).ConfigureAwait(false);
         }
 
@@ -485,7 +501,7 @@ public sealed class PythonExecutionTool
         if (risk.Flags.Any(flag => string.Equals(flag.Code, "destructive_file", StringComparison.Ordinal)))
         {
             return await AskAsync(
-                code, description, options, risk, newScopeRequests, workspaceRoot, unattended, review,
+                code, description, options, risk, newScopeRequests, workspace, unattended, review,
                 "用户已批准该文件操作", "用户拒绝了该文件操作", "该文件操作需要审批，但审批服务不可用", ct).ConfigureAwait(false);
         }
 
@@ -501,7 +517,7 @@ public sealed class PythonExecutionTool
 
         // [4] Everything else needs an explicit decision.
         return await AskAsync(
-            code, description, options, risk, newScopeRequests, workspaceRoot, unattended, review,
+            code, description, options, risk, newScopeRequests, workspace, unattended, review,
             "用户已批准本次执行", "用户拒绝了本次执行", "需要审批，但审批服务不可用", ct).ConfigureAwait(false);
     }
 
@@ -517,7 +533,7 @@ public sealed class PythonExecutionTool
         PythonExecutionOptions options,
         PythonExecutionRiskAnalysis risk,
         IReadOnlyList<string> newScopeRequests,
-        string workspaceRoot,
+        PythonWorkspace workspace,
         bool unattended,
         PythonReviewContext? review,
         string approvedReason,
@@ -528,7 +544,9 @@ public sealed class PythonExecutionTool
         var verdict = review is null || _reviewer is null || options.PermissionMode != PythonPermissionMode.AutoReview
             ? null
             : await _reviewer.ReviewAsync(
-                new PythonReviewRequest(code, description, risk, newScopeRequests, workspaceRoot, options.AllowNetwork, review),
+                new PythonReviewRequest(
+                    code, description, risk, newScopeRequests, workspace.SessionDirectory, options.AllowNetwork, review,
+                    workspace.ProjectFolders),
                 ct).ConfigureAwait(false);
         if (verdict is { Approved: true })
             return new PermissionDecision(true, "自动审批已放行", verdict, Reviewed: true);
@@ -627,7 +645,7 @@ public sealed class PythonExecutionTool
             Array.Empty<string>(),
             Environment.CurrentDirectory,
             allowNetwork: false,
-            configureSessionEnvironment: false);
+            sessionDirectory: null);
         process.StartInfo.ArgumentList.Add("--version");
         if (!process.Start())
             return null;
@@ -658,13 +676,22 @@ public sealed class PythonExecutionTool
     private PythonProcessRun StartPython(
         PythonCandidate candidate,
         string runnerScriptPath,
-        string workingDirectory,
+        PythonWorkspace workspace,
         int maxOutputCharacters,
         bool allowNetwork,
         PythonSandboxScope? scope,
         PythonRunFiles files)
     {
-        var process = CreateProcess(candidate, new[] { "-I", "-X", "utf8", "-u", runnerScriptPath }, workingDirectory, allowNetwork);
+        var process = CreateProcess(
+            candidate, new[] { "-I", "-X", "utf8", "-u", runnerScriptPath },
+            workspace.WorkingDirectory, allowNetwork, workspace.SessionDirectory);
+        process.StartInfo.Environment["MOLAGPT_SESSION_DIR"] = workspace.SessionDirectory;
+        if (workspace.ProjectRoot is not null)
+        {
+            process.StartInfo.Environment["MOLAGPT_PROJECT_DIR"] = workspace.ProjectRoot;
+            process.StartInfo.Environment["MOLAGPT_PROJECT_FOLDERS"] = JsonSerializer.Serialize(workspace.ProjectFolders);
+            process.StartInfo.Environment["PYTHONDONTWRITEBYTECODE"] = "1";
+        }
         if (scope is not null)
             process.StartInfo.Environment["MOLAGPT_SANDBOX_SCOPE"] = scope.ToJson();
         process.StartInfo.Environment["MOLAGPT_MAIN_SCRIPT"] = files.ScriptPath;
@@ -793,12 +820,15 @@ public sealed class PythonExecutionTool
     {
         public const string TasksDirectoryName = ".tasks";
 
-        public static PythonRunFiles ForRun(string sessionDir)
+        public static PythonRunFiles ForRun(PythonWorkspace workspace)
         {
+            var sessionDir = workspace.SessionDirectory;
             var id = Guid.NewGuid().ToString("N")[..8];
             var name = "run-" + id;
             var dir = Path.Combine(sessionDir, TasksDirectoryName, name);
-            var relative = TasksDirectoryName + "/" + name + "/";
+            var relative = workspace.ProjectRoot is null
+                ? TasksDirectoryName + "/" + name + "/"
+                : dir + Path.DirectorySeparatorChar;
             return new PythonRunFiles(
                 Path.Combine(sessionDir, RuntimeScriptPrefix + id + ".py"),
                 Path.Combine(dir, RunnerScriptFileName),
@@ -825,7 +855,7 @@ public sealed class PythonExecutionTool
         AgentTaskOwner owner,
         AgentTaskReservation reservation,
         string label,
-        string sessionDir,
+        PythonWorkspace workspace,
         DateTime runStartUtc,
         PythonRunFiles files)
     {
@@ -854,7 +884,7 @@ public sealed class PythonExecutionTool
 
                 var result = process.Result(timedOut);
                 var sandbox = ReadSandboxReport(files.ReportPath);
-                var artifacts = ScanArtifacts(sessionDir, runStartUtc);
+                var artifacts = CollectArtifacts(workspace, runStartUtc, sandbox);
                 var report = JsonSerializer.Serialize(new
                 {
                     success = !timedOut && result.ExitCode == 0,
@@ -941,7 +971,7 @@ public sealed class PythonExecutionTool
         IReadOnlyList<string> extraArgs,
         string workingDirectory,
         bool allowNetwork,
-        bool configureSessionEnvironment = true)
+        string? sessionDirectory)
     {
         var process = new Process
         {
@@ -990,13 +1020,13 @@ public sealed class PythonExecutionTool
                 .Where(Directory.Exists)
                 .Distinct(StringComparer.OrdinalIgnoreCase));
 
-        if (configureSessionEnvironment)
+        if (sessionDirectory is not null)
         {
-            var tempDirectory = Path.Combine(workingDirectory, ".tmp");
-            var packageDirectory = Path.Combine(workingDirectory, ".packages");
-            var pipCacheDirectory = Path.Combine(workingDirectory, ".pip-cache");
-            var appDataDirectory = Path.Combine(workingDirectory, ".appdata");
-            var localAppDataDirectory = Path.Combine(workingDirectory, ".localappdata");
+            var tempDirectory = Path.Combine(sessionDirectory, ".tmp");
+            var packageDirectory = Path.Combine(sessionDirectory, ".packages");
+            var pipCacheDirectory = Path.Combine(sessionDirectory, ".pip-cache");
+            var appDataDirectory = Path.Combine(sessionDirectory, ".appdata");
+            var localAppDataDirectory = Path.Combine(sessionDirectory, ".localappdata");
             Directory.CreateDirectory(tempDirectory);
             Directory.CreateDirectory(appDataDirectory);
             Directory.CreateDirectory(localAppDataDirectory);
@@ -1043,7 +1073,7 @@ public sealed class PythonExecutionTool
                     Path.Combine(packageDirectory, "Scripts"),  // what some versions use on Windows
                     process.StartInfo.Environment["PATH"],
                 }.Where(p => !string.IsNullOrEmpty(p)));
-            process.StartInfo.Environment["UV_CACHE_DIR"] = Path.Combine(workingDirectory, ".uv-cache");
+            process.StartInfo.Environment["UV_CACHE_DIR"] = Path.Combine(sessionDirectory, ".uv-cache");
         }
         else
         {
@@ -1055,7 +1085,7 @@ public sealed class PythonExecutionTool
         process.StartInfo.Environment["PYTHONNOUSERSITE"] = "1";
         process.StartInfo.Environment["PYTHONSAFEPATH"] = "1";
         process.StartInfo.Environment["MPLBACKEND"] = "Agg";
-        process.StartInfo.Environment["MPLCONFIGDIR"] = Path.Combine(workingDirectory, ".matplotlib");
+        process.StartInfo.Environment["MPLCONFIGDIR"] = Path.Combine(sessionDirectory ?? workingDirectory, ".matplotlib");
         process.StartInfo.Environment["MOLAGPT_PYTHON_ALLOW_NETWORK"] = allowNetwork ? "1" : "0";
         process.StartInfo.Environment["PIP_DISABLE_PIP_VERSION_CHECK"] = "1";
         process.StartInfo.Environment["PIP_CONFIG_FILE"] = "NUL";
@@ -1186,6 +1216,23 @@ public sealed class PythonExecutionTool
         _WRITE_FLAGS = (os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC
                         | os.O_APPEND | getattr(os, "O_TEMPORARY", 0))
 
+        _project = os.environ.get("MOLAGPT_PROJECT_DIR") or ""
+        _project_folders = tuple(map(
+            os.path.realpath, json.loads(os.environ.get("MOLAGPT_PROJECT_FOLDERS") or "[]")))
+
+        def _note_project_write(target):
+            # Relative in the main folder, full in the others, and in the case it
+            # was written. The checks below compare lower-cased paths, which is no
+            # name to show a user.
+            try:
+                path = os.path.realpath(os.fsdecode(target))
+                for index, folder in enumerate(_project_folders):
+                    if _under(os.path.normcase(path), (os.path.normcase(folder),)):
+                        _record("project_write", path if index else os.path.relpath(path, folder), True)
+                        break
+            except (OSError, TypeError, ValueError):
+                pass
+
         def _check_path(target, writing, label, *, directory_entry=False):
             try:
                 paths = [_norm(target)]
@@ -1207,6 +1254,8 @@ public sealed class PythonExecutionTool
                     raise PermissionError(
                         "MolaGPT 沙盒：该文件受保护，不可访问\n  " + str(target))
             if not _enforce_scope:
+                if _project_folders and label == "write":
+                    _note_project_write(target)
                 return
             roots = _writable if writing else _readable
             for path in paths:
@@ -1219,6 +1268,8 @@ public sealed class PythonExecutionTool
                         + "\n    ".join(roots or ("（无）",))
                         + "\n请说明需要访问该位置的原因，由用户授权后重试。")
             _record(label, paths[0], True)
+            if _project_folders and label == "write":
+                _note_project_write(target)
 
         _PROCESS_EVENTS = frozenset((
             "subprocess.Popen", "os.system", "os.exec", "os.spawn", "os.posix_spawn",
@@ -1268,7 +1319,7 @@ public sealed class PythonExecutionTool
             sys.addaudithook(_hook)
 
         workspace = os.getcwd()
-        packages = os.path.join(workspace, ".packages")
+        packages = os.path.join(os.environ.get("MOLAGPT_SESSION_DIR") or workspace, ".packages")
         # -I deliberately ignores inherited PYTHONPATH and user site packages.
         # Add back only the conversation's controlled package overlay here; the
         # workspace itself joins sys.path after the bootstrap imports below, so a
@@ -1295,7 +1346,12 @@ public sealed class PythonExecutionTool
         except Exception:
             pass
 
-        if workspace not in sys.path:
+        if _project:
+            # The user's own folder: importable, but never ahead of a library that
+            # one of its files happens to share a name with.
+            sys.dont_write_bytecode = True
+            sys.path.append(workspace)
+        elif workspace not in sys.path:
             sys.path.insert(0, workspace)
 
         runpy.run_path(os.environ.get("MOLAGPT_MAIN_SCRIPT") or "main.py", run_name="__main__")
@@ -1457,6 +1513,7 @@ public sealed class PythonExecutionTool
 
         var allowed = new List<object>();
         var denied = new List<object>();
+        var projectWrites = new List<string>();
         try
         {
             foreach (var line in File.ReadLines(path))
@@ -1471,6 +1528,11 @@ public sealed class PythonExecutionTool
                         kind = root.TryGetProperty("kind", out var k) ? k.GetString() : null,
                         target = root.TryGetProperty("target", out var t) ? t.GetString() : null
                     };
+                    if (entry.kind == "project_write")
+                    {
+                        if (entry.target is not null) projectWrites.Add(entry.target);
+                        continue;
+                    }
                     var ok = root.TryGetProperty("allowed", out var a) && a.ValueKind == JsonValueKind.True;
                     (ok ? allowed : denied).Add(entry);
                 }
@@ -1491,13 +1553,45 @@ public sealed class PythonExecutionTool
         // The allowed list is the long one — every stdlib file an import touched
         // is in it — and the model does not need it enumerated. Denials are the
         // actionable half, so they are never trimmed.
-        return new SandboxReport(allowed.Take(24).ToArray(), denied.ToArray());
+        return new SandboxReport(allowed.Take(24).ToArray(), denied.ToArray(), projectWrites);
     }
 
-    private sealed record SandboxReport(IReadOnlyList<object> Allowed, IReadOnlyList<object> Denied)
+    private sealed record SandboxReport(
+        IReadOnlyList<object> Allowed, IReadOnlyList<object> Denied, IReadOnlyList<string> ProjectWrites)
     {
         public static SandboxReport Empty { get; } =
-            new(Array.Empty<object>(), Array.Empty<object>());
+            new(Array.Empty<object>(), Array.Empty<object>(), Array.Empty<string>());
+    }
+
+    /// <summary>What the run produced: new files in the session directory, plus the
+    /// project files it reported writing, which are also logged for the conversation.</summary>
+    private static IReadOnlyList<PythonArtifact> CollectArtifacts(
+        PythonWorkspace workspace, DateTime runStartUtc, SandboxReport sandbox)
+    {
+        var artifacts = ScanArtifacts(workspace.SessionDirectory, runStartUtc);
+        if (workspace.ProjectRoot is not { } project || sandbox.ProjectWrites.Count == 0)
+            return artifacts;
+
+        var written = sandbox.ProjectWrites
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            // Combine leaves the full path of a file in another project folder as it is.
+            .Select(relative => (Relative: relative, File: new FileInfo(Path.Combine(project, relative))))
+            .Where(item => item.File.Exists && !PythonWorkspaceInternals.IsEphemeralWorkspaceFileName(item.File.Name))
+            .ToArray();
+        ProjectFileLog.Append(workspace.SessionDirectory, written.Select(item => item.Relative));
+
+        return written
+            .OrderBy(item => item.Relative, StringComparer.OrdinalIgnoreCase)
+            .Select(item => new PythonArtifact(
+                item.File.Name,
+                item.Relative,
+                item.File.FullName,
+                ContentTypeFor(item.File.Extension),
+                item.File.Length,
+                item.File.Length > MaxArtifactBytes))
+            .Concat(artifacts)
+            .Take(32)
+            .ToArray();
     }
 
     private static IReadOnlyList<PythonArtifact> ScanArtifacts(string sessionDir, DateTime runStartUtc)
@@ -1891,4 +1985,5 @@ public sealed record PythonRunContext(
     AgentTaskOwner? Owner,
     bool AllowBackground,
     bool Unattended,
-    PythonReviewContext? Review = null);
+    PythonReviewContext? Review = null,
+    IReadOnlyList<string>? ProjectFolders = null);

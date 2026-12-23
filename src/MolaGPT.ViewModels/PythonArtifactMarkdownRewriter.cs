@@ -113,12 +113,13 @@ internal static partial class PythonArtifactMarkdownRewriter
         return contexts;
     }
 
-    public static ArtifactContext? CreateWorkspaceContext(string? conversationId)
+    public static ArtifactContext? CreateWorkspaceContext(string? conversationId, string? projectFolder = null)
     {
         if (string.IsNullOrWhiteSpace(conversationId)) return null;
-        var directory = PythonExecutionTool.GetSessionDirectory(conversationId);
-        return Directory.Exists(directory)
-            ? new ArtifactContext(new Dictionary<string, string>(), [directory])
+        var directories = new[] { projectFolder, PythonExecutionTool.GetSessionDirectory(conversationId) }
+            .OfType<string>().Where(Directory.Exists).ToArray();
+        return directories.Length > 0
+            ? new ArtifactContext(new Dictionary<string, string>(), directories)
             : null;
     }
 

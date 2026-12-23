@@ -62,6 +62,7 @@ internal static class AppServices
         services.AddSingleton<SettingsRepository>();
         services.AddSingleton<ProviderRepository>();
         services.AddSingleton<PersonaRepository>();
+        services.AddSingleton<ProjectRepository>();
         services.AddSingleton<MemoryIndexRepository>();
         services.AddSingleton(_ => new AttachmentStore());
 
@@ -511,7 +512,8 @@ internal static class AppServices
             var list = new ConversationListViewModel(
                 sp.GetRequiredService<ConversationRepository>(),
                 sp.GetRequiredService<PersonaListViewModel>(),
-                sp.GetRequiredService<SettingsRepository>())
+                sp.GetRequiredService<SettingsRepository>(),
+                sp.GetRequiredService<ProjectListViewModel>())
             {
                 SearchCloudAsync = sp.GetRequiredService<CloudSyncService>().SearchConversationsAsync
             };
@@ -519,6 +521,7 @@ internal static class AppServices
                 .Error("对话搜索失败", message, key: "conversation-search");
             return list;
         });
+        services.AddSingleton<ProjectListViewModel>();
         services.AddSingleton(sp =>
         {
             var chat = new ChatViewModel(
@@ -529,7 +532,8 @@ internal static class AppServices
                 sp.GetRequiredService<SettingsRepository>(),
                 piSessionRoot: PiWorkSidecarLocator.SessionRoot)
             {
-                StreamRunRepo = sp.GetRequiredService<StreamRunRepository>()
+                StreamRunRepo = sp.GetRequiredService<StreamRunRepository>(),
+                Projects = sp.GetRequiredService<ProjectListViewModel>()
             };
             chat.AttachTaskRegistry(
                 sp.GetRequiredService<AgentTaskRegistry>(),
@@ -609,8 +613,7 @@ internal static class AppServices
             sp.GetRequiredService<SettingsViewModel>(),
             sp.GetRequiredService<PersonaListViewModel>(),
             sp.GetRequiredService<BackgroundStreamService>(),
-            sp.GetRequiredService<UserQuestionService>(),
-            action => Avalonia.Threading.Dispatcher.UIThread.Post(action)));
+            sp.GetRequiredService<UserQuestionService>()));
         services.AddSingleton<AccountSessionCoordinator>();
         services.AddSingleton(sp => new AppNotificationService(
             conversationId =>

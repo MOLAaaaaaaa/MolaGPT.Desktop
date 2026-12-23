@@ -16,8 +16,29 @@ namespace MolaGPT.App.Rendering;
 /// </summary>
 internal sealed class AutoFitGrid : Panel
 {
-    public double MinColumnWidth { get; init; } = 160;
-    public int MaxColumns { get; init; } = 4;
+    private double _minColumnWidth = 160;
+
+    public double MinColumnWidth
+    {
+        get => _minColumnWidth;
+        set
+        {
+            if (_minColumnWidth == value) return;
+            _minColumnWidth = value;
+            InvalidateMeasure();
+        }
+    }
+
+    public int MaxColumns
+    {
+        get;
+        set
+        {
+            if (field == value) return;
+            field = value;
+            InvalidateMeasure();
+        }
+    } = 4;
     public double Spacing { get; init; } = 10;
 
     private int _columns = 1;

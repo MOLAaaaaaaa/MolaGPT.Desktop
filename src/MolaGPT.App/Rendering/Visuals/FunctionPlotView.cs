@@ -24,13 +24,16 @@ public sealed class FunctionPlotView : UserControl
     public const double EstimatedHeight = 400;
 
     private readonly FunctionPlotSpec _spec;
+    private readonly bool _embedded;
     private readonly PlotSurface _surface;
     private readonly List<Button> _legendItems = new();
     private readonly List<MathView> _formulas = new();
 
-    public FunctionPlotView(FunctionPlotSpec spec)
+    /// <param name="embedded">Part of a mola-ui 2.0 interface, which supplies the frame.</param>
+    public FunctionPlotView(FunctionPlotSpec spec, bool embedded = false)
     {
         _spec = spec;
+        _embedded = embedded;
         _surface = new PlotSurface(spec) { Height = PlotHeight, Margin = new Thickness(6, 2, 6, 0) };
 
         var root = new StackPanel();
@@ -39,7 +42,7 @@ public sealed class FunctionPlotView : UserControl
         if (spec.Params.Count > 0) root.Children.Add(BuildSliders());
         root.Children.Add(BuildLegend());
 
-        Content = new Border { Classes = { "uiblockframe" }, Child = root };
+        Content = VisualTheme.Frame(this, root, embedded);
         HorizontalAlignment = HorizontalAlignment.Stretch;
         ActualThemeVariantChanged += (_, _) => RefreshLegendColors();
         // Resources resolve only once attached; colours picked in the constructor
@@ -47,12 +50,17 @@ public sealed class FunctionPlotView : UserControl
         AttachedToVisualTree += (_, _) => RefreshLegendColors();
     }
 
+    /// <summary>New values for <see cref="FunctionPlotSpec.Externals"/>, and the
+    /// ranges that go with them. The view follows unless the reader has moved it.</summary>
+    public void Update(IReadOnlyDictionary<string, double> externals, (double Min, double Max)? x, (double Min, double Max)? y) =>
+        _surface.Update(externals, x, y);
+
     private Control BuildHeader()
     {
         var header = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), Margin = new Thickness(14, 8, 6, 0) };
         header.Children.Add(new TextBlock
         {
-            Text = string.IsNullOrWhiteSpace(_spec.Title) ? "函数图像" : _spec.Title,
+            Text = !string.IsNullOrWhiteSpace(_spec.Title) ? _spec.Title : _embedded ? string.Empty : "函数图像",
             FontSize = 13,
             FontWeight = FontWeight.SemiBold,
             VerticalAlignment = VerticalAlignment.Center,
@@ -242,6 +250,9 @@ internal sealed class PlotSurface : Control
     private readonly FunctionPlotSpec _spec;
     private readonly double[] _values;
     private readonly bool[] _hidden;
+    private (double Min, double Max)? _rangeX;
+    private (double Min, double Max)? _rangeY;
+    private bool _moved;
     private readonly bool _piTicks;
     private (double X0, double X1, double Y0, double Y1) _home;
     private (double X0, double X1, double Y0, double Y1) _view;
@@ -259,7 +270,9 @@ internal sealed class PlotSurface : Control
     public PlotSurface(FunctionPlotSpec spec)
     {
         _spec = spec;
-        _values = new double[FunctionPlotSpec.FixedVariables.Length + spec.Params.Count];
+        _rangeX = spec.X;
+        _rangeY = spec.Y;
+        _values = new double[spec.VariableOrder.Count];
         for (var i = 0; i < spec.Params.Count; i++)
             _values[FunctionPlotSpec.FixedVariables.Length + i] = spec.Params[i].Default;
         _hidden = new bool[spec.Curves.Count];
@@ -276,6 +289,18 @@ internal sealed class PlotSurface : Control
         Invalidate();
     }
 
+    public void Update(IReadOnlyDictionary<string, double> externals, (double Min, double Max)? x, (double Min, double Max)? y)
+    {
+        var order = _spec.VariableOrder;
+        for (var i = 0; i < order.Count; i++)
+            if (externals.TryGetValue(order[i], out var value)) _values[i] = value;
+        _rangeX = x;
+        _rangeY = y;
+        // Worked out again at the next render, when the size is known.
+        if (!_moved) _home = default;
+        Invalidate();
+    }
+
     public bool ToggleHidden(int index)
     {
         _hidden[index] = !_hidden[index];
@@ -286,6 +311,7 @@ internal sealed class PlotSurface : Control
     public void ResetView()
     {
         if (Bounds.Width <= 0) return;
+        _moved = false;
         _view = _home = ComputeHome(Bounds.Size);
         Invalidate();
     }
@@ -303,6 +329,7 @@ internal sealed class PlotSurface : Control
         var ny1 = ay + (y1 - ay) * factor;
         if (nx1 - nx0 < 1e-6 || nx1 - nx0 > 1e7) return;
         _view = (nx0, nx1, ny0, ny1);
+        _moved = true;
         Invalidate();
     }
 
@@ -336,6 +363,7 @@ internal sealed class PlotSurface : Control
             var dx = (position.X - start.X) / Bounds.Width * (x1 - x0);
             var dy = (position.Y - start.Y) / Bounds.Height * (y1 - y0);
             _view = (x0 - dx, x1 - dx, y0 + dy, y1 + dy);
+            _moved = true;
             Invalidate();
             return;
         }
@@ -394,7 +422,7 @@ internal sealed class PlotSurface : Control
         var hasExplicit = _spec.Curves.Any(c => c.Error is null && c.Kind is CurveKind.ExplicitY);
 
         (double Min, double Max) x;
-        if (_spec.X is { } givenX)
+        if (_rangeX is { } givenX)
         {
             x = givenX;
         }
@@ -412,7 +440,7 @@ internal sealed class PlotSurface : Control
             x = (-10, 10);
         }
 
-        if (_spec.Y is { } givenY) return (x.Min, x.Max, givenY.Min, givenY.Max);
+        if (_rangeY is { } givenY) return (x.Min, x.Max, givenY.Min, givenY.Max);
 
         if (hasExplicit && SampleRange(x.Min, x.Max) is { } range)
             return (x.Min, x.Max, range.Min, range.Max);
@@ -455,11 +483,11 @@ internal sealed class PlotSurface : Control
     private (double X0, double X1, double Y0, double Y1)? Extent()
     {
         double minX = double.MaxValue, maxX = double.MinValue, minY = double.MaxValue, maxY = double.MinValue;
-        var v = (double[])_values.Clone();
         var any = false;
         foreach (var curve in _spec.Curves)
         {
             if (curve.Error is not null || curve.Fn is null) continue;
+            var v = (double[])_values.Clone();
             if (curve.Kind is CurveKind.Polar or CurveKind.Parametric)
             {
                 for (var i = 0; i <= 720; i++)
@@ -509,6 +537,8 @@ internal sealed class PlotSurface : Control
         base.Render(context);
         var size = Bounds.Size;
         if (size.Width < 10 || size.Height < 10) return;
+        // A drawn control only gets the pointer where something is drawn.
+        context.FillRectangle(Brushes.Transparent, new Rect(size));
 
         if (_home == default)
             _view = _home = ComputeHome(size);
@@ -644,11 +674,11 @@ internal sealed class PlotSurface : Control
     private List<(int, StreamGeometry)> BuildGeometry(Size size)
     {
         var result = new List<(int, StreamGeometry)>();
-        var v = (double[])_values.Clone();
         for (var i = 0; i < _spec.Curves.Count; i++)
         {
             var curve = _spec.Curves[i];
             if (curve.Error is not null || curve.Fn is null) continue;
+            var v = (double[])_values.Clone();
             var geometry = new StreamGeometry();
             using (var g = geometry.Open())
             {

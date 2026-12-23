@@ -15,6 +15,7 @@ internal static class PythonWorkspaceInternals
         ".tasks",
         // Ephemeral Computer Use observation screenshots (text-only fallback).
         ".cua-obs",
+        ProjectFileLog.FileName,
         "__pycache__"
     };
 
@@ -68,7 +69,7 @@ internal static class PythonWorkspaceInternals
         return !IsEphemeralWorkspaceFileName(name);
     }
 
-    private static bool IsEphemeralWorkspaceFileName(string name)
+    internal static bool IsEphemeralWorkspaceFileName(string name)
     {
         if (name.StartsWith("~$", StringComparison.Ordinal))
             return true;

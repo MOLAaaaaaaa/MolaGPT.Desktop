@@ -109,7 +109,8 @@ public sealed class ChatToolHost : IChatToolHost
 
         var backgroundTasks = options.BackgroundTasks && _tasks is not null;
         if (options.Python?.Enabled == true)
-            tools.Add(PythonExecutionTool.BuildOpenAiToolDefinition(options.Python, backgroundTasks));
+            tools.Add(PythonExecutionTool.BuildOpenAiToolDefinition(
+                options.Python, backgroundTasks, options.ProjectRoot is not null));
 
         if (options.Browser?.Enabled == true)
             tools.Add(BrowserControlTool.BuildOpenAiToolDefinition(options.Browser));
@@ -140,7 +141,7 @@ public sealed class ChatToolHost : IChatToolHost
         // Two switches, two tools: 使用记忆 owns the write side, 回忆对话 owns the
         // search side. They are independent because searching past chats sends
         // conversation text to the API service while writing a memory does not.
-        if (_memory is not null && options.Memory) tools.Add(MemoryTools.BuildWriteDefinition());
+        if (_memory is not null && options.Memory) tools.Add(MemoryTools.BuildWriteDefinition(options.ProjectId is not null));
         if (_memory is not null && (options.Memory || options.MemoryRecall))
             tools.Add(MemoryTools.BuildRecallDefinition());
 
@@ -543,7 +544,8 @@ public sealed class ChatToolHost : IChatToolHost
             if (!await IsApprovedAsync(request, ToolApprovalPolicy.Combine(session, options.ImageGenerationPermissionMode), options.IsSubagent, Review, ct).ConfigureAwait(false))
                 return PermissionDenied(toolName);
             return await _imageGeneration.ExecuteToolAsync(
-                argumentsJson, options.ImageGeneration, options.WorkspaceRoot, ct).ConfigureAwait(false);
+                argumentsJson, options.ImageGeneration, options.WorkspaceRoot, ct,
+                absolutePaths: options.ProjectRoot is not null).ConfigureAwait(false);
         }
 
         if (string.Equals(toolName, PythonExecutionTool.ToolName, StringComparison.Ordinal))
@@ -555,7 +557,8 @@ public sealed class ChatToolHost : IChatToolHost
                     : new AgentTaskOwner(workspaceConversation!, context.Request.SessionId),
                 AllowBackground: options.BackgroundTasks && !options.IsSubagent,
                 Unattended: options.IsSubagent,
-                Review: Review());
+                Review: Review(),
+                ProjectFolders: options.ProjectFolders);
             var python = options.Python is null ? null : options.Python with
             {
                 PermissionMode = ToPython(ToolApprovalPolicy.Combine(session,
@@ -664,6 +667,7 @@ public sealed class ChatToolHost : IChatToolHost
                 toolName,
                 argumentsJson,
                 context.Request.ConversationId,
+                options.ProjectId,
                 LastUserText(context.Request.Messages),
                 ct).ConfigureAwait(false);
         }
@@ -766,7 +770,7 @@ public sealed class ChatToolHost : IChatToolHost
 
     /// <summary>
     /// Whether a read of <paramref name="target"/> is inside the ground this turn
-    /// already covers: the conversation's working directory, or a root the app
+    /// already covers: the conversation's working directory, its project's folders, or a root the app
     /// itself opened up — the folders of the skills switched on for this turn.
     ///
     /// The skill case is not a concession. Those files are the app's own content,
@@ -778,6 +782,7 @@ public sealed class ChatToolHost : IChatToolHost
     /// <param name="target">Link-resolved, so the roots are compared the same way.</param>
     private static bool NeedsNoPrompt(LocalToolOptions options, string target) =>
         WorkspaceScope.IsInside(ResolveRoot(options.WorkspaceRoot), target)
+        || options.ProjectFolders?.Any(folder => WorkspaceScope.IsInside(ResolveRoot(folder), target)) == true
         || options.ReadableRootList.Any(root => WorkspaceScope.Covers(ResolveRoot(root), target));
 
     private static string? ResolveRoot(string? root)

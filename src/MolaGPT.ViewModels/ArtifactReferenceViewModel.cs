@@ -41,14 +41,15 @@ public static class ArtifactReferencePrompt
     public static string Build(
         IReadOnlyList<ArtifactReferenceViewModel> references,
         IReadOnlyList<MessageViewModel> messages,
-        MessageViewModel? current)
+        MessageViewModel? current,
+        bool inProject)
     {
         var sb = new StringBuilder();
         sb.AppendLine("<交付物引用>");
         foreach (var reference in references)
         {
             if (reference.Item.Kind == ArtifactItemKind.Physical)
-                AppendFile(sb, reference.Item);
+                AppendFile(sb, reference.Item, inProject);
             else
                 AppendFence(sb, reference, messages, current);
         }
@@ -101,9 +102,9 @@ public static class ArtifactReferencePrompt
             : $"首行加上文件名注释，例如 {Comment(item.RenderKind, ExampleName(item.RenderKind))}，以后的修改沿用这个文件名。");
     }
 
-    private static void AppendFile(StringBuilder sb, ArtifactItemViewModel item)
+    private static void AppendFile(StringBuilder sb, ArtifactItemViewModel item, bool inProject)
     {
-        sb.AppendLine($"用户这条消息针对的是工作区文件 {item.RelativePath}。");
+        sb.AppendLine($"用户这条消息针对的是工作区文件 {(inProject ? item.FullPath : item.RelativePath)}。");
         string? content = null;
         try
         {

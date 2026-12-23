@@ -308,7 +308,7 @@ public static class UserQuestionAnswerValidator
             if (answer.Status != UserQuestionAnswerStatus.Answered)
             {
                 if (selected.Count > 0 || custom is not null)
-                { error = customMessage + "选择跳过或交给 Agent 决定时不能同时作答"; return false; }
+                { error = customMessage + "选择跳过或交给 MolaGPT 决定时不能同时作答"; return false; }
             }
             else if (question.Options.Count == 0)
             {

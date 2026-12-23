@@ -9,7 +9,16 @@
              Background="Transparent">
 
   <Border Name="PART_Shell" Classes="composer" DragDrop.AllowDrop="True">
-    <Grid RowDefinitions="Auto,Auto,Auto,Auto,Auto">
+    <StackPanel>
+      <views:UserQuestionCard Name="PART_Questions" DataContext="{Binding UserQuestions}" />
+      <Grid RowDefinitions="Auto,Auto,Auto,Auto,Auto">
+        <!-- Keep the draft alive and let an active recording finish. -->
+        <Grid.IsVisible>
+          <MultiBinding Converter="{x:Static BoolConverters.Or}">
+            <Binding Path="!UserQuestions.IsVisible" />
+            <Binding ElementName="PART_VoicePanel" Path="IsVisible" />
+          </MultiBinding>
+        </Grid.IsVisible>
 
       <!-- Row 0: what the next message is about — the artifact being revised,
            then the queued files. Both collapse when empty. -->
@@ -148,8 +157,6 @@
           </ItemsControl>
         </StackPanel>
       </Border>
-      <!-- Fixed above the input box; the ordinary draft/quote/attachments above stay put. -->
-      <views:UserQuestionCard DataContext="{Binding UserQuestions}" />
       </StackPanel>
 
       <!-- Row 1: toolbar. ToolPlainButton / ToolToggleButton, 30 high, radius 10.
@@ -567,9 +574,9 @@
 
       <!-- Row 4: hint on the left, context gauge and send/stop on the right -->
       <Grid Grid.Row="4" ColumnDefinitions="Auto,*,Auto,Auto,Auto" Margin="0,6,0,0">
+        <StackPanel Grid.Column="0" Orientation="Horizontal">
         <!-- 审批模式。状态，不是事件：只在这里显示，不发横幅。 -->
-        <Button Grid.Column="0"
-                Name="PART_ApprovalMode"
+        <Button Name="PART_ApprovalMode"
                 Classes="modechip"
                 Classes.auto="{Binding IsApprovalModeAuto}"
                 Classes.full="{Binding IsApprovalModeFull}"
@@ -656,6 +663,75 @@
             </Flyout>
           </Button.Flyout>
         </Button>
+
+        <Button Name="PART_Project"
+                Classes="modechip"
+                IsVisible="{Binding IsProjectVisible}"
+                ToolTip.Tip="{Binding Chat.ActiveProject.FolderLines, FallbackValue=选择项目文件夹, TargetNullValue=选择项目文件夹}"
+                AutomationProperties.Name="项目"
+                VerticalAlignment="Center"
+                Margin="0,0,8,0">
+          <StackPanel Orientation="Horizontal" Spacing="6">
+            <TextBlock Classes="icon modechiptext" Text="&#xE8B7;" FontSize="12" VerticalAlignment="Center" />
+            <TextBlock Classes="modechiptext" FontSize="12" MaxWidth="140" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"
+                       Text="{Binding Chat.ActiveProject.Name, FallbackValue=项目, TargetNullValue=项目}"
+                       VerticalAlignment="Center" />
+            <TextBlock Classes="icon modechiptext" Text="&#xE70D;" FontSize="8" Margin="1,1,0,0" VerticalAlignment="Center" />
+          </StackPanel>
+          <Button.Flyout>
+            <Flyout Placement="TopEdgeAlignedLeft" FlyoutPresenterClasses="molaflyout">
+              <Border Classes="flyoutsurface approvalpanel" Width="320">
+                <StackPanel>
+                  <TextBlock Text="项目" Classes="muted" FontSize="12" FontWeight="SemiBold" Margin="10,2,10,6" />
+                  <TextBlock Classes="muted" FontSize="{DynamicResource Font.Size.XSmall}" TextWrapping="Wrap" Margin="10,0,10,6"
+                             IsVisible="{Binding !CanChooseProject}" Text="{Binding Chat.ActiveProject.FolderLines}" />
+                  <StackPanel IsVisible="{Binding CanChooseProject}">
+                    <Button Classes="modeoption" Click="OnPickProject"
+                            IsVisible="{Binding Chat.ActiveProject, Converter={x:Static ObjectConverters.IsNotNull}}">
+                      <Grid ColumnDefinitions="18,10,*">
+                        <TextBlock Classes="icon" Text="&#xE711;" FontSize="12" VerticalAlignment="Center" />
+                        <TextBlock Grid.Column="2" Text="不使用项目" />
+                      </Grid>
+                    </Button>
+                    <ScrollViewer MaxHeight="280" HorizontalScrollBarVisibility="Disabled">
+                      <ItemsControl ItemsSource="{Binding Chat.Projects.Projects}">
+                        <ItemsControl.ItemTemplate>
+                          <DataTemplate x:DataType="vm:ProjectItemViewModel">
+                            <Button Classes="modeoption" Click="OnPickProject">
+                              <Grid ColumnDefinitions="18,10,*">
+                                <TextBlock Classes="icon" Text="&#xE8B7;" FontSize="13" Margin="0,2,0,0" />
+                                <StackPanel Grid.Column="2" Spacing="1">
+                                  <TextBlock Text="{Binding Name}" FontWeight="SemiBold"
+                                             TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
+                                  <TextBlock Classes="muted" FontSize="{DynamicResource Font.Size.XSmall}" Text="{Binding Path}"
+                                             TextWrapping="NoWrap" TextTrimming="PathSegmentEllipsis" />
+                                </StackPanel>
+                              </Grid>
+                            </Button>
+                          </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                      </ItemsControl>
+                    </ScrollViewer>
+                    <Button Classes="modeoption" Click="OnPickProjectFolder">
+                      <Grid ColumnDefinitions="18,10,*">
+                        <TextBlock Classes="icon" Text="&#xE710;" FontSize="12" VerticalAlignment="Center" />
+                        <TextBlock Grid.Column="2" Text="选择文件夹…" />
+                      </Grid>
+                    </Button>
+                  </StackPanel>
+                  <Button Classes="modeoption" Click="OnEditProject"
+                          IsVisible="{Binding Chat.ActiveProject, Converter={x:Static ObjectConverters.IsNotNull}}">
+                    <Grid ColumnDefinitions="18,10,*">
+                      <TextBlock Classes="icon" Text="&#xE713;" FontSize="12" VerticalAlignment="Center" />
+                      <TextBlock Grid.Column="2" Text="项目设置" />
+                    </Grid>
+                  </Button>
+                </StackPanel>
+              </Border>
+            </Flyout>
+          </Button.Flyout>
+        </Button>
+        </StackPanel>
         <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center"
                     ClipToBounds="True" IsVisible="{Binding Voice.IsActive, FallbackValue=False}">
           <Border Classes="voicecapsule" IsVisible="{Binding Voice.IsRecording, FallbackValue=False}">
@@ -994,7 +1070,8 @@
         </Panel>
         </StackPanel>
       </Grid>
-    </Grid>
+      </Grid>
+    </StackPanel>
   </Border>
 
   <UserControl.Styles>

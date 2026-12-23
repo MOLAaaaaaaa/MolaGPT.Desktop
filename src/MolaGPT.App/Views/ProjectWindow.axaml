@@ -1,0 +1,116 @@
+<views:MolaContentWindow xmlns="https://github.com/avaloniaui"
+  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+  xmlns:views="clr-namespace:MolaGPT.App.Views"
+  xmlns:vm="clr-namespace:MolaGPT.ViewModels;assembly=MolaGPT.ViewModels"
+  x:Class="MolaGPT.App.Views.ProjectWindow" Title="项目设置"
+  Width="600" Height="600" MinWidth="480" MinHeight="470" WindowStartupLocation="CenterOwner">
+  <views:MolaContentWindow.Styles>
+    <!-- Looks like a field, but shortens a long path in the middle: a folder is
+         told from its neighbours by the end. -->
+    <Style Selector="Border.path">
+      <Setter Property="Background" Value="{DynamicResource Brush.Bg.Secondary}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="{DynamicResource Radius.Sm}" />
+      <Setter Property="Padding" Value="11,0" />
+    </Style>
+    <Style Selector="Border.path TextBlock">
+      <Setter Property="TextTrimming" Value="PathSegmentEllipsis" />
+      <Setter Property="TextWrapping" Value="NoWrap" />
+      <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
+  </views:MolaContentWindow.Styles>
+  <Grid RowDefinitions="Auto,Auto,*,Auto" Margin="24,16,24,20">
+    <StackPanel Margin="0,0,0,14">
+      <TextBlock Classes="label" Text="名称" />
+      <TextBox Name="PART_Name" Classes="field" />
+    </StackPanel>
+    <StackPanel Grid.Row="1" Margin="0,0,0,14">
+      <TextBlock Classes="label" Text="文件夹" />
+      <Grid ColumnDefinitions="*,Auto,Auto">
+        <Border Classes="path" ToolTip.Tip="{Binding #PART_Path.Text}">
+          <TextBlock Name="PART_Path" />
+        </Border>
+        <TextBlock Grid.Column="1" Classes="hint" Text="主文件夹" Margin="10,0,0,0" VerticalAlignment="Center"
+                   IsVisible="{Binding #PART_Others.ItemCount}" />
+        <Button Grid.Column="2" Name="PART_ChangeFolder" Content="更改" Classes="outline" Margin="10,0,0,0" />
+      </Grid>
+      <ScrollViewer MaxHeight="129" HorizontalScrollBarVisibility="Disabled">
+        <ItemsControl Name="PART_Others">
+          <ItemsControl.ItemTemplate>
+            <DataTemplate x:DataType="x:String">
+              <Grid ColumnDefinitions="*,Auto" Margin="0,8,0,0">
+                <Border Classes="path" ToolTip.Tip="{Binding}">
+                  <TextBlock Text="{Binding}" />
+                </Border>
+                <Button Grid.Column="1" Classes="outline" Content="移除" Click="OnRemoveFolder" Margin="10,0,0,0" />
+              </Grid>
+            </DataTemplate>
+          </ItemsControl.ItemTemplate>
+        </ItemsControl>
+      </ScrollViewer>
+      <Button Name="PART_AddFolder" Content="添加文件夹" Classes="textlink" HorizontalAlignment="Left" Margin="0,8,0,0" />
+    </StackPanel>
+    <TabControl Grid.Row="2" Classes="molatabs">
+      <TabItem Header="说明">
+        <Grid RowDefinitions="*,Auto" Margin="0,6,0,0">
+          <TextBox Name="PART_Instructions" Classes="field" AcceptsReturn="True" TextWrapping="Wrap"
+                   VerticalAlignment="Stretch" VerticalContentAlignment="Top"
+                   PlaceholderText="项目背景、要求或约定"
+                   ScrollViewer.VerticalScrollBarVisibility="Auto" />
+          <TextBlock Grid.Row="1" Classes="hint" TextWrapping="Wrap" Margin="0,6,0,0"
+                     Text="保存至主文件夹根目录下的 AGENTS.md" />
+        </Grid>
+      </TabItem>
+      <TabItem Name="PART_MemoryTab" Header="记忆">
+        <Grid Name="PART_Memory" x:DataType="vm:ProjectMemoryViewModel" RowDefinitions="Auto,*,Auto" Margin="0,6,0,0">
+          <TextBlock Classes="hint" Text="本地记忆未开启，项目记忆不会用于对话。" Margin="0,0,0,10"
+                     IsVisible="{Binding IsMemoryOff}" />
+          <TextBlock Grid.Row="1" Classes="hint" Text="暂无记忆" IsVisible="{Binding IsEmpty}"
+                     HorizontalAlignment="Center" VerticalAlignment="Center" />
+          <ScrollViewer Grid.Row="1" HorizontalScrollBarVisibility="Disabled" Padding="0,0,10,0">
+            <ItemsControl ItemsSource="{Binding Groups}">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="vm:ProjectMemoryGroup">
+                  <StackPanel IsVisible="{Binding Rows.Count}" Margin="0,0,0,10">
+                    <TextBlock Classes="label" Text="{Binding Heading}" Margin="0,0,0,6" />
+                    <ItemsControl ItemsSource="{Binding Rows}">
+                      <ItemsControl.ItemTemplate>
+                        <DataTemplate x:DataType="vm:ProjectMemoryRow">
+                          <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="12" Margin="0,0,0,8">
+                            <TextBox Classes="field" Text="{Binding Text, Mode=TwoWay}" TextWrapping="Wrap" MaxLength="300" />
+                            <TextBlock Grid.Column="1" Classes="hint" Text="{Binding Date}" Margin="0"
+                                       VerticalAlignment="Center" IsVisible="{Binding Date, Converter={x:Static ObjectConverters.IsNotNull}}" />
+                            <Button Grid.Column="2" Classes="textlink" Content="删除" Click="OnRemoveMemory"
+                                    VerticalAlignment="Center" />
+                          </Grid>
+                        </DataTemplate>
+                      </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                  </StackPanel>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </ScrollViewer>
+          <Grid Grid.Row="2" ColumnDefinitions="136,*,Auto" ColumnSpacing="10" Margin="0,10,0,0">
+            <ComboBox Classes="field" HorizontalAlignment="Stretch" ItemsSource="{Binding Groups}"
+                      SelectedItem="{Binding NewGroup, Mode=TwoWay}">
+              <ComboBox.ItemTemplate>
+                <DataTemplate x:DataType="vm:ProjectMemoryGroup">
+                  <TextBlock Text="{Binding Heading}" />
+                </DataTemplate>
+              </ComboBox.ItemTemplate>
+            </ComboBox>
+            <TextBox Grid.Column="1" Classes="field" Text="{Binding NewText, Mode=TwoWay}" MaxLength="300"
+                     PlaceholderText="添加一条记忆" />
+            <Button Grid.Column="2" Classes="outline" Content="添加" Click="OnAddMemory" />
+          </Grid>
+        </Grid>
+      </TabItem>
+    </TabControl>
+    <StackPanel Grid.Row="3" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="10" Margin="0,16,0,0">
+      <Button Name="PART_Cancel" Content="取消" Classes="outline" IsCancel="True" />
+      <Button Name="PART_Save" Content="保存" Classes="pillprimary" HotKey="Ctrl+Enter" />
+    </StackPanel>
+  </Grid>
+</views:MolaContentWindow>

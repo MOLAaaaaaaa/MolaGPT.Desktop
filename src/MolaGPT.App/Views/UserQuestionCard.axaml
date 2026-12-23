@@ -3,17 +3,27 @@
              xmlns:vm="clr-namespace:MolaGPT.ViewModels;assembly=MolaGPT.ViewModels"
              x:Class="MolaGPT.App.Views.UserQuestionCard"
              x:DataType="vm:UserQuestionCardViewModel"
-             IsVisible="{Binding IsVisible}">
+             xmlns:views="clr-namespace:MolaGPT.App.Views"
+             Focusable="True" IsVisible="{Binding IsVisible}">
   <UserControl.Resources>
     <DataTemplate x:Key="OptionText" x:DataType="vm:UserQuestionOptionViewModel">
-      <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto" Margin="3,0,2,0" HorizontalAlignment="Left">
-        <TextBlock Text="{Binding Label}" TextWrapping="Wrap" FontSize="13" FontWeight="SemiBold" />
-        <Border Grid.Column="1" IsVisible="{Binding IsRecommended}" Background="{DynamicResource Brush.Primary.Tint}"
-                CornerRadius="4" Margin="8,0,0,0" Padding="5,1" VerticalAlignment="Top">
-          <TextBlock Text="推荐" FontSize="11" Foreground="{DynamicResource Brush.Primary}" />
+      <Grid ColumnDefinitions="*,Auto" Margin="4,0,2,0">
+        <StackPanel VerticalAlignment="Center" Spacing="2">
+          <Grid ColumnDefinitions="*,Auto" HorizontalAlignment="Left">
+            <TextBlock Text="{Binding Label}" TextWrapping="Wrap" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center" />
+            <Border Grid.Column="1" IsVisible="{Binding IsRecommended}" Background="{DynamicResource Brush.Primary.Tint}"
+                    CornerRadius="4" Margin="8,0,0,0" Padding="5,1" VerticalAlignment="Center">
+              <TextBlock Text="推荐" FontSize="11" Foreground="{DynamicResource Brush.Primary}" />
+            </Border>
+          </Grid>
+          <TextBlock Classes="muted" Text="{Binding Description}" IsVisible="{Binding HasDescription}"
+                     FontSize="12" TextWrapping="Wrap" />
+        </StackPanel>
+        <Border Grid.Column="1" BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1"
+                CornerRadius="5" Margin="8,0,0,0" Padding="6,1" VerticalAlignment="Center"
+                IsVisible="{Binding Shortcut, Converter={x:Static ObjectConverters.IsNotNull}}">
+          <TextBlock Classes="muted" Text="{Binding Shortcut}" FontSize="11" />
         </Border>
-        <TextBlock Grid.Row="1" Grid.ColumnSpan="2" Classes="muted" Text="{Binding Description}"
-                   IsVisible="{Binding HasDescription}" FontSize="12" TextWrapping="Wrap" Margin="0,2,0,0" />
       </Grid>
     </DataTemplate>
   </UserControl.Resources>
@@ -22,15 +32,27 @@
       <Setter Property="HorizontalAlignment" Value="Stretch" />
       <Setter Property="HorizontalContentAlignment" Value="Stretch" />
       <Setter Property="VerticalContentAlignment" Value="Center" />
-      <Setter Property="MinHeight" Value="30" />
-      <Setter Property="Padding" Value="8,4" />
-      <Setter Property="Margin" Value="7,0,0,0" />
+      <Setter Property="MinHeight" Value="40" />
+      <Setter Property="Padding" Value="10,7" />
+      <Setter Property="Margin" Value="9,0,0,0" />
       <Setter Property="Cursor" Value="Hand" />
     </Style>
+    <!-- Fluent aligns the indicator to the first line. Center it on the whole choice. -->
+    <Style Selector="CheckBox.choice /template/ Grid#RootGrid > Grid, RadioButton.choice /template/ Border#RootBorder > Grid > Grid">
+      <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
+    <Style Selector="Border.option">
+      <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="10" />
+      <Setter Property="Margin" Value="1,3" />
+    </Style>
     <Style Selector="Border.option:pointerover">
+      <Setter Property="BorderBrush" Value="{DynamicResource Brush.Primary.Border}" />
       <Setter Property="Background" Value="{DynamicResource Brush.Bg.HoverOverlay}" />
     </Style>
     <Style Selector="Border.option.selected">
+      <Setter Property="BorderBrush" Value="{DynamicResource Brush.Primary}" />
       <Setter Property="Background" Value="{DynamicResource Brush.Primary.Tint}" />
     </Style>
     <Style Selector="Button.mode:pointerover">
@@ -58,32 +80,36 @@
       <Setter Property="Foreground" Value="{DynamicResource Brush.Error}" />
     </Style>
   </UserControl.Styles>
-  <Border Background="{DynamicResource Brush.Bg.Elevated}" CornerRadius="12" Padding="12,9" Margin="0,6,0,4"
-          BorderBrush="{DynamicResource Brush.Border.Strong}" BorderThickness="1">
-    <Grid RowDefinitions="Auto,Auto,Auto">
-      <Grid ColumnDefinitions="Auto,*,Auto,Auto,Auto,Auto" RowDefinitions="Auto,Auto" Margin="2,0,2,5">
-        <TextBlock Text="待回答" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center"
+  <Grid RowDefinitions="Auto,Auto,Auto" Margin="2,1">
+      <Grid ColumnDefinitions="Auto,Auto,*,Auto,Auto,Auto" Margin="1,0,0,7">
+        <TextBlock Text="待回答" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center"
                    Foreground="{DynamicResource Brush.Primary}" />
-        <TextBlock Name="PART_Header" Grid.Column="1" Text="{Binding HeaderText}" TextTrimming="CharacterEllipsis"
-                   MaxLines="1" TextWrapping="NoWrap"
-                   Classes="muted" FontSize="12" VerticalAlignment="Center" Margin="8,0" ToolTip.Tip="{Binding HeaderText}" />
-        <TextBlock Grid.Column="2" Classes="muted" FontSize="12" Text="{Binding ProgressText}" VerticalAlignment="Center" />
-        <TextBlock Name="PART_Policy" Grid.Column="3" Text="{Binding TimeoutLabel}" Classes="muted"
-                   FontSize="12" Margin="12,0,0,0" VerticalAlignment="Center" />
-        <TextBlock Grid.Column="4" Classes="icon muted" Text="&#xE916;" FontSize="12" Margin="12,0,4,0" />
-        <TextBlock Grid.Column="5" Classes="clock" Classes.warning="{Binding IsCountdownWarning}"
-                   Classes.critical="{Binding IsCountdownCritical}" Text="{Binding CountdownText}"
+        <TextBlock Grid.Column="1" Classes="muted" FontSize="12" Margin="10,0,0,0"
+                   Text="{Binding ProgressText}" VerticalAlignment="Center" />
+        <TextBlock Name="PART_Header" Grid.Column="2" Text="{Binding HeaderText}" TextTrimming="CharacterEllipsis"
+                   MaxLines="1" TextWrapping="NoWrap" VerticalAlignment="Center"
+                   Classes="muted" FontSize="12" Margin="8,0" ToolTip.Tip="{Binding HeaderText}" />
+        <TextBlock Grid.Column="3" Classes="icon muted" Text="&#xE916;" FontSize="12" VerticalAlignment="Center" />
+        <TextBlock Grid.Column="4" Classes="clock" Classes.warning="{Binding IsCountdownWarning}" Margin="5,0,8,0"
+                   Classes.critical="{Binding IsCountdownCritical}" Text="{Binding CountdownText}" VerticalAlignment="Center"
                    FontSize="12" FontWeight="SemiBold" ToolTip.Tip="{Binding TimeoutLabel}" />
+        <Button Grid.Column="5" Name="PART_StopQuestion" Background="{DynamicResource Brush.Bg.Secondary}" Width="30" Height="30" Padding="0" CornerRadius="8"
+                Command="{Binding $parent[views:ComposerView].((vm:ComposerViewModel)DataContext).StopCommand}"
+                ToolTip.Tip="停止任务" AutomationProperties.Name="停止任务">
+          <Border Width="10" Height="10" CornerRadius="2" Background="{DynamicResource Brush.Text.Secondary}" />
+        </Button>
       </Grid>
       <ScrollViewer Name="PART_Body" Grid.Row="1" MaxHeight="268" VerticalScrollBarVisibility="Auto"
                     HorizontalScrollBarVisibility="Disabled" IsEnabled="{Binding IsInteractionEnabled}">
         <StackPanel>
-          <TextBlock Text="{Binding QuestionText}" FontSize="14" FontWeight="SemiBold" Margin="2,0,6,4"
-                     TextWrapping="Wrap" LineHeight="21" />
+          <Grid ColumnDefinitions="*,Auto" Margin="2,0,3,7">
+            <TextBlock Text="{Binding QuestionText}" FontSize="16" FontWeight="SemiBold" TextWrapping="Wrap" LineHeight="24" />
+            <TextBlock Grid.Column="1" Classes="muted" Text="{Binding SelectionLabel}" FontSize="12" Margin="10,4,0,0" />
+          </Grid>
           <ItemsControl ItemsSource="{Binding SingleOptions}">
             <ItemsControl.ItemTemplate>
               <DataTemplate x:DataType="vm:UserQuestionOptionViewModel">
-                <Border Classes="option" Classes.selected="{Binding IsSelected}" CornerRadius="7" Margin="0,1">
+                <Border Classes="option" Classes.selected="{Binding IsSelected}">
                   <RadioButton Classes="choice" Background="Transparent" GroupName="{Binding GroupName}" IsChecked="{Binding IsSelected, Mode=TwoWay}"
                                Content="{Binding}" ContentTemplate="{StaticResource OptionText}" AutomationProperties.Name="{Binding Label}" />
                 </Border>
@@ -93,15 +119,20 @@
           <ItemsControl ItemsSource="{Binding MultipleOptions}">
             <ItemsControl.ItemTemplate>
               <DataTemplate x:DataType="vm:UserQuestionOptionViewModel">
-                <Border Classes="option" Classes.selected="{Binding IsSelected}" CornerRadius="7" Margin="0,1">
+                <Border Classes="option" Classes.selected="{Binding IsSelected}">
                   <CheckBox Classes="choice" Background="Transparent" IsChecked="{Binding IsSelected, Mode=TwoWay}" Content="{Binding}"
                             ContentTemplate="{StaticResource OptionText}" AutomationProperties.Name="{Binding Label}" />
                 </Border>
               </DataTemplate>
             </ItemsControl.ItemTemplate>
           </ItemsControl>
-          <Button Name="PART_Other" Classes="mode" Content="其他…" IsVisible="{Binding ShowOtherButton}"
-                  Command="{Binding ExpandOtherCommand}" HorizontalAlignment="Left" />
+          <Button Name="PART_Other" Classes="mode" Classes.active="{Binding ShowCustomInput}" Margin="1,3,0,1" IsVisible="{Binding ShowOtherButton}"
+                  Command="{Binding ExpandOtherCommand}" HorizontalAlignment="Left">
+            <StackPanel Orientation="Horizontal" Spacing="6">
+              <TextBlock Text="其他" />
+              <TextBlock Classes="icon" Text="&#xE711;" FontSize="10" VerticalAlignment="Center" IsVisible="{Binding ShowCustomInput}" />
+            </StackPanel>
+          </Button>
           <TextBox Name="PART_Custom" Classes="field" IsVisible="{Binding ShowCustomInput}" Text="{Binding CustomText, Mode=TwoWay}"
                    PlaceholderText="{Binding CustomPlaceholder}" AcceptsReturn="True" TextWrapping="Wrap"
                    MaxHeight="86" FontSize="13" Padding="9,6" Margin="1,3,4,2" />
@@ -110,24 +141,21 @@
       <StackPanel Grid.Row="2" IsEnabled="{Binding IsInteractionEnabled}">
         <TextBlock Text="{Binding ErrorText}" IsVisible="{Binding HasError}" FontSize="12" TextWrapping="Wrap"
                    Foreground="{DynamicResource Brush.Error}" />
-        <TextBlock Text="{Binding SubmissionHint}" IsVisible="{Binding SubmissionHint, Converter={x:Static ObjectConverters.IsNotNull}}"
-                   Classes="muted" FontSize="12" TextWrapping="Wrap" Margin="2,5,0,0" />
         <Border BorderThickness="0,1,0,0" BorderBrush="{DynamicResource Brush.Border}" Margin="0,6,0,0" Padding="0,7,0,0">
           <Grid Name="PART_Footer" ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto">
             <WrapPanel Orientation="Horizontal">
-              <Button Classes="mode" Classes.active="{Binding IsCurrentSkipped}" Content="跳过本题"
+              <Button Classes="mode" Classes.active="{Binding IsCurrentSkipped}" Content="跳过"
                       Command="{Binding SkipModeCommand}" ToolTip.Tip="再次点击可恢复回答" />
-              <Button Classes="mode" Classes.active="{Binding IsCurrentDelegated}" Content="交给 Agent 决定"
-                      Command="{Binding DelegateModeCommand}" ToolTip.Tip="由 Agent 自行选择，再次点击可恢复回答" />
+              <Button Classes="mode" Classes.active="{Binding IsCurrentDelegated}" Content="交给 MolaGPT 决定"
+                      Command="{Binding DelegateModeCommand}" ToolTip.Tip="由 MolaGPT 自行选择，再次点击可恢复回答" />
             </WrapPanel>
             <StackPanel Name="PART_Navigation" Grid.Column="1" Orientation="Horizontal" Spacing="6" HorizontalAlignment="Right">
-              <Button Classes="mode" Content="上一题" Command="{Binding PreviousCommand}" />
+              <Button Classes="mode" Content="上一题" IsVisible="{Binding HasPreviousQuestion}" Command="{Binding PreviousCommand}" />
               <Button Classes="primary nav" Content="下一题" Command="{Binding NextCommand}" IsVisible="{Binding !IsLastQuestion}" />
               <Button Classes="primary nav" Content="提交回答" Command="{Binding SubmitCommand}" IsVisible="{Binding IsLastQuestion}" />
             </StackPanel>
           </Grid>
         </Border>
       </StackPanel>
-    </Grid>
-  </Border>
+  </Grid>
 </UserControl>

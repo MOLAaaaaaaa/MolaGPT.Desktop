@@ -25,10 +25,14 @@ public sealed class MemoryFileStore
     private const int HistoryKeep = 20;
 
     private readonly object _writeLock = new();
+    private readonly IReadOnlyList<MemorySection> _sections;
 
-    public MemoryFileStore(string? rootOverride = null)
+    /// <param name="sections">The headings whose bullets are entries; the user's
+    /// five when omitted.</param>
+    public MemoryFileStore(string? rootOverride = null, IReadOnlyList<MemorySection>? sections = null)
     {
         Root = rootOverride ?? DefaultRoot();
+        _sections = sections ?? MemorySectionRules.All;
     }
 
     public string Root { get; }
@@ -65,7 +69,7 @@ public sealed class MemoryFileStore
             if (!File.Exists(MemoryPath)) return MemoryDocument.Empty;
             var stamp = File.GetLastWriteTimeUtc(MemoryPath);
             var text = ReadAllTextShared(MemoryPath);
-            return new MemoryDocument(text, MemoryMarkdown.Parse(text), stamp);
+            return new MemoryDocument(text, MemoryMarkdown.Parse(text, _sections), stamp);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -141,7 +145,7 @@ public sealed class MemoryFileStore
     public MemoryWriteResult Add(MemorySection section, string text, MemoryOrigin origin,
         double confidence = 1, string? profileKey = null, DateOnly? today = null, string? topicId = null)
     {
-        var clean = text.Trim();
+        var clean = OneLine(text);
         if (clean.Length == 0) return MemoryWriteResult.Fail("记忆内容不能为空。");
 
         return Mutate(document =>
@@ -152,9 +156,12 @@ public sealed class MemoryFileStore
             if (duplicate is not null)
                 return MemoryMutation.NoChange($"已有相同记忆：{duplicate.Text}", duplicate.Id);
 
+            var id = MemoryMarkdown.NewId();
+            while (document.Entries.Any(existing => existing.Id == id)) id = MemoryMarkdown.NewId();
+
             var entry = new MemoryEntry
             {
-                Id = MemoryMarkdown.NewId(),
+                Id = id,
                 Section = section,
                 Text = clean,
                 Confidence = Math.Clamp(confidence, 0, 1),
@@ -169,7 +176,7 @@ public sealed class MemoryFileStore
 
     public MemoryWriteResult Replace(MemoryEntry target, string text, MemoryOrigin origin, DateOnly? today = null)
     {
-        var clean = text.Trim();
+        var clean = OneLine(text);
         if (clean.Length == 0) return MemoryWriteResult.Fail("记忆内容不能为空。");
 
         return Mutate(document =>
@@ -203,6 +210,11 @@ public sealed class MemoryFileStore
                 : MemoryMutation.Write(updated, current.Id);
         });
     }
+
+    /// <summary>An entry is one line of the file; what follows a line break would be
+    /// left behind as text that belongs to nothing.</summary>
+    private static string OneLine(string text) => string.Join(' ',
+        MemoryMarkdown.SplitLines(text).Select(line => line.Trim()).Where(line => line.Length > 0));
 
     /// <summary>
     /// Re-find an entry in a freshly read document. Ids are matched first, then

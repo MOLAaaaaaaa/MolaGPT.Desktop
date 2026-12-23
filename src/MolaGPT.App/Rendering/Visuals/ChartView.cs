@@ -5,6 +5,7 @@ using Avalonia.Controls.Documents;
 using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.Threading;
 using MolaGPT.Presentation.Visuals;
 
 namespace MolaGPT.App.Rendering;
@@ -20,36 +21,62 @@ public sealed class ChartView : UserControl
     public const double EstimatedHeight = 340;
 
     private readonly ChartSpec _spec;
+    private readonly bool _embedded;
     private readonly ChartSurface _surface;
     private readonly List<(Border Swatch, int Index)> _swatches = new();
 
-    public ChartView(ChartSpec spec)
+    /// <param name="embedded">Part of a mola-ui 2.0 interface, which supplies the frame.</param>
+    /// <param name="previous">The chart this one replaces; series the reader hid stay hidden.</param>
+    public ChartView(ChartSpec spec, bool embedded = false, ChartView? previous = null)
     {
         _spec = spec;
-        _surface = new ChartSurface(spec) { Height = SurfaceHeight, Margin = new Thickness(8, 4, 12, 0) };
+        _embedded = embedded;
+        _surface = new ChartSurface(spec, previous?._surface) { Height = SurfaceHeight, Margin = new Thickness(8, 4, 12, 0) };
 
         var root = new StackPanel();
         root.Children.Add(BuildHeader());
         root.Children.Add(_surface);
         root.Children.Add(BuildLegend());
-        Content = new Border { Classes = { "uiblockframe" }, Child = root };
+        if (spec.TotalPoints > ChartSpec.MaxPoints)
+        {
+            root.Children.Add(new TextBlock
+            {
+                Text = $"共 {spec.TotalPoints} 个点，图中为前 {ChartSpec.MaxPoints} 个",
+                Classes = { "muted" },
+                FontSize = 11,
+                Margin = new Thickness(14, 0, 14, 10),
+            });
+        }
+
+        Content = VisualTheme.Frame(this, root, embedded);
         HorizontalAlignment = HorizontalAlignment.Stretch;
 
         ActualThemeVariantChanged += (_, _) => RefreshSwatches();
         AttachedToVisualTree += (_, _) => RefreshSwatches();
+        // Stepping through the data with the arrow keys replaces the chart each
+        // time; focus can only move once the new one is on screen.
+        if (previous?._surface.IsFocused == true) Dispatcher.UIThread.Post(() => _surface.Focus());
     }
+
+    /// <summary>Makes the data clickable: the callback gets the position, from
+    /// zero, of what was clicked, and <paramref name="selected"/> marks it.</summary>
+    public void EnablePicking(int? selected, Action<int> picked) => _surface.EnablePicking(selected, picked);
 
     private Control BuildHeader()
     {
         var header = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Margin = new Thickness(14, 10, 12, 0) };
-        header.Children.Add(new TextBlock
+        if (!_embedded || !string.IsNullOrWhiteSpace(_spec.Title))
         {
-            Text = string.IsNullOrWhiteSpace(_spec.Title) ? "图表" : _spec.Title,
-            FontSize = 13,
-            FontWeight = FontWeight.SemiBold,
-            TextTrimming = TextTrimming.CharacterEllipsis,
-            VerticalAlignment = VerticalAlignment.Center,
-        });
+            header.Children.Add(new TextBlock
+            {
+                Text = string.IsNullOrWhiteSpace(_spec.Title) ? "图表" : _spec.Title,
+                FontSize = 13,
+                FontWeight = FontWeight.SemiBold,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                VerticalAlignment = VerticalAlignment.Center,
+            });
+        }
+
         if (!string.IsNullOrWhiteSpace(_spec.Unit))
         {
             header.Children.Add(new TextBlock
@@ -104,6 +131,7 @@ public sealed class ChartView : UserControl
         if (toggle)
         {
             ToolTip.SetTip(item, "点击显示或隐藏");
+            item.Opacity = _surface.IsHidden(index) ? 0.45 : 1;
             item.Click += (_, _) => item.Opacity = _surface.ToggleSeries(index) ? 0.45 : 1;
         }
         else
@@ -127,15 +155,49 @@ internal sealed class ChartSurface : Control
     private readonly bool[] _hidden;
     private Point? _hover;
 
+    private Action<int>? _picked;
+    private int? _selected;
+    /// <summary>What a point on the surface refers to, as last drawn.</summary>
+    private Func<Point, int?> _hit = _ => null;
+    private int _pickable;
+
     protected override Size MeasureOverride(Size availableSize) =>
         new(double.IsInfinity(availableSize.Width) ? 640 : availableSize.Width, 0);
 
-    public ChartSurface(ChartSpec spec)
+    public ChartSurface(ChartSpec spec, ChartSurface? previous)
     {
         _spec = spec;
-        _hidden = new bool[spec.Series.Count];
+        _hidden = previous?._hidden is { } hidden && hidden.Length == spec.Series.Count ? [.. hidden] : new bool[spec.Series.Count];
         ClipToBounds = true;
         ActualThemeVariantChanged += (_, _) => InvalidateVisual();
+    }
+
+    public bool IsHidden(int index) => _hidden[index];
+
+    public void EnablePicking(int? selected, Action<int> picked)
+    {
+        _selected = selected;
+        _picked = picked;
+        _pickable = _spec.Type == ChartType.Scatter ? _spec.Series[0].Points.Count : _spec.Categories.Count;
+        Focusable = true;
+        Cursor = new Cursor(StandardCursorType.Hand);
+        InvalidateVisual();
+    }
+
+    protected override void OnPointerPressed(PointerPressedEventArgs e)
+    {
+        base.OnPointerPressed(e);
+        if (_picked is null || !e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
+        if (_hit(e.GetPosition(this)) is { } index) _picked(index);
+        e.Handled = true;
+    }
+
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        base.OnKeyDown(e);
+        if (_picked is null || _pickable == 0 || e.Key is not (Key.Left or Key.Right)) return;
+        _picked(_selected is { } at ? Math.Clamp(at + (e.Key == Key.Left ? -1 : 1), 0, _pickable - 1) : 0);
+        e.Handled = true;
     }
 
     public bool ToggleSeries(int index)
@@ -174,6 +236,8 @@ internal sealed class ChartSurface : Control
     {
         base.Render(context);
         if (Bounds.Width < 40 || Bounds.Height < 40) return;
+        // A drawn control only gets the pointer where something is drawn.
+        context.FillRectangle(Brushes.Transparent, new Rect(Bounds.Size));
         switch (_spec.Type)
         {
             case ChartType.Pie: RenderPie(context); break;
@@ -191,7 +255,10 @@ internal sealed class ChartSurface : Control
         var visible = Enumerable.Range(0, _spec.Series.Count).Where(i => !_hidden[i]).ToList();
         var stacked = _spec.Stacked && _spec.Type is ChartType.Bar or ChartType.Area;
 
-        double min = 0, max = 0;
+        // Bars and areas measure from zero. A line shows change, and forcing zero
+        // into view would flatten 82 → 77 into nothing.
+        var fromZero = _spec.Type != ChartType.Line;
+        double min = fromZero ? 0 : double.PositiveInfinity, max = fromZero ? 0 : double.NegativeInfinity;
         for (var c = 0; c < n; c++)
         {
             double positive = 0, negative = 0;
@@ -216,7 +283,13 @@ internal sealed class ChartSurface : Control
             }
         }
 
-        if (max - min < 1e-12) max = min + 1;
+        if (min > max) (min, max) = (0, 1);
+        if (max - min < 1e-12)
+        {
+            var half = fromZero || min == 0 ? 1 : Math.Abs(min) / 2;
+            (min, max) = fromZero ? (min, min + 1) : (min - half, max + half);
+        }
+
         var step = VisualTheme.NiceStep((max - min) / 5);
         var yMin = Math.Floor(min / step) * step;
         var yMax = Math.Ceiling(max / step) * step;
@@ -231,6 +304,14 @@ internal sealed class ChartSurface : Control
         double Y(double v) => plot.Bottom - (v - yMin) / (yMax - yMin) * plot.Height;
         var band = plot.Width / n;
         double X(int c) => plot.X + band * (c + 0.5);
+        _hit = p => p.X >= plot.X && p.X <= plot.Right ? Math.Clamp((int)((p.X - plot.X) / band), 0, n - 1) : null;
+
+        if (_selected is { } picked && picked >= 0 && picked < n)
+        {
+            var width = Math.Min(band, 90);
+            context.DrawRectangle(VisualTheme.Brush(this, "Brush.Primary.Soft", Brushes.MistyRose), null,
+                new Rect(X(picked) - width / 2, plot.Y, width, plot.Height), 6, 6);
+        }
 
         var grid = new Pen(VisualTheme.Brush(this, "Brush.Divider", Brushes.LightGray), 1);
         foreach (var (value, text) in labels)
@@ -240,7 +321,8 @@ internal sealed class ChartSurface : Control
             context.DrawText(text, new Point(left - text.Width - 6, y - text.Height / 2));
         }
 
-        context.DrawLine(new Pen(VisualTheme.Brush(this, "Brush.Text.Muted", Brushes.Gray), 1), new Point(plot.X, Y(0)), new Point(plot.Right, Y(0)));
+        if (yMin <= 0 && yMax >= 0)
+            context.DrawLine(new Pen(VisualTheme.Brush(this, "Brush.Text.Muted", Brushes.Gray), 1), new Point(plot.X, Y(0)), new Point(plot.Right, Y(0)));
 
         // Category labels: every k-th, so they never overlap.
         var widest = _spec.Categories.Max(c => Text(c, muted).Width) + 8;
@@ -306,19 +388,31 @@ internal sealed class ChartSurface : Control
 
                 if (_spec.Type == ChartType.Area)
                 {
-                    var solid = points.Where(p => p is not null).Select(p => p!.Value).ToList();
-                    if (solid.Count >= 2)
+                    // One area per unbroken run, so a gap in the data stays a gap.
+                    var at = 0;
+                    var used = 0;
+                    while (at < points.Count)
                     {
-                        var area = new StreamGeometry();
-                        using (var g = area.Open())
+                        if (points[at] is null) { at++; continue; }
+                        var end = at;
+                        while (end < points.Count && points[end] is not null) end++;
+                        var count = end - at;
+                        if (count >= 2)
                         {
-                            g.BeginFigure(solid[0], true);
-                            foreach (var p in solid.Skip(1)) g.LineTo(p);
-                            for (var i = lower.Count - 1; i >= 0; i--) g.LineTo(lower[i]);
-                            g.EndFigure(true);
+                            var area = new StreamGeometry();
+                            using (var g = area.Open())
+                            {
+                                g.BeginFigure(points[at]!.Value, true);
+                                for (var i = 1; i < count; i++) g.LineTo(points[at + i]!.Value);
+                                for (var i = count - 1; i >= 0; i--) g.LineTo(lower[used + i]);
+                                g.EndFigure(true);
+                            }
+
+                            context.DrawGeometry(SeriesBrush(s, 0.22), null, area);
                         }
 
-                        context.DrawGeometry(SeriesBrush(s, 0.22), null, area);
+                        used += count;
+                        at = end;
                     }
                 }
 
@@ -406,14 +500,20 @@ internal sealed class ChartSurface : Control
             context.DrawText(text, new Point(X(v) - text.Width / 2, plot.Bottom + 5));
         }
 
+        _hit = at => visible
+            .SelectMany(s => _spec.Series[s].Points.Select((p, i) => (Index: i, Distance: Math.Sqrt(Math.Pow(at.X - X(p.X), 2) + Math.Pow(at.Y - Y(p.Y), 2)))))
+            .Where(p => p.Distance < 28).OrderBy(p => p.Distance).Select(p => (int?)p.Index).FirstOrDefault();
+
         (double Distance, int Series, (double X, double Y) Point)? nearest = null;
         foreach (var s in visible)
         {
             var fill = SeriesBrush(s, 0.85);
-            foreach (var p in _spec.Series[s].Points)
+            for (var i = 0; i < _spec.Series[s].Points.Count; i++)
             {
+                var p = _spec.Series[s].Points[i];
                 var screen = new Point(X(p.X), Y(p.Y));
-                context.DrawEllipse(fill, null, screen, 3.6, 3.6);
+                var radius = _selected == i ? 7 : 3.6;
+                context.DrawEllipse(fill, null, screen, radius, radius);
                 if (_hover is { } hover)
                 {
                     var d = Math.Sqrt(Math.Pow(hover.X - screen.X, 2) + Math.Pow(hover.Y - screen.Y, 2));
@@ -454,31 +554,33 @@ internal sealed class ChartSurface : Control
         var inner = radius * 0.56;
         var separator = new Pen(VisualTheme.Brush(this, "Brush.Bg.Primary", Brushes.White), 2);
 
-        int? hovered = null;
-        if (_hover is { } hover)
+        int? SliceAt(Point at)
         {
-            var dx = hover.X - center.X;
-            var dy = hover.Y - center.Y;
+            var dx = at.X - center.X;
+            var dy = at.Y - center.Y;
             var r = Math.Sqrt(dx * dx + dy * dy);
-            if (r >= inner && r <= radius)
+            if (r < inner || r > radius) return null;
+            var angle = (Math.Atan2(dy, dx) + Math.PI / 2 + Math.Tau) % Math.Tau;
+            var acc = 0d;
+            foreach (var (index, value) in slices)
             {
-                var angle = (Math.Atan2(dy, dx) + Math.PI / 2 + Math.Tau) % Math.Tau;
-                var acc = 0d;
-                foreach (var (index, value) in slices)
-                {
-                    var sweep = value / total * Math.Tau;
-                    if (angle >= acc && angle < acc + sweep) { hovered = index; break; }
-                    acc += sweep;
-                }
+                var sweep = value / total * Math.Tau;
+                if (angle >= acc && angle < acc + sweep) return index;
+                acc += sweep;
             }
+
+            return null;
         }
+
+        _hit = SliceAt;
+        var hovered = _hover is { } hover ? SliceAt(hover) : null;
 
         var start = -Math.PI / 2;
         foreach (var (index, value) in slices)
         {
             var sweep = value / total * Math.Tau;
             var grow = hovered == index ? 5 : 0;
-            context.DrawGeometry(SeriesBrush(index), separator, Slice(center, radius + grow, inner, start, sweep));
+            context.DrawGeometry(SeriesBrush(index, _selected is { } chosen && chosen != index ? 0.4 : 1), separator, Slice(center, radius + grow, inner, start, sweep));
             start += sweep;
         }
 

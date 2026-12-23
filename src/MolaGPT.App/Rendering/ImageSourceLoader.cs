@@ -47,9 +47,7 @@ public static class ImageSourceLoader
             // connection goes offline. Controls still own displayed bitmaps.
             foreach (var key in s_order.ToArray())
             {
-                var url = key.Url.Trim().Trim('"', '\'');
-                if (!url.StartsWith("data:", StringComparison.OrdinalIgnoreCase)
-                    && !TryResolveLocalPath(url, out _)) continue;
+                if (IsRemote(key.Url)) continue;
                 RemoveCached(key);
             }
         }
@@ -60,11 +58,20 @@ public static class ImageSourceLoader
     /// device pixels wide. Returns null when the URL cannot be resolved — an
     /// unreachable image is an ordinary outcome in a transcript, not an error.
     /// </summary>
-    public static async Task<Bitmap?> LoadAsync(string url, int decodeWidth, CancellationToken ct = default)
+    public static async Task<Bitmap?> LoadAsync(
+        string url, int decodeWidth, CancellationToken ct = default, IReadOnlyList<string>? projectFolders = null)
     {
         if (string.IsNullOrWhiteSpace(url)) return null;
 
         ct.ThrowIfCancellationRequested();
+        // Resolve local paths in the caller's scope before consulting the shared cache.
+        url = url.Trim().Trim('"', '\'');
+        var local = !IsRemote(url) && !url.StartsWith("data:", StringComparison.OrdinalIgnoreCase);
+        if (local)
+        {
+            if (!TryResolveLocalPath(url, out var path, projectFolders)) return null;
+            url = path;
+        }
         var key = (url, decodeWidth);
         lock (s_cache)
         {
@@ -80,7 +87,9 @@ public static class ImageSourceLoader
         Bitmap? bitmap = null;
         try
         {
-            bitmap = await DecodeAsync(url.Trim().Trim('"', '\''), decodeWidth, ct).ConfigureAwait(false);
+            bitmap = local
+                ? Decode(await ReadFileAsync(url, ct).ConfigureAwait(false), decodeWidth)
+                : await DecodeAsync(url, decodeWidth, ct).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
@@ -163,9 +172,6 @@ public static class ImageSourceLoader
             var bytes = new byte[(int)size];
             return Convert.TryFromBase64Chars(payload, bytes, out _) ? Decode(bytes, decodeWidth) : null;
         }
-
-        if (TryResolveLocalPath(url, out var path))
-            return Decode(await ReadFileAsync(path, ct).ConfigureAwait(false), decodeWidth);
 
         if (!Uri.TryCreate(url, UriKind.Absolute, out var uri)) return null;
         if (uri.Scheme is not ("http" or "https")) return null;
@@ -273,7 +279,7 @@ public static class ImageSourceLoader
     /// <see cref="File.Exists(string)"/> on a UNC path opens an SMB connection
     /// with the user's credentials.
     /// </summary>
-    public static bool TryResolveLocalPath(string url, out string path)
+    public static bool TryResolveLocalPath(string url, out string path, IReadOnlyList<string>? projectFolders = null)
     {
         path = string.Empty;
         if (string.IsNullOrWhiteSpace(url)) return false;
@@ -285,17 +291,21 @@ public static class ImageSourceLoader
 
         foreach (var candidate in Candidates(raw, unescaped))
         {
-            if (!InImageFolder(candidate, out var full)) continue;
+            if (!InImageFolder(candidate, projectFolders, out var full)) continue;
             string? target;
             try { target = WorkspaceScope.ResolveLinks(full); }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { continue; }
-            if (!InImageFolder(target, out var final) || !File.Exists(final)) continue;
+            if (!InImageFolder(target, projectFolders, out var final) || !File.Exists(final)) continue;
             path = final;
             return true;
         }
 
         return false;
     }
+
+    private static bool IsRemote(string url) =>
+        url.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
+        || url.StartsWith("http://", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>Where the app itself writes images an answer can show: the
     /// conversations' working directories and the attachment store.</summary>
@@ -305,7 +315,7 @@ public static class ImageSourceLoader
         MolaGPT.Storage.AttachmentStore.DefaultRoot(),
     ];
 
-    private static bool InImageFolder(string? candidate, out string full)
+    private static bool InImageFolder(string? candidate, IReadOnlyList<string>? projectFolders, out string full)
     {
         full = string.Empty;
         if (candidate is not { Length: > 2 }
@@ -319,7 +329,7 @@ public static class ImageSourceLoader
 
         var resolved = full;
         return !resolved.StartsWith(@"\\", StringComparison.Ordinal)
-               && ImageFolders.Any(root => WorkspaceScope.Covers(root, resolved));
+               && ImageFolders.Concat(projectFolders ?? []).Any(root => WorkspaceScope.Covers(root, resolved));
     }
 
     private static IEnumerable<string?> Candidates(string raw, string unescaped)

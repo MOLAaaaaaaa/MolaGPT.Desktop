@@ -186,6 +186,10 @@ public sealed partial class ComposerViewModel : ObservableObject
         }
     }
 
+    /// <summary>Asks where a project's missing folder went. True once the project points
+    /// at a folder that exists.</summary>
+    public Func<ProjectItemViewModel, Task<bool>>? RelocateProjectAsync { get; set; }
+
     private readonly ChatViewModel _chat;
     private readonly BackgroundStreamService? _backgroundStreams;
     private readonly SettingsViewModel? _settings;
@@ -306,8 +310,13 @@ public sealed partial class ComposerViewModel : ObservableObject
                 }
                 OnPropertyChanged(nameof(IsMemoryChipVisible));
                 OnPropertyChanged(nameof(MemoryOnForConversation));
+                OnPropertyChanged(nameof(CanChooseProject));
                 UserQuestions.ShowConversation(_chat.ConversationId);
             }
+            if (e.PropertyName is nameof(ChatViewModel.ConversationId) or nameof(ChatViewModel.ActiveProject)
+                or nameof(ChatViewModel.ActiveProvider) or nameof(ChatViewModel.ActiveModel)
+                or nameof(ChatViewModel.IsAtmosphereMode))
+                OnPropertyChanged(nameof(IsProjectVisible));
             if (e.PropertyName is nameof(ChatViewModel.ActiveProvider) or nameof(ChatViewModel.ActiveModel))
             {
                 if (_chat.ActiveProvider?.Kind != ProviderKind.MolaGptProxy) ExitSlidesMode();
@@ -834,6 +843,28 @@ public sealed partial class ComposerViewModel : ObservableObject
         SubjectProvider?.Kind != ProviderKind.MolaGptProxy
         && SubjectModel?.SupportsToolCalling == true;
 
+    private ProjectItemViewModel? SubjectProject =>
+        SubjectProvider?.Kind == ProviderKind.MolaGptProxy || SubjectAtmosphere ? null
+        : _subject is { } s ? _chat.Projects?.Find(s.Row.ProjectId)
+        : _chat.ActiveProject;
+
+    /// <summary>A conversation's project is settled once the conversation exists: its
+    /// history is full of paths relative to that folder.</summary>
+    public bool CanChooseProject => _chat.ConversationId is null;
+
+    public bool IsProjectVisible =>
+        SubjectProject is not null || (CanChooseProject && IsApprovalModeVisible && !SubjectAtmosphere);
+
+    private async Task<bool> EnsureProjectFolderAsync()
+    {
+        if (SubjectProject is not { } project) return true;
+        // Off the UI thread: a folder on a sleeping or unplugged drive is slow to answer.
+        // Only the main one has to be there, but the prompt is about to ask for them all.
+        var found = await Task.Run(() => project.Folders.Where(Directory.Exists).ToArray());
+        if (found.Contains(project.Path)) return true;
+        return RelocateProjectAsync is not null && await RelocateProjectAsync(project);
+    }
+
     /// <summary>Full access is confirmed by the view before it gets here.</summary>
     public void SetApprovalMode(ToolPermissionMode mode)
     {
@@ -1124,6 +1155,7 @@ public sealed partial class ComposerViewModel : ObservableObject
         {
             if (EnsureAgentRuntimeAsync is null || !await EnsureAgentRuntimeAsync()) return;
         }
+        if (!await EnsureProjectFolderAsync()) return;
         if (navigation.IsCancellationRequested || (!isDirect && !CanSend())
             || _chat.ActiveProvider is not { } provider || _chat.ActiveModel is not { } model) return;
 
@@ -1224,7 +1256,7 @@ public sealed partial class ComposerViewModel : ObservableObject
             // Capture the conversation's options and history before attachment preparation can yield.
             var copyImages = CanUseByokPythonTool || CanUseByokFileTools;
             var referencePrompt = artifactReferences.Count > 0
-                ? ArtifactReferencePrompt.Build(artifactReferences, _chat.Messages, userMsg) : null;
+                ? ArtifactReferencePrompt.Build(artifactReferences, _chat.Messages, userMsg, SubjectProject is not null) : null;
             var backfillHistory = provider.Kind != ProviderKind.MolaGptProxy;
             var prior = _chat.Messages
                 .Where(m => !m.IsStreaming && m != userMsg && m != assistantMsg)
@@ -1245,7 +1277,8 @@ public sealed partial class ComposerViewModel : ObservableObject
                 UseThinking: IsThinkingEnabled, ReasoningEffort: IsReasoningEffortVisible ? ReasoningEffort : null,
                 ExtraBody: extras, ThinkingBudgetTokens: IsThinkingEnabled ? ThinkingBudgetTokens : null,
                 ThinkingParamKind: ResolveActiveThinkingParamKind(), RolePrompt: role?.Plan,
-                WorkStatus: CreateWorkStatus(provider, assistantMsg), SlidesMode: slidesMode), BuildHistorySeed(userMsg), maxTokens);
+                WorkStatus: CreateWorkStatus(provider, assistantMsg), SlidesMode: slidesMode,
+                VisualAnswers: VisualAnswersEnabled), BuildHistorySeed(userMsg), maxTokens);
 
             var outgoingUserText = userText;
             if (outgoingAttachments.Count > 0 && provider is MolaGptProxyProvider proxy)
@@ -1421,7 +1454,8 @@ public sealed partial class ComposerViewModel : ObservableObject
 
         var assistant = turn.AssistantMessage;
         assistant.MarkRequestStarted();
-        RememberArtifactContext(assistant, PythonArtifactMarkdownRewriter.CreateWorkspaceContext(request.ConversationId));
+        var projectFolder = LocalToolOptions.FromExtraBody(request.ExtraBody).ProjectRoot;
+        RememberArtifactContext(assistant, PythonArtifactMarkdownRewriter.CreateWorkspaceContext(request.ConversationId, projectFolder));
         var ct = turn.Cts.Token;
         using var checkpointCancellation = new CancellationTokenSource();
         var checkpointTask = SaveStreamProgressAsync(turn, checkpointCancellation.Token);
@@ -1439,7 +1473,7 @@ public sealed partial class ComposerViewModel : ObservableObject
                 {
                     RecordSlidesTools(turn, "continued");
                     assistant = await SplitAtInjectionAsync(turn, assistant, injected.Text);
-                    RememberArtifactContext(assistant, PythonArtifactMarkdownRewriter.CreateWorkspaceContext(request.ConversationId));
+                    RememberArtifactContext(assistant, PythonArtifactMarkdownRewriter.CreateWorkspaceContext(request.ConversationId, projectFolder));
                     continue;
                 }
                 if (chunk.Tool is { } tool) TrackTool(turn, tool);
@@ -1650,7 +1684,8 @@ public sealed partial class ComposerViewModel : ObservableObject
                 if (!string.IsNullOrWhiteSpace(denied)) deniedPaths.Add(denied);
                 // The memory snapshots are ours, not context: the model has no
                 // business reading the versions of MEMORY.md it used to have.
-                if (_memory is not null) deniedPaths.Add(_memory.Files.HistoryDirectory);
+                // Projects' memory is kept per project; this one's is in the prompt.
+                if (_memory is not null) deniedPaths.AddRange([_memory.Files.HistoryDirectory, _memory.ProjectsRoot]);
                 if (deniedPaths.Count > 0)
                     enabledTools["fileToolsDeniedPaths"] = string.Join(",", deniedPaths);
 
@@ -1663,6 +1698,12 @@ public sealed partial class ComposerViewModel : ObservableObject
                     readableRoots.Add(_memory.Files.Root);
                 if (readableRoots.Count > 0)
                     enabledTools["fileToolsReadableRoots"] = string.Join(",", readableRoots);
+            }
+
+            if (SubjectProject is { } project)
+            {
+                enabledTools["projectFolders"] = project.Folders;
+                enabledTools["projectId"] = project.Id;
             }
 
             if (IsAgentWorkTurn)
@@ -2097,11 +2138,12 @@ public sealed partial class ComposerViewModel : ObservableObject
         // available in it. Both must reach the model even when there is no
         // persona / conversation / model prompt, so they are folded in after
         // interpolation rather than gated behind the merged-prompt early return.
-        // Memory goes first among the appendices: the others describe what this
-        // machine can do, this one describes who is asking.
+        // The project's own instructions come first: they are the user's words, as the
+        // prompts above are. Memory goes next: the others describe what this machine
+        // can do, this one describes who is asking.
         var appendices = new[]
             {
-                BuildMemoryHint(), BuildPythonEnvironmentHint(), BuildBackgroundTaskHint(),
+                BuildProjectInstructions(), BuildProjectMemory(), BuildMemoryHint(), BuildProjectHint(), BuildPythonEnvironmentHint(), BuildBackgroundTaskHint(),
                 BuildBrowserProtocolHint(), BuildComputerUseProtocolHint(), BuildSkillCatalogHint(),
                 VisualAnswersEnabled ? VisualAnswerPrompt.Text : null,
                 IsAgentWorkTurn && _userQuestions is not null && userQuestionsAllowed != false ? UserQuestionTool.SystemHint : null
@@ -2155,6 +2197,40 @@ public sealed partial class ComposerViewModel : ObservableObject
         }
     }
 
+    private string? BuildProjectInstructions()
+    {
+        if (SubjectProject is not { } project) return null;
+        var blocks = new List<string>();
+        if (ProjectInstructions.ForPrompt(project.Path) is { } main)
+            blocks.Add($"<项目说明 来源=\"{ProjectInstructions.FileName}\">\n{main}\n</项目说明>");
+        foreach (var folder in project.Folders.Skip(1).Where(Directory.Exists))
+            if (ProjectInstructions.ForPrompt(folder) is { } text)
+                blocks.Add($"<文件夹说明 来源=\"{Path.Combine(folder, ProjectInstructions.FileName)}\">\n"
+                    + $"以下内容只适用于 {folder}。\n\n{text}\n</文件夹说明>");
+        return blocks.Count == 0 ? null : string.Join("\n\n", blocks);
+    }
+
+    private string? BuildProjectMemory() =>
+        SubjectProject is { } project && MemoryAppliesHere && _memory!.IsMemoryOn(SubjectConversationId)
+            ? MolaGPT.Core.Memory.MemoryProjector.ProjectBlock(_memory.ProjectEntries(project.Id))
+            : null;
+
+    private string? BuildProjectHint()
+    {
+        if (SubjectProject is not { } project || (!CanUseByokPythonTool && !CanUseByokFileTools)) return null;
+        var lines = new StringBuilder("<项目>\n");
+        if (project.Folders.Count == 1)
+            lines.Append($"本对话在用户的项目「{project.Name}」中进行，项目文件夹是 {project.Path}，相对路径都从这里算起。");
+        else
+        {
+            lines.Append($"本对话在用户的项目「{project.Name}」中进行。主文件夹是 {project.Path}，相对路径都从这里算起。项目还包括：");
+            foreach (var folder in project.Folders.Skip(1))
+                lines.Append("\n- ").Append(folder).Append(Directory.Exists(folder) ? "" : "（当前无法访问）");
+            lines.Append("\n这些文件夹要用完整路径访问。搜索文件时默认只搜索主文件夹，搜索其他文件夹需指定其路径。");
+        }
+        return lines.Append("\n</项目>").ToString();
+    }
+
     private string? BuildPythonEnvironmentHint()
     {
         if (!CanUseByokPythonTool || _settings is null) return null;
@@ -2162,7 +2238,14 @@ public sealed partial class ComposerViewModel : ObservableObject
         var options = _settings.BuildPythonExecutionOptions();
         var fullAccess = ApprovalMode == ToolPermissionMode.FullAccess
                          || options.PermissionMode == PythonPermissionMode.FullAccess;
-        var lines = new List<string>
+        var inProject = SubjectProject is not null;
+        var lines = inProject ? new List<string>
+        {
+            $"代码在{(SubjectProject!.Folders.Count == 1 ? "项目" : "主")}文件夹中运行。本对话另有专属工作目录 {PythonExecutionTool.GetSessionDirectory(SubjectConversationId!)}（代码中用环境变量 MOLAGPT_SESSION_DIR 取得），文件跨轮次保留；草稿和中间文件放在那里，只有用户要的结果才写进项目。",
+            "只在回复里展示的图表存为 PNG/JPG，也放在工作目录，按 display_instructions 给的相对路径展示，不要编造 URL 或绝对路径。",
+            "pip 装的包只在本对话有效，它们的命令行工具已在 PATH 上，按名字直接调用。"
+        }
+        : new List<string>
         {
             // 「文件跨轮次保留」听起来像是有东西可找，新对话第一轮却必然是空的：实测
             // 模型会为此花掉一次 glob 加一次 grep 去确认一个空目录。目录空就直接说。
@@ -2178,7 +2261,9 @@ public sealed partial class ComposerViewModel : ObservableObject
         // acting.
         if (!fullAccess)
         {
-            lines.Add("默认只有工作目录可读写，另外系统和程序目录可读；用户的个人文件夹不在其中。要读写别处（含桌面、文档、下载），在 paths 参数里声明该文件夹，用户确认一次后长期有效；未声明就访问会直接报错并列出已批准范围，此时向用户说明需要哪个位置、为什么，不要反复重试。");
+            lines.Add((inProject
+                ? "默认只有工作目录可读写，另外项目文件夹、系统和程序目录可读；用户的其他个人文件夹不在其中。要写入项目，或读写别处（含桌面、文档、下载），"
+                : "默认只有工作目录可读写，另外系统和程序目录可读；用户的个人文件夹不在其中。要读写别处（含桌面、文档、下载），") + "在 paths 参数里声明该文件夹，用户确认一次后长期有效；未声明就访问会直接报错并列出已批准范围，此时向用户说明需要哪个位置、为什么，不要反复重试。");
             lines.Add("删除移动文件、装包、起子进程需要用户确认，合并成一次执行并在 description 里说清意图。");
         }
 
@@ -2333,7 +2418,7 @@ public sealed partial class ComposerViewModel : ObservableObject
         if (!canWrite && !canRecall) return null;
 
         var projection = _memory.Project(conversationId);
-        var rules = MolaGPT.Core.Memory.MemoryProjector.UsageRules(canWrite, canRecall);
+        var rules = MolaGPT.Core.Memory.MemoryProjector.UsageRules(canWrite, canRecall, SubjectProject is not null);
         if (canWrite)
             rules += Environment.NewLine + "已有记忆主题（大类 / 主题）：" +
                 string.Join("；", _memory.Topics().Select(topic => $"{topic.Group} / {topic.Title}"));
@@ -2375,21 +2460,28 @@ public sealed partial class ComposerViewModel : ObservableObject
     }
 
     [RelayCommand(CanExecute = nameof(CanRetry), AllowConcurrentExecutions = true)]
-    public Task RetryAsync(MessageViewModel? assistantMsg) =>
-        CanRetry(assistantMsg) ? GenerateAgainAsync(assistantMsg, false) : Task.CompletedTask;
+    public async Task RetryAsync(MessageViewModel? assistantMsg)
+    {
+        if (CanRetry(assistantMsg) && await EnsureProjectFolderAsync())
+            await GenerateAgainAsync(assistantMsg, false);
+    }
 
     [RelayCommand(CanExecute = nameof(CanContinue), AllowConcurrentExecutions = true)]
-    public Task ContinueAsync(MessageViewModel? assistantMsg) =>
-        CanContinue(assistantMsg) ? GenerateAgainAsync(assistantMsg, true) : Task.CompletedTask;
-
-    public Task ReplyToExistingUserAsync(MessageViewModel? userMessage)
+    public async Task ContinueAsync(MessageViewModel? assistantMsg)
     {
-        if (!CanStartTurnHere || userMessage is null || userMessage.Role != ChatMessage.RoleUser
+        if (CanContinue(assistantMsg) && await EnsureProjectFolderAsync())
+            await GenerateAgainAsync(assistantMsg, true);
+    }
+
+    public async Task ReplyToExistingUserAsync(MessageViewModel? userMessage)
+    {
+        if (!await EnsureProjectFolderAsync()
+            || !CanStartTurnHere || userMessage is null || userMessage.Role != ChatMessage.RoleUser
             || !ReferenceEquals(_chat.Messages.LastOrDefault(), userMessage)
             || _chat.ActiveProvider is null || _chat.ActiveModel is null)
-            return Task.CompletedTask;
+            return;
         var assistant = _chat.BeginAssistantMessage();
-        return GenerateAgainAsync(assistant, false, newReply: true);
+        await GenerateAgainAsync(assistant, false, newReply: true);
     }
 
     private async Task GenerateAgainAsync(MessageViewModel? assistantMsg, bool continuation, bool newReply = false)
@@ -2571,7 +2663,8 @@ public sealed partial class ComposerViewModel : ObservableObject
                 RolePrompt: role?.Plan,
                 WorkResumeEntryId: workResumeEntryId,
                 WorkStatus: CreateWorkStatus(activeProvider, assistantMsg),
-                SlidesMode: activeProvider.Kind == ProviderKind.MolaGptProxy && AllowsSlidesModel(activeModel) ? SlidesMode : null);
+                SlidesMode: activeProvider.Kind == ProviderKind.MolaGptProxy && AllowsSlidesModel(activeModel) ? SlidesMode : null,
+                VisualAnswers: VisualAnswersEnabled);
             req = ApplyRoleRequestOptions(req, seed, maxTokens);
             RememberTurnTemplate(conversationId, activeProvider, activeModel, req, assistantMsg);
 
@@ -2623,7 +2716,7 @@ public sealed partial class ComposerViewModel : ObservableObject
 
     /// <summary>An answered card is still a running Work turn. Ordinary composer
     /// sends and injections stay paused while this is true; Stop remains available.</summary>
-    public bool IsWaitingForAnswer => _userQuestions?.GetPending(_chat.ConversationId) is not null;
+    public bool IsWaitingForAnswer => UserQuestions.IsVisible;
 
     private void OnUserQuestionStateChanged()
     {

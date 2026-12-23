@@ -15,6 +15,20 @@ public static class MemoryPrompts
         示例：『以后排查我的电脑都先诊断，等我确认再改配置』→交流偏好；『我是地球物理研究生，长期研究管涌』→个人背景和研究主题。
         """;
 
+    /// <summary>What belongs in a project's memory. The rest of this file is about the user.</summary>
+    public const string Project = """
+        本对话在项目中进行。memory_write 用 scope=project 维护本项目的记忆，以后在本项目的对话都会看到。
+        记录以后还用得上、又不能从项目文件、AGENTS.md 或版本历史直接看出来的内容：已定的方案及原因，用户对本项目的要求，踩过的坑和验证过的做法，需要跨对话延续的进度与待办，资料所在位置。
+        不记录文件结构、代码内容和本轮步骤，不写未经确认的推测，不重复已有条目。
+        在方案确定、用户纠正做法、查明不易发现的原因，或工作告一段落但仍有后续时记录；没有这类内容就不记。
+        情况变化时用 op=replace 更新原条目，事项完成或内容失效时用 op=delete 删除，target 填条目 id。
+        每条一句话，脱离本次对话也能看懂，时间写具体日期。只对本项目有效的内容不要写入 scope=user。
+        """;
+
+    /// <summary>Added when the user's own memory is being learned from a project's conversation.</summary>
+    public const string OutsideProject =
+        "\n这段对话在用户的一个项目中进行。只对该项目有效的决策、约定、进度和资料位置由项目记忆保存，不在保留范围内；只保留离开该项目仍然成立的用户信息。";
+
     public const string TopicRules = """
         主题分为关于你、兴趣与话题、项目与领域。主题名用简短名词，如交流偏好、跑步、MolaGPT；不要用一句具体任务当主题名。
         优先复用已有主题。topic 填主题名称，group 填上述大类，summary 用一句话概括主题，不要重复一整条详细记录。

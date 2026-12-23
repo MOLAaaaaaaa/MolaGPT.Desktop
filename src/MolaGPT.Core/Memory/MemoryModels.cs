@@ -30,7 +30,19 @@ public static class MemorySectionRules
 {
     public static IReadOnlyList<MemorySection> All => MemorySections.Ordered;
 
-    public static string Heading(MemorySection section) => MemorySections.Wire(section);
+    /// <summary>The sections of a project's memory. It records the work rather than
+    /// the user, so it shares none of the five above.</summary>
+    public static IReadOnlyList<MemorySection> ForProject { get; } =
+        [MemorySection.Decision, MemorySection.Convention, MemorySection.Progress, MemorySection.Reference];
+
+    public static string Heading(MemorySection section) => section switch
+    {
+        MemorySection.Decision => "决策与原因",
+        MemorySection.Convention => "约定",
+        MemorySection.Progress => "进度与待办",
+        MemorySection.Reference => "参考位置",
+        _ => MemorySections.Wire(section)
+    };
 
     /// <summary>
     /// Strict, unlike <c>MemorySections.FromWire</c>, which folds anything it
@@ -38,14 +50,16 @@ public static class MemorySectionRules
     /// the user's own prose, and its bullets must be left alone rather than
     /// quietly adopted as memories.
     /// </summary>
-    public static bool TryParse(string? heading, out MemorySection section)
+    public static bool TryParse(string? heading, out MemorySection section) => TryParse(heading, All, out section);
+
+    public static bool TryParse(string? heading, IReadOnlyList<MemorySection> sections, out MemorySection section)
     {
-        section = MemorySection.Identity;
+        section = sections[0];
         if (string.IsNullOrWhiteSpace(heading)) return false;
         var text = heading.Trim();
-        foreach (var candidate in MemorySections.Ordered)
+        foreach (var candidate in sections)
         {
-            if (!string.Equals(MemorySections.Wire(candidate), text, StringComparison.Ordinal)) continue;
+            if (!string.Equals(Heading(candidate), text, StringComparison.Ordinal)) continue;
             section = candidate;
             return true;
         }

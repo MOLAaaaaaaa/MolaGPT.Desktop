@@ -6,6 +6,7 @@ using System.Text.Json.Nodes;
 using MolaGPT.Core.Auth;
 using MolaGPT.Core.Chat;
 using MolaGPT.Core.Chat.Providers;
+using MolaGPT.Core.Chat.Tools;
 using MolaGPT.Core.Models;
 using MolaGPT.Presentation;
 using MolaGPT.Storage;
@@ -162,6 +163,33 @@ public sealed partial class ComposerViewModel
         extras[InternalExtraBodyKeys.RunSeed] = seed;
     }
 
+    private void BindQuestions(MolaGptStreamDecoder decoder, MolaGptProxyProvider proxy, BackgroundStreamTask turn,
+        string runId, long accountGeneration, CancellationToken ct)
+    {
+        decoder.QuestionChanged = frame =>
+        {
+            if (ct.IsCancellationRequested || proxy.AccountSessionGeneration != accountGeneration) return;
+            if (frame is not { } data)
+            {
+                UserQuestions.SetChatQuestion(turn.ConversationId, runId, null);
+                return;
+            }
+            var raw = data.GetProperty("pendingQuestion");
+            if (!UserQuestionTool.TryParseQuestions("{\"questions\":" + raw.GetProperty("questions").GetRawText() + "}",
+                out var questions, out _)) return;
+            var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            var remaining = raw.GetProperty("deadlineAtMs").GetInt64() - data.GetProperty("serverNowMs").GetInt64();
+            var pending = new PendingUserQuestionSet(turn.ConversationId, raw.GetProperty("requestId").GetString()!,
+                now, now + Math.Max(0, remaining), raw.GetProperty("timeoutPolicy").GetString() == "skipped"
+                    ? UserQuestionTimeoutPolicy.Skipped : UserQuestionTimeoutPolicy.Delegated, questions);
+            UserQuestions.SetChatQuestion(turn.ConversationId, runId, pending, (requestId, answers) =>
+            {
+                if (proxy.AccountSessionGeneration != accountGeneration) throw new OperationCanceledException();
+                return proxy.AnswerQuestionAsync(runId, requestId, answers, ct);
+            });
+        };
+    }
+
     private async Task RunOfficialV2StreamLoopAsync(
         MolaGptProxyProvider proxy,
         ChatRequest request,
@@ -175,6 +203,7 @@ public sealed partial class ComposerViewModel
         var decoder = new MolaGptStreamDecoder();
         var accountGeneration = proxy.AccountSessionGeneration;
 
+        BindQuestions(decoder, proxy, turn, runId, accountGeneration, ct);
         assistant.RoutesModelKey = null;
         request = request with
         {
@@ -221,6 +250,7 @@ public sealed partial class ComposerViewModel
         {
             turn.IsReadingStream = false;
             if (ReferenceEquals(_activeTask, turn)) NotifyInjectState();
+            UserQuestions.SetChatQuestion(turn.ConversationId, runId, null);
             loopBgCts.Cancel();
             try { await checkpointTask; } catch (OperationCanceledException) { }
             try { await leaseTask; } catch (OperationCanceledException) { }
@@ -246,7 +276,8 @@ public sealed partial class ComposerViewModel
             if (proxy.AccountSessionGeneration != accountGeneration)
                 throw new OperationCanceledException("账户已切换，原请求已取消。");
 
-            if (!decoder.RotateRequested)
+            if (decoder.WaitingForQuestion) await Task.Delay(2000, ct);
+            else if (!decoder.RotateRequested)
             {
                 await Task.Delay(StreamRunPolicy.ExponentialBackoff(backoffAttempt++), ct);
             }
@@ -1139,6 +1170,7 @@ public sealed partial class ComposerViewModel
         string? failureMessage = null;
         try
         {
+            BindQuestions(decoder, proxy, turn, runId, accountGeneration, ct);
             turn.IsReadingStream = true;
             await DrainOfficialAttachUntilEndAsync(proxy, runId, decoder, turn, accountGeneration, initialTransportError: null, ct);
             ct.ThrowIfCancellationRequested();
@@ -1157,6 +1189,7 @@ public sealed partial class ComposerViewModel
         finally
         {
             turn.IsReadingStream = false;
+            UserQuestions.SetChatQuestion(turn.ConversationId, runId, null);
             bgCts.Cancel();
             try { await checkpointTask; } catch (OperationCanceledException) { }
             try { await leaseTask; } catch (OperationCanceledException) { }

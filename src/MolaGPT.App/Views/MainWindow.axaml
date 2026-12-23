@@ -122,6 +122,7 @@
       </Border>
 
       <Border Grid.Column="4" Name="PART_ArtifactCard"
+              r:MarkdownImageView.ProjectFolders="{Binding Chat.ActiveProject.Folders}"
               Width="0"
               Background="{DynamicResource Brush.Bg.Primary}"
               BorderBrush="{DynamicResource Brush.Border.Subtle}"

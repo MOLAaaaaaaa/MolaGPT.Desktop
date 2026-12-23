@@ -76,10 +76,14 @@ public static partial class PythonExecutionRiskAnalyzer
     /// under it are the tool's own sandbox and never flagged; paths outside it
     /// need the user's approval, unless a remembered or configured prefix already
     /// covers them.</param>
+    /// <param name="projectFolders">The folders of the project the code runs in, if any.
+    /// Naming a path in them is expected; whether the run may write there is settled by the
+    /// declared folders and enforced by the run's scope.</param>
     public static PythonExecutionRiskAnalysis Analyze(
         string code,
         PythonExecutionOptions? options,
-        string? workspaceRoot = null)
+        string? workspaceRoot = null,
+        IReadOnlyList<string>? projectFolders = null)
     {
         options ??= new PythonExecutionOptions();
         var flags = new List<PythonRiskFlag>();
@@ -192,6 +196,8 @@ public static partial class PythonExecutionRiskAnalyzer
             // The conversation's own working directory is where this tool is meant
             // to operate; paths in it are not worth a word.
             if (workspaceRoot is not null && PathMatchesAnyPrefix(literalPath, [workspaceRoot]))
+                continue;
+            if (projectFolders is not null && PathMatchesAnyPrefix(literalPath, projectFolders))
                 continue;
 
             // A path under an explicitly allowed prefix is trusted: no flag at

@@ -28,7 +28,8 @@ public sealed record MolaUiParseResult(MolaUiStatus Status, MolaUiEnvelope? Enve
 /// comments, ASCII double quotes left unescaped inside Chinese prose, and LaTeX
 /// backslashes left unescaped. The first two the reader tolerates natively;
 /// backslashes are first read as LaTeX; quotes are repaired by treating a
-/// quote as closing a string only when what follows is structural.
+/// quote as closing a string only when what follows is structural. What is
+/// still unreadable after that goes to <see cref="MolaUiReader"/>.
 /// </summary>
 public static partial class MolaUiParser
 {
@@ -64,7 +65,12 @@ public static partial class MolaUiParser
             }
             catch (JsonException)
             {
-                error = first.Message;
+                // Miscounted brackets and other slips the two repairs above do not cover.
+                var recovered = MolaUiReader.Read(text, closed);
+                if (recovered is { Error: null, Done: true })
+                    document = JsonDocument.Parse(MolaUiReader.ToJson(recovered.Value).GetRawText());
+                else
+                    error = recovered.Error ?? (closed ? "内容没有写完" : first.Message);
             }
         }
 

@@ -316,7 +316,7 @@ public static partial class LocalToolRegistry
     {
         using var doc = ParseArgs(argumentsJson);
         return FileToolset.ResolveApprovalTarget(
-            toolName, ReadArgString(doc?.RootElement, "path"), options.WorkspaceRoot);
+            toolName, ReadArgString(doc?.RootElement, "path"), options.FilesRoot);
     }
 
     private static string ExecuteReadFile(string argumentsJson, LocalToolOptions options, string? approvedPath, CancellationToken ct)
@@ -326,7 +326,7 @@ public static partial class LocalToolRegistry
         var path = ReadArgString(root, "path");
         var offset = ReadArgInt(root, "offset");
         var limit = ReadArgInt(root, "limit");
-        return SerializeToolResult(FileToolset.ReadFile(path, offset, limit, options.DeniedPathPrefixList, options.WorkspaceRoot, ct, approvedPath));
+        return SerializeToolResult(FileToolset.ReadFile(path, offset, limit, options.DeniedPathPrefixList, options.FilesRoot, ct, approvedPath));
     }
 
     private static string ExecuteGlob(string argumentsJson, LocalToolOptions options, string? approvedPath, CancellationToken ct)
@@ -336,7 +336,7 @@ public static partial class LocalToolRegistry
         var pattern = ReadArgString(root, "pattern");
         var path = ReadArgString(root, "path");
         var limit = ReadArgInt(root, "limit");
-        return SerializeToolResult(FileToolset.Glob(pattern, path, limit, options.DeniedPathPrefixList, options.WorkspaceRoot, ct, approvedPath));
+        return SerializeToolResult(FileToolset.Glob(pattern, path, limit, options.DeniedPathPrefixList, options.FilesRoot, ct, approvedPath));
     }
 
     private static string ExecuteGrep(string argumentsJson, LocalToolOptions options, string? approvedPath, CancellationToken ct)
@@ -351,7 +351,7 @@ public static partial class LocalToolRegistry
         var literal = ReadArgBool(root, "literal");
         var context = ReadArgInt(root, "context");
         return SerializeToolResult(FileToolset.Grep(
-            pattern, path, glob, ignoreCase, max, options.DeniedPathPrefixList, options.WorkspaceRoot, ct,
+            pattern, path, glob, ignoreCase, max, options.DeniedPathPrefixList, options.FilesRoot, ct,
             literal, context, approvedPath));
     }
 

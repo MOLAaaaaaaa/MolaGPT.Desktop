@@ -400,6 +400,7 @@ public sealed class StableVirtualizingStackPanel : VirtualizingPanel
         // A plot or chart is a fixed-height component; guessing low makes the
         // extent jump when a conversation full of them scrolls into view.
         UiBlockRow => 420,
+        QuestionRecordRow record => 40 + record.Review.Items.Count * 62,
         _ => 64
     };
 

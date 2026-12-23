@@ -1,5 +1,18 @@
 namespace MolaGPT.Storage;
 
+public sealed record ProjectRow
+{
+    public string Id { get; set; } = string.Empty;
+    public string Name { get; set; } = string.Empty;
+    public string Path { get; set; } = string.Empty;
+
+    /// <summary>The folders besides <see cref="Path"/>, as a JSON array.</summary>
+    public string ExtraPathsJson { get; set; } = "[]";
+    public long CreatedAt { get; set; }
+    public long UpdatedAt { get; set; }
+    public long? DeletedAt { get; set; }
+}
+
 public sealed record ConversationRow
 {
     public string Id { get; set; } = string.Empty;
@@ -15,6 +28,10 @@ public sealed record ConversationRow
     public string? SystemPromptMode { get; set; }
     public string RoleContextJson { get; set; } = "{}";
     public string? ActiveTimelineId { get; set; }
+
+    /// <summary>The project the conversation works in. Stored when the row is created
+    /// and never changed after.</summary>
+    public string? ProjectId { get; set; }
 
     public ConversationRow() { }
 

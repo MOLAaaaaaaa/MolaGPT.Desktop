@@ -7,6 +7,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using MolaGPT.Core.Auth;
+using MolaGPT.Core.Chat.Tools;
 using MolaGPT.Core.Models;
 using MolaGPT.Core.Net;
 
@@ -25,10 +26,17 @@ namespace MolaGPT.Core.Chat.Providers;
 /// </summary>
 public sealed class MolaGptProxyProvider : IChatProvider
 {
-    private static Dictionary<string, object> BuildClientFeatures(SlidesChatMode? mode)
+    private static Dictionary<string, object> BuildClientFeatures(ChatRequest request, bool questions)
     {
-        var features = new Dictionary<string, object> { ["subagents"] = 1, ["slides"] = 1 };
-        if (mode is null) return features;
+        var features = new Dictionary<string, object>
+        {
+            ["subagents"] = 1, ["slides"] = 1,
+            // The server writes the prompt, so it has to know what this client
+            // can draw. BYOK supplies its own prompt (VisualAnswerPrompt).
+            ["mola_ui"] = request.VisualAnswers, ["mola_ui_version"] = 2,
+        };
+        if (questions) features["userQuestionsV1"] = true;
+        if (request.SlidesMode is not { } mode) return features;
         features["slides_mode"] = true;
         if (mode.StyleId is { Length: > 0 } style) features["slides_style"] = new { id = style, brand = mode.Brand };
         return features;
@@ -539,7 +547,7 @@ public sealed class MolaGptProxyProvider : IChatProvider
             ["use_thinking"] = request.UseThinking ?? false,
             ["reasoning_effort"] = request.ReasoningEffort ?? "medium",
             ["enabled_tools"] = enabledTools,
-            ["client_features"] = BuildClientFeatures(request.SlidesMode),
+            ["client_features"] = BuildClientFeatures(request, decoder.QuestionChanged is not null),
             ["mola_error_protocol"] = 1,
             ["privacy_mode"] = false
         };
@@ -1154,6 +1162,7 @@ public sealed class MolaGptProxyProvider : IChatProvider
         var payload = new JsonObject
         {
             ["action"] = "attach",
+            ["userQuestionsV1"] = decoder.QuestionChanged is not null,
             ["run_id"] = runId,
             ["cursor"] = Math.Max(0, decoder.ConfirmedCursor)
         };
@@ -1173,6 +1182,27 @@ public sealed class MolaGptProxyProvider : IChatProvider
         await using var stream = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
         await foreach (var chunk in decoder.ReadAsync(stream, ct, expectV2Frames: true).ConfigureAwait(false))
             yield return chunk;
+    }
+
+    public async Task AnswerQuestionAsync(string runId, string requestId, IReadOnlyList<UserQuestionAnswerInput> answers, CancellationToken ct)
+    {
+        var jwt = _auth.CurrentJwt;
+        if (string.IsNullOrEmpty(jwt)) throw new MolaGptAuthExpiredException();
+        using var req = new HttpRequestMessage(HttpMethod.Post, ResolveStreamRunsEndpoint())
+        {
+            Content = JsonContent.Create(new {
+                action = "answer_question", run_id = runId, requestId,
+                answers = answers.Select(a => new { id = a.Id, status = UserQuestionWire.StatusText(a.Status),
+                    selectedIds = a.SelectedIds, custom = a.Custom })
+            })
+        };
+        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", jwt);
+        using var resp = await _http.SendAsync(req, ct).ConfigureAwait(false);
+        if (resp.StatusCode == HttpStatusCode.Conflict) return;
+        resp.EnsureSuccessStatusCode();
+        var result = await resp.Content.ReadFromJsonAsync<JsonObject>(cancellationToken: ct).ConfigureAwait(false);
+        if (result?["accepted"]?.GetValue<bool>() != true || result["requestId"]?.GetValue<string>() != requestId)
+            throw new InvalidDataException("未确认回答");
     }
 
     public async Task<StreamStopResponse?> StopStreamRunAsync(

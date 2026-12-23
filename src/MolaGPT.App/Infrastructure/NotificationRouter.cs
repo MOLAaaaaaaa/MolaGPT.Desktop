@@ -26,7 +26,11 @@ internal sealed class NotificationRouter : IDisposable
     private readonly MolaWindow _window;
     private MolaWindow _hostWindow;
     private readonly Func<string?> _currentConversationId;
+    private readonly UserQuestionCardViewModel _questions;
+    private readonly Func<string, string> _conversationTitle;
     private readonly List<AppNotification> _queued = new();
+    /// <summary>Conversations whose latest Windows toast is a question still waiting.</summary>
+    private readonly HashSet<string> _questionToasts = new(StringComparer.Ordinal);
     private bool _disposed;
 
     public NotificationRouter(
@@ -36,7 +40,9 @@ internal sealed class NotificationRouter : IDisposable
         NotificationHost host,
         AppNotificationService system,
         MolaWindow window,
-        Func<string?> currentConversationId)
+        Func<string?> currentConversationId,
+        UserQuestionCardViewModel questions,
+        Func<string, string> conversationTitle)
     {
         _center = center;
         _backgroundStreams = backgroundStreams;
@@ -46,11 +52,14 @@ internal sealed class NotificationRouter : IDisposable
         _window = window;
         _hostWindow = window;
         _currentConversationId = currentConversationId;
+        _questions = questions;
+        _conversationTitle = conversationTitle;
 
         _center.Published += OnPublished;
         _center.Dismissed += OnDismissed;
         _backgroundStreams.TaskCompleted += OnStreamCompleted;
         _backgroundStreams.TaskFailed += OnStreamFailed;
+        _questions.PendingChanged += OnQuestionPendingChanged;
         MolaWindow.AnyWindowActivated += OnWindowActivated;
     }
 
@@ -65,7 +74,8 @@ internal sealed class NotificationRouter : IDisposable
     private void Route(AppNotification notification)
     {
         if (_disposed) return;
-        if (notification.IsAnswerCompleted && !_settings.EnableCompletionNotification)
+        var concernsTurn = notification.IsAnswerCompleted || notification.IsAwaitingAnswer;
+        if (concernsTurn && !_settings.EnableCompletionNotification)
         {
             Retire(notification);
             return;
@@ -79,11 +89,11 @@ internal sealed class NotificationRouter : IDisposable
             // that happens while we are back in front.
             FlushQueue();
 
-            // The user is already looking at the conversation that finished —
+            // The user is already looking at the conversation that finished or asked —
             // but only if the main window is the one they are actually in.
             // Settings and dialogs keep the app in the foreground while hiding
             // the transcript, and a completion swallowed there is lost.
-            if (notification.IsAnswerCompleted
+            if (concernsTurn
                 && _window.IsActive
                 && !string.IsNullOrEmpty(notification.ConversationId)
                 && string.Equals(_currentConversationId(), notification.ConversationId, StringComparison.Ordinal))
@@ -96,10 +106,12 @@ internal sealed class NotificationRouter : IDisposable
             return;
         }
 
-        if (notification.IsAnswerCompleted)
+        if (concernsTurn)
         {
             Retire(notification);
             _system.ShowSystemToast(notification.Title, notification.Body, notification.ConversationId);
+            if (notification.IsAwaitingAnswer) _questionToasts.Add(notification.ConversationId!);
+            else _questionToasts.Remove(notification.ConversationId!);
             return;
         }
 
@@ -171,8 +183,8 @@ internal sealed class NotificationRouter : IDisposable
     /// standing next to a finished answer.
     ///
     /// Deliberately <em>not</em> <see cref="AppNotification.IsAnswerCompleted"/>.
-    /// That flag is the one road to a Windows toast, and a failure does not get to
-    /// open a second one — an Error banner already stays put until it is replaced,
+    /// Toasts are for a finished answer or a waiting question, and a failure does not
+    /// get to open another road — an Error banner already stays put until it is replaced,
     /// and a failure that lands while the app is away waits in the queue and is
     /// shown on return.
     /// </summary>
@@ -187,6 +199,32 @@ internal sealed class NotificationRouter : IDisposable
                 : $"「{e.ConversationTitle}」回复失败",
             Body = string.IsNullOrWhiteSpace(e.ErrorMessage) ? e.ModelLabel : e.ErrorMessage,
             ConversationId = e.ConversationId
+        });
+    }
+
+    /// <summary>
+    /// Shares the turn's key, so the answer that follows replaces the question.
+    /// </summary>
+    private void OnQuestionPendingChanged(string conversationId)
+    {
+        var key = "answer-" + conversationId;
+        if (!_questions.HasPending(conversationId))
+        {
+            _center.Dismiss(key);
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (_questionToasts.Remove(conversationId)) _system.RemoveSystemToast(conversationId);
+            });
+            return;
+        }
+
+        _center.Notify(new AppNotification
+        {
+            Key = key,
+            Kind = NotifyKind.Info,
+            Title = $"「{_conversationTitle(conversationId)}」等待你回答",
+            ConversationId = conversationId,
+            IsAwaitingAnswer = true
         });
     }
 
@@ -266,10 +304,12 @@ internal sealed class NotificationRouter : IDisposable
     {
         _disposed = true;
         _queued.Clear();
+        foreach (var conversationId in _questionToasts) _system.RemoveSystemToast(conversationId);
         _center.Published -= OnPublished;
         _center.Dismissed -= OnDismissed;
         _backgroundStreams.TaskCompleted -= OnStreamCompleted;
         _backgroundStreams.TaskFailed -= OnStreamFailed;
+        _questions.PendingChanged -= OnQuestionPendingChanged;
         MolaWindow.AnyWindowActivated -= OnWindowActivated;
         _hostWindow.Closed -= OnHostWindowClosed;
     }

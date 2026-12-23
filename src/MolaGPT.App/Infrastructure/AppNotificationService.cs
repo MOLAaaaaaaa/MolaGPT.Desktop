@@ -9,11 +9,13 @@ namespace MolaGPT.App.Infrastructure;
 /// <summary>
 /// The Windows toast sink, and nothing more. It no longer decides <em>whether</em>
 /// to notify — <see cref="NotificationRouter"/> owns that, so the rule
-/// "system toasts only for a finished answer while the app is in the background"
+/// "system toasts only for a finished answer or a waiting question, in the background"
 /// lives in exactly one place.
 /// </summary>
 public sealed class AppNotificationService : IDisposable
 {
+    private const string ToastGroup = "conversation";
+
     private readonly Action<string> _navigateToConversation;
     private readonly Action? _onWake;
     private readonly OnActivated _toastActivated;
@@ -33,8 +35,18 @@ public sealed class AppNotificationService : IDisposable
         if (!string.IsNullOrWhiteSpace(body)) builder.AddText(body);
         if (!string.IsNullOrWhiteSpace(conversationId)) builder.AddArgument("conversationId", conversationId);
 
-        builder.Show();
+        // One entry per conversation: the finished answer replaces its question,
+        // and an answered question can be taken back out of the action centre.
+        builder.Show(toast =>
+        {
+            if (string.IsNullOrWhiteSpace(conversationId)) return;
+            toast.Tag = conversationId;
+            toast.Group = ToastGroup;
+        });
     }
+
+    public void RemoveSystemToast(string conversationId) =>
+        ToastNotificationManagerCompat.History.Remove(conversationId, ToastGroup);
 
     /// <summary>Brings the window forward and selects a conversation.</summary>
     public void NavigateTo(string conversationId)

@@ -70,6 +70,10 @@ public sealed class ImageAnalysisTool
     internal static (string? Path, string? Query, string? Error) ResolveInput(string argumentsJson, LocalToolOptions options)
     {
         var (path, query) = ParseArguments(argumentsJson);
+        // A relative name is tried in the project folder first, as it is for Python
+        // and the file tools; anything else is one of the conversation's own images.
+        if (options.ProjectRoot is { } project && WorkspaceImageResolver.InFolder(project, path) is { } inProject)
+            path = inProject;
         var (target, error) = WorkspaceImageResolver.Locate(options.WorkspaceRoot, path);
         return (target, query, error);
     }

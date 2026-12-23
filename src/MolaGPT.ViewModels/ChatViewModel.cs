@@ -60,7 +60,7 @@ public sealed partial class ChatViewModel : ObservableObject
     {
         var scanned = string.IsNullOrEmpty(ConversationId) || ActiveProvider?.Kind == ProviderKind.MolaGptProxy
             ? Array.Empty<MolaGPT.Core.Chat.Tools.PythonExecution.WorkspaceArtifact>()
-            : MolaGPT.Core.Chat.Tools.PythonExecution.WorkspaceArtifactScanner.Scan(ConversationId);
+            : MolaGPT.Core.Chat.Tools.PythonExecution.WorkspaceArtifactScanner.Scan(ConversationId, ActiveProject?.Path);
 
         var hasNewFiles = ArtifactWorkspace.SetPhysical(scanned);
         ArtifactsRefreshed?.Invoke(this, autoOpenNewFiles && hasNewFiles);
@@ -102,6 +102,18 @@ public sealed partial class ChatViewModel : ObservableObject
     [ObservableProperty] private ProviderModel? _activeModel;
     [ObservableProperty] private bool _isStreaming;
     [ObservableProperty] private string? _conversationSystemPrompt;
+
+    /// <summary>
+    /// The project this conversation works in. Chosen on a draft; stored with the
+    /// conversation in <c>conversations.project_id</c> and fixed from then on.
+    /// </summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ActiveProject))]
+    private string? _activeProjectId;
+
+    public ProjectListViewModel? Projects { get; set; }
+
+    public ProjectItemViewModel? ActiveProject => Projects?.Find(ActiveProjectId);
 
     /// <summary>
     /// Persona bound to the current conversation, or null if none.
@@ -573,6 +585,7 @@ public sealed partial class ChatViewModel : ObservableObject
         ConversationId = null;
         ConversationTitle = "新对话";
         ConversationSystemPrompt = null;
+        ActiveProjectId = null;
         RoleContext = new();
         SetActiveLoreEntries([]);
         ActivePersonaId = ResolveDefaultPersonaId();
@@ -655,7 +668,8 @@ public sealed partial class ChatViewModel : ObservableObject
                 activeRows.Reverse();
 
                 var spend = new ConversationSpendCalculator.Accumulator();
-                var messages = PrepareMessageSnapshot(activeRows, conversationId, spend, StreamRunRepo);
+                var messages = PrepareMessageSnapshot(activeRows, conversationId, spend, StreamRunRepo,
+                    Projects?.Find(conversation?.ProjectId)?.Path);
                 ApplyBranchMetadata(messages, allRows);
                 foreach (var row in allRows)
                     if (!activeIds.Contains(row.Id)) spend.Add(row.Meta);
@@ -666,7 +680,8 @@ public sealed partial class ChatViewModel : ObservableObject
             PerfTrace?.Invoke("load.read+meta",
                 $"{readSw.Elapsed.TotalMilliseconds:N0} ms  msgs={snapshot.messages.Count}");
 
-            conversationRow = snapshot.conversation;
+            conversationRow = snapshot.conversation ?? _conversationRepo?.Get(conversationId);
+            ActiveProjectId = conversationRow?.ProjectId;
             var prepared = snapshot.messages;
             RestoreTaskStates(prepared);
             RestoreSubagents(conversationId, prepared, conversationRow?.ProviderId);
@@ -705,7 +720,12 @@ public sealed partial class ChatViewModel : ObservableObject
                 $"{Messages.Count} shown, {_pendingOlderMessages.Count} parked");
         }
 
-        conversationRow ??= _conversationRepo?.Get(conversationId);
+        else
+        {
+            conversationRow = _conversationRepo?.Get(conversationId);
+            ActiveProjectId = conversationRow?.ProjectId;
+        }
+
         if (conversationRow is { } row2)
         {
             ConversationTitle = string.IsNullOrWhiteSpace(row2.Title) ? "新对话" : row2.Title;
@@ -765,10 +785,11 @@ public sealed partial class ChatViewModel : ObservableObject
     }
 
     private static List<PreparedMessage> PrepareMessageSnapshot(IReadOnlyList<MessageRow> rows, string conversationId,
-        ConversationSpendCalculator.Accumulator? spend = null, StreamRunRepository? streamRunRepo = null)
+        ConversationSpendCalculator.Accumulator? spend = null, StreamRunRepository? streamRunRepo = null,
+        string? projectFolder = null)
     {
         var prepared = new List<PreparedMessage>(rows.Count);
-        var workspaceContext = PythonArtifactMarkdownRewriter.CreateWorkspaceContext(conversationId);
+        var workspaceContext = PythonArtifactMarkdownRewriter.CreateWorkspaceContext(conversationId, projectFolder);
         IReadOnlyList<SourceReference>? lastKnownSources = null;
 
         // Every retry attempt carries a full copy of that answer's body, so a
@@ -1513,6 +1534,8 @@ public sealed partial class ChatViewModel : ObservableObject
 
         var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         var title = ConversationTitleText.GenerateTitle(firstUserText);
+        // Picked while the draft was on another model or persona, and no use here.
+        if (!CurrentMode.IsLocalAgent() || IsAtmosphereMode) ActiveProjectId = null;
         _conversationRepo.Upsert(new ConversationRow(
             Id: ConversationId!,
             Title: title,
@@ -1526,7 +1549,8 @@ public sealed partial class ChatViewModel : ObservableObject
             PersonaId: ActivePersonaId,
             SystemPromptMode: SystemPromptMode == "append" ? "append" : null)
         {
-            RoleContextJson = RoleJson.Serialize(RoleContext)
+            RoleContextJson = RoleJson.Serialize(RoleContext),
+            ProjectId = ActiveProjectId
         });
         ConversationTitle = title;
         ConversationTouched?.Invoke(this, new ConversationTouchedEventArgs(

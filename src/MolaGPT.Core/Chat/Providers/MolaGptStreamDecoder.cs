@@ -33,6 +33,8 @@ public sealed class MolaGptStreamDecoder
     public long ConfirmedCursor { get; private set; }
     public bool SawV2Frames { get; private set; }
     public bool SawDone { get; private set; }
+    public Action<JsonElement?>? QuestionChanged { get; set; }
+    public bool WaitingForQuestion { get; private set; }
     public bool RotateRequested { get; private set; }
     public string? RunEndStatus { get; private set; }
     public string? RunEndReason { get; private set; }
@@ -203,7 +205,7 @@ public sealed class MolaGptStreamDecoder
 
     private readonly record struct ParsedRunEnd(string Status, string Reason, long? StopCursor);
 
-    private static bool TryParseControl(string data, out long? cursor, out ParsedRunEnd? runEnd, out bool rotate)
+    private bool TryParseControl(string data, out long? cursor, out ParsedRunEnd? runEnd, out bool rotate)
     {
         cursor = null;
         runEnd = null;
@@ -214,6 +216,11 @@ public sealed class MolaGptStreamDecoder
             using var doc = JsonDocument.Parse(data);
             var root = doc.RootElement;
             if (root.ValueKind != JsonValueKind.Object) return false;
+            if (root.TryGetProperty("pendingQuestion", out var question))
+            {
+                WaitingForQuestion = question.ValueKind == JsonValueKind.Object;
+                QuestionChanged?.Invoke(WaitingForQuestion ? root.Clone() : null);
+            }
             if (root.TryGetProperty("cursor", out var c) && c.ValueKind == JsonValueKind.Number && c.TryGetInt64(out var pos))
             {
                 cursor = pos;

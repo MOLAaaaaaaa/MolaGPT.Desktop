@@ -4,6 +4,7 @@ using System.ComponentModel;
 using System.Text.RegularExpressions;
 using Avalonia;
 using Avalonia.Threading;
+using MolaGPT.Core.Chat.Tools;
 using MolaGPT.Desktop.Services;
 using MolaGPT.Presentation;
 using MolaGPT.Presentation.Artifacts;
@@ -675,8 +676,9 @@ public sealed class TranscriptSource : ObservableCollection<TranscriptRow>, IDis
                 segment.Documents.TryGetValue(i, out var previous);
                 var document = MessageDocumentParser.ParseIncremental(previous, block.Text);
                 segment.Documents[i] = document;
-                foreach (var renderBlock in document.Blocks)
+                for (var b = 0; b < document.Blocks.Count; b++)
                 {
+                    var renderBlock = document.Blocks[b];
                     IReadOnlyList<IReadOnlyList<ToolCallViewModel>> lastPendingTools =
                         pendingProcess.LastOrDefault() is ProcessToolInput lastTools ? [lastTools.Tools] : [];
                     if (WebToolPresentation.HandleSpecial(renderBlock, lastPendingTools, markupTools)) continue;
@@ -713,6 +715,12 @@ public sealed class TranscriptSource : ObservableCollection<TranscriptRow>, IDis
                     {
                         case MarkupUnitBlock otherMarkup:
                             rows.Add(new MarkupRow(message, otherMarkup, i));
+                            break;
+                        case ParagraphBlock heading when b + 1 < document.Blocks.Count
+                            && document.Blocks[b + 1] is ListBlock list
+                            && UserQuestionHistory.ReadRecord(heading.Markdown, list.Markdown) is { } review:
+                            rows.Add(new QuestionRecordRow(message, review, i, heading.SourceStart));
+                            b++;
                             break;
                         case CodeBlock code when FenceArtifactCapture.IsUiFence(code):
                             rows.Add(new UiBlockRow(message, code, i, messageDone));
@@ -893,8 +901,8 @@ public sealed class TranscriptSource : ObservableCollection<TranscriptRow>, IDis
                 artifact.Refresh(nextArtifact);
             if (carried is SlidesCardRow slides && next[i] is SlidesCardRow nextSlides)
                 slides.Refresh(nextSlides);
-            if (carried is UiBlockRow ui && next[i] is UiBlockRow nextUi)
-                ui.Refresh(nextUi);
+            if (carried is UiBlockRow ui && next[i] is UiBlockRow nextUi && ui.Refresh(nextUi))
+                (grown ??= new List<int>()).Add(i);
             if (carried is ProseRow prose && next[i] is ProseRow nextProse && prose.Refresh(nextProse.Block))
                 (grown ??= new List<int>()).Add(i);
             if (carried is ToolRunRow toolRun && (_changedToolRuns.Contains(toolRun)

@@ -153,7 +153,8 @@ public sealed class PiWorkProvider : IChatProvider, IStatefulHistoryProvider, IO
         // bridged MolaGPT tool set. read_file / execute_python_code both resolve
         // relative paths against this conversation's workspace — the same folder
         // the composer copied the attachments into — so the `path` values in this
-        // section are directly usable by the agent.
+        // section are directly usable by the agent. In a project the tools start in
+        // the user's folder instead, and the paths are given in full.
         //
         // Built from the whole attachment list, not just `files`: an image the
         // model is looking at through a content part still needs its workspace
@@ -161,7 +162,13 @@ public sealed class PiWorkProvider : IChatProvider, IStatefulHistoryProvider, IO
         var fileSection = AttachedFilePrompt.Build(
             latestUser?.Attachments ?? (IReadOnlyList<Attachment>)Array.Empty<Attachment>(),
             AttachmentPromptOptions.From(options, modelSupportsTools: true)
-                with { ModelSeesImages = modelSupportsVision });
+                with
+                {
+                    ModelSeesImages = modelSupportsVision,
+                    AttachmentRoot = options.ProjectRoot is null
+                        ? null
+                        : PythonExecutionTool.GetSessionDirectory(request.ConversationId)
+                });
         if (!string.IsNullOrWhiteSpace(fileSection))
         {
             userText = string.IsNullOrWhiteSpace(userText)

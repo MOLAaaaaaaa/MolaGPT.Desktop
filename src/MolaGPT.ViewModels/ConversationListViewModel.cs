@@ -15,46 +15,54 @@ namespace MolaGPT.ViewModels;
 /// boot) falls back to in-memory mock data. Selection changes always raise
 /// <see cref="ConversationSelected"/> so MainViewModel can swap the chat.
 ///
-/// The list is split into two rendered collections — <see cref="ByokItems"/>
-/// and <see cref="MolaGptConversationItems"/> — both individually collapsible. Group
-/// expansion state persists across restarts via <see cref="SettingsRepository"/>
-/// under the keys <c>sidebar_group_byok_expanded</c> /
-/// <c>sidebar_group_molagpt_expanded</c>. BYOK is rendered first (above
-/// MolaGPT) per product preference. MolaGPT Chat and Work are shown together;
-/// Work remains marked at row level and does not participate in Chat cloud sync.
-///
-/// We keep a single master <see cref="Items"/> collection (used by sync /
-/// search / upsert paths) and derive the rendered group collections by
-/// subscribing to its CollectionChanged event. Two-collection-with-sync is
-/// simpler than introducing a WPF <c>ICollectionView</c> in this project,
-/// which intentionally has no PresentationFramework reference.
+/// <see cref="Items"/> is the master collection that sync, search and upsert work
+/// on. <see cref="Rows"/> is what the sidebar draws, derived from it: the projects
+/// with their conversations, then all others newest first under day headings, or a
+/// plain list of matches during a search.
 /// </summary>
 public sealed partial class ConversationListViewModel : ObservableObject
 {
     public const string ImageWorkbenchProviderId = "byok-image-workbench";
-    private const string SettingByokExpandedKey = "sidebar_group_byok_expanded";
-    private const string SettingMolaGptExpandedKey = "sidebar_group_molagpt_expanded";
-    private const string SettingWorkExpandedKey = "sidebar_group_work_expanded";
+    private const string SettingProjectsOpenKey = "sidebar_projects_expanded";
+    private const string SettingOpenProjectsKey = "sidebar_open_projects";
+
+    /// <summary>How many conversations an open project lists before the disclosure row.</summary>
+    private const int ProjectPreviewCount = 5;
+
+    /// <summary>Beyond this many rows coming or going, one reset is cheaper than an
+    /// event for each.</summary>
+    private const int MaxRowEdits = 200;
 
     private readonly BulkObservableCollection<ConversationListItem> _items = new();
-    private readonly BulkObservableCollection<ConversationListItem> _byokItems = new();
-    private readonly BulkObservableCollection<ConversationListItem> _molaGptItems = new();
-    private readonly BulkObservableCollection<ConversationListItem> _workItems = new();
-    private readonly BulkObservableCollection<ConversationListItem> _molaGptConversationItems = new();
+    private readonly BulkObservableCollection<object> _rows = new();
+    private readonly SidebarSection _projectsSection = new("项目", foldable: true);
+    private readonly SidebarSection _conversationsSection = new("对话");
+    private readonly SidebarSection _resultsSection = new(string.Empty);
+    private readonly Dictionary<string, SidebarDay> _days = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, SidebarProject> _sidebarProjects = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _openProjects = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _fullProjects = new(StringComparer.Ordinal);
+    private bool _hasBothSources;
+    private DateTime _today = DateTime.Today;
+
+    public void RefreshDate()
+    {
+        var today = DateTime.Today;
+        if (today == _today) return;
+        _today = today;
+        RefreshRows();
+        foreach (var item in Items) item.RefreshTimeLabel();
+    }
 
     public ObservableCollection<ConversationListItem> Items => _items;
 
-    /// <summary>BYOK conversations only — bound to the BYOK ListBox in the sidebar.</summary>
-    public ObservableCollection<ConversationListItem> ByokItems => _byokItems;
+    /// <summary>The sidebar's rows, top to bottom: <see cref="SidebarSection"/>,
+    /// <see cref="SidebarProject"/>, <see cref="ConversationListItem"/>,
+    /// <see cref="SidebarRest"/> and <see cref="SidebarDay"/>.</summary>
+    public ObservableCollection<object> Rows => _rows;
 
-    /// <summary>MolaGPT Chat (cloud) conversations — bound to the Chat ListBox.</summary>
-    public ObservableCollection<ConversationListItem> MolaGptItems => _molaGptItems;
-
-    /// <summary>MolaGPT Work (local-agent, shared quota) conversations — bound to the Work ListBox.</summary>
-    public ObservableCollection<ConversationListItem> WorkItems => _workItems;
-
-    /// <summary>MolaGPT Chat + Work conversations — bound to the unified MolaGPT sidebar group.</summary>
-    public ObservableCollection<ConversationListItem> MolaGptConversationItems => _molaGptConversationItems;
+    /// <summary>Which conversations outside projects are listed.</summary>
+    public ConversationSource Source { get; private set; }
 
     [ObservableProperty] private string? _selectedId;
     [ObservableProperty] private string _searchQuery = string.Empty;
@@ -64,75 +72,16 @@ public sealed partial class ConversationListViewModel : ObservableObject
     /// sidebar's undo toast. Set false when the window expires or is consumed.</summary>
     [ObservableProperty] private bool _hasPendingUndo;
     [ObservableProperty] private string _pendingUndoMessage = string.Empty;
-    [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(ByokGroupChevron))]
-    private bool _isByokGroupExpanded = true;
-    [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(MolaGptGroupChevron))]
-    private bool _isMolaGptGroupExpanded = true;
-
     /// <summary>
     /// False when 显示 MolaGPT 账号入口 is off. The account chats (Chat and Work)
     /// go with the rest of the account surface. Hidden, not filtered: the rows
     /// come back the moment the switch does.
     /// </summary>
-    [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(ShowMolaGptGroup))]
-    private bool _showAccountConversations = true;
-    [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(WorkGroupChevron))]
-    private bool _isWorkGroupExpanded = true;
-
-    /// <summary>Fluent chevron glyph for the BYOK group header (E70D = down,
-    /// E70E = up). Bound directly so the header doesn't need a converter.</summary>
-    public string ByokGroupChevron => IsByokGroupExpanded ? "" : "";
-    public string MolaGptGroupChevron => IsMolaGptGroupExpanded ? "" : "";
-    public string WorkGroupChevron => IsWorkGroupExpanded ? "" : "";
-
-    /// <summary>Counts shown next to each group header.</summary>
-    public int ByokCount => ByokItems.Count;
-    public int MolaGptCount => MolaGptItems.Count;
-    public int WorkCount => WorkItems.Count;
-    public int MolaGptConversationCount => MolaGptConversationItems.Count;
-
-    /// <summary>True when the BYOK group has at least one conversation.
-    /// Lets the XAML hide the entire group block (header + list) for
-    /// users who never use BYOK, instead of showing an empty section.</summary>
-    public bool HasByokConversations => ByokItems.Count > 0;
-    public bool HasMolaGptConversations => MolaGptItems.Count > 0;
-    public bool HasWorkConversations => WorkItems.Count > 0;
-    public bool HasMolaGptConversationItems => MolaGptConversationItems.Count > 0;
-
-    /// <summary>The MolaGPT group has rows and is allowed on screen.</summary>
-    public bool ShowMolaGptGroup => HasMolaGptConversationItems && ShowAccountConversations;
-
-    /// <summary>
-    /// Both groups are on screen, so a header has something to make room for.
-    /// With one group, collapsing it would only leave an empty column under its
-    /// own header, so the headers stop being toggles and the lone group is shown
-    /// open. The stored expansion is left alone and applies again once the other
-    /// group returns.
-    /// </summary>
-    public bool CanCollapseGroups => HasByokConversations && ShowMolaGptGroup;
-
-    public bool IsByokListVisible => IsByokGroupExpanded || !ShowMolaGptGroup;
-    public bool IsMolaGptListVisible =>
-        ShowAccountConversations && (IsMolaGptGroupExpanded || !HasByokConversations);
-
-    private void RaiseGroupVisibilityChanged()
-    {
-        OnPropertyChanged(nameof(CanCollapseGroups));
-        OnPropertyChanged(nameof(IsByokListVisible));
-        OnPropertyChanged(nameof(IsMolaGptListVisible));
-    }
-
-    /// <summary>
-    /// Nothing for the sidebar to list: no BYOK rows and no account group on
-    /// screen. Both groups hide their headers when empty, so without a word here
-    /// a first launch is a blank column. Counts what is shown rather than what is
-    /// stored, so account chats hidden by 显示 MolaGPT 账号入口 do not count.
-    /// </summary>
-    public bool IsSidebarEmpty => !HasByokConversations && !ShowMolaGptGroup;
+    [ObservableProperty] private bool _showAccountConversations = true;
+    /// <summary>Nothing for the sidebar to list, so it says so instead of leaving a
+    /// blank column. Counts what is shown rather than what is stored: account chats
+    /// hidden by 显示 MolaGPT 账号入口 do not count.</summary>
+    public bool IsSidebarEmpty => Rows.Count == 0;
 
     // Read off the query the list was last filtered by, not the box: while the
     // debounce runs, the rows on screen still answer the previous query.
@@ -154,19 +103,18 @@ public sealed partial class ConversationListViewModel : ObservableObject
 
     partial void OnShowAccountConversationsChanged(bool value)
     {
-        RaiseGroupVisibilityChanged();
-        RaiseEmptyStateChanged();
+        RefreshRows();
         if (!string.IsNullOrWhiteSpace(SearchQuery)) StartSearch(SearchQuery, debounce: true);
     }
 
     private readonly ConversationRepository? _repository;
     private readonly PersonaListViewModel? _personas;
     private readonly SettingsRepository? _settingsRepo;
+    private readonly ProjectListViewModel? _projects;
     private readonly HashSet<string> _selectedIds = new(StringComparer.Ordinal);
     private readonly HashSet<string> _generatingIds = new(StringComparer.Ordinal);
     private readonly HashSet<string> _awaitingQuestionIds = new(StringComparer.Ordinal);
     private bool _bulkUpdatingItems;
-    private bool _suspendExpansionPersist;
 
     // Sidebar search debounce. OnSearchQueryChanged fires once per keystroke
     // (and per IME composition character); the old path ran a full SQLite read
@@ -198,6 +146,8 @@ public sealed partial class ConversationListViewModel : ObservableObject
     /// <summary>Raised once the undo window expires or is superseded by a new delete.</summary>
     public event EventHandler<IReadOnlyList<string>>? ConversationsDeletionConfirmed;
     public event EventHandler<IReadOnlyList<string>>? SelectionRestoreRequested;
+    /// <summary>The list now answers another query, so its old scroll position is meaningless.</summary>
+    public event EventHandler? QueryApplied;
 
     public bool IsPendingUndo(string conversationId)
     {
@@ -223,23 +173,6 @@ public sealed partial class ConversationListViewModel : ObservableObject
 
     public IRelayCommand DeleteSelectedConversationsCommand { get; }
 
-    /// <summary>Toggle the BYOK group's expansion. Bound from the group
-    /// header click handler.</summary>
-    [RelayCommand]
-    private void ToggleByokGroup()
-    {
-        if (CanCollapseGroups) IsByokGroupExpanded = !IsByokGroupExpanded;
-    }
-
-    [RelayCommand]
-    private void ToggleMolaGptGroup()
-    {
-        if (CanCollapseGroups) IsMolaGptGroupExpanded = !IsMolaGptGroupExpanded;
-    }
-
-    [RelayCommand]
-    private void ToggleWorkGroup() => IsWorkGroupExpanded = !IsWorkGroupExpanded;
-
     /// <summary>
     /// True iff the user has multi-selected (≥2) conversations — drives the
     /// bulk-action bar's visibility. A single click on a row counts as a
@@ -259,32 +192,21 @@ public sealed partial class ConversationListViewModel : ObservableObject
     public ConversationListViewModel(
         ConversationRepository? repository,
         PersonaListViewModel? personas,
-        SettingsRepository? settingsRepo)
+        SettingsRepository? settingsRepo,
+        ProjectListViewModel? projects = null)
     {
         _repository = repository;
         _personas = personas;
         _settingsRepo = settingsRepo;
+        _projects = projects;
 
-        // Mirror Items -> ByokItems / MolaGptItems on every mutation so the
-        // two group ListBoxes stay in sync without anyone having to dual-
-        // write. This is the only side effect of touching Items, so all the
-        // existing UpsertItem / ApplyRows / RemoveItem paths just work.
-        Items.CollectionChanged += OnItemsCollectionChanged;
+        Items.CollectionChanged += (_, _) => RefreshRows();
 
-        // Restore persisted expansion state. Default = expanded.
         if (_settingsRepo is not null)
         {
-            _suspendExpansionPersist = true;
-            try
-            {
-                if (bool.TryParse(_settingsRepo.Get(SettingByokExpandedKey), out var byok))
-                    IsByokGroupExpanded = byok;
-                if (bool.TryParse(_settingsRepo.Get(SettingMolaGptExpandedKey), out var mgpt))
-                    IsMolaGptGroupExpanded = mgpt;
-                if (bool.TryParse(_settingsRepo.Get(SettingWorkExpandedKey), out var work))
-                    IsWorkGroupExpanded = work;
-            }
-            finally { _suspendExpansionPersist = false; }
+            _projectsSection.IsOpen = _settingsRepo.Get(SettingProjectsOpenKey) != bool.FalseString;
+            _openProjects.UnionWith((_settingsRepo.Get(SettingOpenProjectsKey) ?? string.Empty)
+                .Split(',', StringSplitOptions.RemoveEmptyEntries));
         }
 
         DeleteSelectedConversationsCommand = new RelayCommand(
@@ -295,102 +217,187 @@ public sealed partial class ConversationListViewModel : ObservableObject
         // Settings) so cached labels don't go stale.
         if (_personas is not null)
             _personas.PersonasChanged += (_, _) => RefreshAllPersonaLabels();
+        // A project added or removed takes its conversations out of 对话 or gives them back.
+        if (_projects is not null)
+            _projects.Projects.CollectionChanged += (_, _) => RefreshRows();
 
         Reload();
     }
 
-    partial void OnIsByokGroupExpandedChanged(bool value)
+    private bool InProject(ConversationListItem item) => _projects?.Find(item.ProjectId) is { IsRemoved: false };
+
+    [RelayCommand]
+    private void ToggleProjects()
     {
-        RaiseGroupVisibilityChanged();
-        if (_suspendExpansionPersist || _settingsRepo is null) return;
-        _settingsRepo.Set(SettingByokExpandedKey, value.ToString());
+        _projectsSection.IsOpen = !_projectsSection.IsOpen;
+        SaveOpenProjects();
+        RefreshRows();
     }
 
-    partial void OnIsMolaGptGroupExpandedChanged(bool value)
+    [RelayCommand]
+    private void ToggleProject(SidebarProject? row)
     {
-        RaiseGroupVisibilityChanged();
-        if (_suspendExpansionPersist || _settingsRepo is null) return;
-        _settingsRepo.Set(SettingMolaGptExpandedKey, value.ToString());
+        if (row is null) return;
+        if (!_openProjects.Remove(row.Project.Id)) _openProjects.Add(row.Project.Id);
+        _fullProjects.Remove(row.Project.Id);
+        SaveOpenProjects();
+        RefreshRows();
     }
 
-    partial void OnIsWorkGroupExpandedChanged(bool value)
+    [RelayCommand]
+    private void ShowRest(SidebarRest? row)
     {
-        if (_suspendExpansionPersist || _settingsRepo is null) return;
-        _settingsRepo.Set(SettingWorkExpandedKey, value.ToString());
+        if (row is null) return;
+        _fullProjects.Add(row.ProjectId);
+        RefreshRows();
     }
 
-    private void OnItemsCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
+    private void SaveOpenProjects()
+    {
+        _settingsRepo?.Set(SettingProjectsOpenKey, _projectsSection.IsOpen.ToString());
+        _settingsRepo?.Set(SettingOpenProjectsKey, string.Join(',', _openProjects));
+    }
+
+    public void ShowSource(ConversationSource source)
+    {
+        Source = source;
+        RefreshRows();
+    }
+
+    /// <summary>How many conversations outside projects come from <paramref name="source"/>.</summary>
+    public int CountOf(ConversationSource source) =>
+        Items.Count(item => !InProject(item) && IsFrom(item, source));
+
+    private static bool IsFrom(ConversationListItem item, ConversationSource source) =>
+        source == ConversationSource.All || item.IsByok == (source == ConversationSource.Byok);
+
+    /// <summary>Opens or clears whatever keeps the conversation off the list.</summary>
+    private void Uncover(ConversationListItem item)
+    {
+        if (InProject(item))
+        {
+            var folded = !_projectsSection.IsOpen;
+            _projectsSection.IsOpen = true;
+            if (_openProjects.Add(item.ProjectId!) || folded) SaveOpenProjects();
+        }
+        else if (!IsFrom(item, Source)) Source = ConversationSource.All;
+        if (!Rows.Contains(item)) RefreshRows();
+    }
+
+    private void RefreshRows()
     {
         if (_bulkUpdatingItems) return;
+        var visible = Items.Where(item => ShowAccountConversations || item.IsByok).ToList();
+        visible.Sort(CompareSidebarItems);
 
-        if (e.Action == NotifyCollectionChangedAction.Reset)
+        var rows = new List<object>(visible.Count + 16);
+        if (_appliedSearchQuery.Trim().Length > 0) AddMatches(rows, visible);
+        else
         {
-            // Reset only fires from Items.Clear() in current code paths, so
-            // Items is empty here and groups simply mirror that emptiness.
-            ByokItems.Clear();
-            MolaGptItems.Clear();
-            WorkItems.Clear();
-            MolaGptConversationItems.Clear();
-            RaiseGroupCountChanges();
-            return;
+            _hasBothSources = visible.Any(item => item.IsByok) && visible.Any(item => !item.IsByok);
+            AddProjects(rows, visible.Where(InProject).ToLookup(item => item.ProjectId!));
+            AddConversations(rows, visible.Where(item => !InProject(item)).ToList());
         }
-
-        if (e.OldItems is not null)
-        {
-            foreach (ConversationListItem old in e.OldItems)
-            {
-                GroupFor(old).Remove(old);
-                if (old.IsMolaGptAccountConversation)
-                    MolaGptConversationItems.Remove(old);
-            }
-        }
-        if (e.NewItems is not null)
-        {
-            // Mirror the insertion position from Items into the group so
-            // both bulk-load (Items.Add → NewStartingIndex grows) and
-            // single-row upsert (Items.Insert(0, ...) → NewStartingIndex == 0)
-            // preserve recency-first ordering. Without this branch we'd
-            // always prepend, which silently reverses ApplyRows / Reload
-            // output (oldest-first instead of newest-first).
-            var prepend = e.NewStartingIndex == 0;
-            foreach (ConversationListItem n in e.NewItems)
-            {
-                var target = GroupFor(n);
-                if (prepend) target.Insert(0, n);
-                else target.Add(n);
-
-                if (n.IsMolaGptAccountConversation)
-                    RefreshMolaGptConversationItems();
-            }
-        }
-        RaiseGroupCountChanges();
+        SetRows(rows);
     }
 
-    /// <summary>Maps a conversation item to its mirror collection by group.</summary>
-    private ObservableCollection<ConversationListItem> GroupFor(ConversationListItem item) => item.Group switch
-    {
-        AppMode.Chat => _molaGptItems,
-        AppMode.Work => _workItems,
-        _ => _byokItems,
-    };
+    private string SourceTag(ConversationListItem item) => _hasBothSources && item.IsByok ? "BYOK" : string.Empty;
 
-    private void RaiseGroupCountChanges()
+    private void AddMatches(List<object> rows, List<ConversationListItem> matches)
     {
-        OnPropertyChanged(nameof(ByokCount));
-        OnPropertyChanged(nameof(MolaGptCount));
-        OnPropertyChanged(nameof(WorkCount));
-        OnPropertyChanged(nameof(MolaGptConversationCount));
-        OnPropertyChanged(nameof(HasByokConversations));
-        OnPropertyChanged(nameof(HasMolaGptConversations));
-        OnPropertyChanged(nameof(HasWorkConversations));
-        OnPropertyChanged(nameof(HasMolaGptConversationItems));
-        OnPropertyChanged(nameof(ShowMolaGptGroup));
-        RaiseGroupVisibilityChanged();
+        if (matches.Count == 0) return;
+        _resultsSection.Title = $"{matches.Count} 个结果";
+        rows.Add(_resultsSection);
+        foreach (var item in matches)
+        {
+            item.Place(InProject(item) ? _projects!.Find(item.ProjectId)!.Name : SourceTag(item));
+            rows.Add(item);
+        }
+    }
+
+    private void AddProjects(List<object> rows, ILookup<string, ConversationListItem> conversations)
+    {
+        if (_projects is not { Projects.Count: > 0 }) return;
+        rows.Add(_projectsSection);
+        foreach (var project in _projects.Projects)
+        {
+            var own = conversations[project.Id].ToList();
+            if (!_sidebarProjects.TryGetValue(project.Id, out var row))
+                _sidebarProjects[project.Id] = row = new SidebarProject(project);
+            row.IsOpen = _openProjects.Contains(project.Id);
+            row.Conversations = own;
+            row.Refresh(SelectedId);
+            if (!_projectsSection.IsOpen) continue;
+            rows.Add(row);
+            if (!row.IsOpen) continue;
+
+            foreach (var item in own) item.Place(SourceTag(item), inProject: true);
+            // A row saying one more is left would take the place of that one.
+            var isShort = own.Count > ProjectPreviewCount + 1 && !_fullProjects.Contains(project.Id)
+                && !own.Skip(ProjectPreviewCount).Any(item => item.Id == SelectedId);
+            rows.AddRange(isShort ? own.Take(ProjectPreviewCount) : own);
+            if (!isShort) continue;
+            row.Rest.Count = own.Count - ProjectPreviewCount;
+            rows.Add(row.Rest);
+        }
+    }
+
+    private void AddConversations(List<object> rows, List<ConversationListItem> conversations)
+    {
+        var hasChoice = conversations.Any(item => item.IsByok) && conversations.Any(item => !item.IsByok);
+        if (!hasChoice) Source = ConversationSource.All;
+        _conversationsSection.SetSource(hasChoice ? Source : null);
+        // On its own the heading would say nothing 对话历史 above does not.
+        if (conversations.Count > 0 && (hasChoice || rows.Count > 0)) rows.Add(_conversationsSection);
+
+        var today = DateTime.Today;
+        string? current = null;
+        foreach (var item in conversations.Where(item => IsFrom(item, Source)))
+        {
+            var day = item.Pinned ? "置顶" : SidebarDay.TitleFor(item.UpdatedAt.LocalDateTime.Date, today);
+            if (day != current)
+            {
+                if (!_days.TryGetValue(day, out var heading)) _days[day] = heading = new SidebarDay(day);
+                rows.Add(heading);
+                current = day;
+            }
+            item.Place(Source == ConversationSource.All ? SourceTag(item) : string.Empty, underDay: !item.Pinned);
+            rows.Add(item);
+        }
+    }
+
+    private void SetRows(List<object> rows)
+    {
+        if (rows.SequenceEqual(Rows)) return;
+
+        // A conversation no longer listed leaves the selection for good, so a bulk
+        // delete never takes a row nobody can see. One that only moved gets it back.
+        var selected = _selectedIds.ToHashSet(StringComparer.Ordinal);
+        var before = Rows.ToHashSet();
+        var after = rows.ToHashSet();
+        if (before.Count(row => !after.Contains(row)) + after.Count(row => !before.Contains(row)) > MaxRowEdits)
+            _rows.ReplaceAll(rows);
+        else
+        {
+            // Row by row keeps the scroll position, and a reset leaves the hover
+            // highlight on whichever row inherits the item under the pointer.
+            for (var i = Rows.Count - 1; i >= 0; i--)
+                if (!after.Contains(Rows[i])) Rows.RemoveAt(i);
+            for (var i = 0; i < rows.Count; i++)
+            {
+                if (i < Rows.Count && ReferenceEquals(Rows[i], rows[i])) continue;
+                Rows.Remove(rows[i]);
+                Rows.Insert(i, rows[i]);
+            }
+        }
+
+        var listed = rows.OfType<ConversationListItem>().Select(item => item.Id).ToHashSet(StringComparer.Ordinal);
+        selected.IntersectWith(listed);
+        if (selected.Count == 0 && SelectedId is not null && listed.Contains(SelectedId)) selected.Add(SelectedId);
+        SetSelectedIds(selected);
+        SelectionRestoreRequested?.Invoke(this, selected.ToArray());
         RaiseEmptyStateChanged();
     }
-
-    private void RefreshMolaGptConversationItems() =>
-        _molaGptConversationItems.ReplaceAll(Items.Where(item => item.IsMolaGptAccountConversation));
 
     private void RefreshAllPersonaLabels()
     {
@@ -523,7 +530,7 @@ public sealed partial class ConversationListViewModel : ObservableObject
             ClassifyGroup(row.ProviderId),
             _personas?.Find(row.PersonaId)?.Name ?? existing?.PersonaLabel,
             IsImageWorkbenchProvider(row.ProviderId),
-            row.Pinned);
+            row.Pinned) { ProjectId = row.ProjectId };
 
         if (_generatingIds.Contains(row.Id) || existing?.IsGenerating == true)
             item.IsGenerating = true;
@@ -538,6 +545,7 @@ public sealed partial class ConversationListViewModel : ObservableObject
     {
         _messageMatches = messageMatches ?? new Dictionary<string, string>(StringComparer.Ordinal);
         var visibleRows = rows.Where(row => RowMatchesQuery(row, query)).ToList();
+        var isNewQuery = _appliedSearchQuery.Trim() != query.Trim();
         _appliedSearchQuery = query;
         // An empty list can stay empty while the reason changes (no rows at all →
         // no rows matching), and the early return below would skip the repaint.
@@ -546,6 +554,8 @@ public sealed partial class ConversationListViewModel : ObservableObject
         {
             foreach (var item in Items)
                 item.UpdateSearchMatch(query.Trim(), _messageMatches.GetValueOrDefault(item.Id) ?? string.Empty);
+            RefreshRows();
+            if (isNewQuery) QueryApplied?.Invoke(this, EventArgs.Empty);
             return;
         }
 
@@ -557,6 +567,7 @@ public sealed partial class ConversationListViewModel : ObservableObject
             items.Add(BuildItem(row, existing));
         }
         ReplaceAllItems(items);
+        if (isNewQuery) QueryApplied?.Invoke(this, EventArgs.Empty);
     }
 
     private bool RowMatchesQuery(ConversationRow row, string query)
@@ -585,25 +596,16 @@ public sealed partial class ConversationListViewModel : ObservableObject
             }
         }
 
-        _bulkUpdatingItems = true;
-        try
-        {
-            _items.ReplaceAll(reconciled);
-            _byokItems.ReplaceAll(reconciled.Where(item => item.Group == AppMode.Byok));
-            _molaGptItems.ReplaceAll(reconciled.Where(item => item.Group == AppMode.Chat));
-            _workItems.ReplaceAll(reconciled.Where(item => item.Group == AppMode.Work));
-            _molaGptConversationItems.ReplaceAll(reconciled.Where(item => item.IsMolaGptAccountConversation));
-        }
-        finally
-        {
-            _bulkUpdatingItems = false;
-        }
+        UpdateItems(() => _items.ReplaceAll(reconciled));
+    }
 
-        RaiseGroupCountChanges();
-        var visibleIds = reconciled.Select(item => item.Id).ToHashSet(StringComparer.Ordinal);
-        if (_selectedIds.RemoveWhere(id => !visibleIds.Contains(id)) > 0)
-            RefreshSelectionProperties();
-        SelectionRestoreRequested?.Invoke(this, _selectedIds.ToArray());
+    /// <summary>Several changes to <see cref="Items"/>, drawn once.</summary>
+    private void UpdateItems(Action change)
+    {
+        _bulkUpdatingItems = true;
+        try { change(); }
+        finally { _bulkUpdatingItems = false; }
+        RefreshRows();
     }
 
     private static int CompareSidebarItems(ConversationListItem left, ConversationListItem right)
@@ -687,32 +689,25 @@ public sealed partial class ConversationListViewModel : ObservableObject
             "" => null,
             _ => personaLabel
         };
-        var next = new ConversationListItem(id, normalized, updatedAt, group, resolvedPersonaLabel, isImageTask, isPinned);
+        var next = new ConversationListItem(id, normalized, updatedAt, group, resolvedPersonaLabel, isImageTask, isPinned)
+        {
+            ProjectId = existingIdx >= 0 ? Items[existingIdx].ProjectId : _repository?.Get(id)?.ProjectId
+        };
         if (wasGenerating) next.IsGenerating = true;
         if (wasAwaiting) next.IsAwaitingQuestion = true;
 
-        if (existingIdx < 0)
+        UpdateItems(() =>
         {
-            Items.Insert(0, next);
-            return;
-        }
-
-        // Keep the existing row object when it is already first. Replacing it
-        // clears the ListBox selection even though SelectedId has not changed.
-        var current = Items[existingIdx];
-        if (existingIdx == 0)
-        {
-            current.UpdateFrom(next);
-            return;
-        }
-        var selectedIds = _selectedIds.Contains(id) ? _selectedIds.ToArray() : null;
-        Items.RemoveAt(existingIdx);
-        Items.Insert(0, next);
-        if (selectedIds is not null)
-        {
-            SetSelectedIds(selectedIds);
-            SelectionRestoreRequested?.Invoke(this, selectedIds);
-        }
+            if (existingIdx < 0)
+            {
+                Items.Insert(0, next);
+                return;
+            }
+            // The row object stays, and with it the ListBox selection.
+            Items[existingIdx].UpdateFrom(next);
+            if (existingIdx > 0) Items.Move(existingIdx, 0);
+        });
+        if (existingIdx < 0 && id == SelectedId) Uncover(next);
     }
 
     /// <summary>
@@ -805,15 +800,18 @@ public sealed partial class ConversationListViewModel : ObservableObject
         var deleted = new List<string>();
         var timestamp = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
 
-        for (int i = Items.Count - 1; i >= 0; i--)
+        UpdateItems(() =>
         {
-            var item = Items[i];
-            if (!idSet.Contains(item.Id)) continue;
+            for (int i = Items.Count - 1; i >= 0; i--)
+            {
+                var item = Items[i];
+                if (!idSet.Contains(item.Id)) continue;
 
-            Items.RemoveAt(i);
-            deleted.Add(item.Id);
-            _selectedIds.Remove(item.Id);
-        }
+                Items.RemoveAt(i);
+                deleted.Add(item.Id);
+                _selectedIds.Remove(item.Id);
+            }
+        });
 
         if (deleted.Count == 0) return;
 
@@ -898,6 +896,8 @@ public sealed partial class ConversationListViewModel : ObservableObject
     /// <summary>Generated by [ObservableProperty] on _selectedId — fires the public event.</summary>
     partial void OnSelectedIdChanged(string? value)
     {
+        if (value is not null && FindItem(value) is { } item) Uncover(item);
+        RefreshFoldedProjects();
         if (!string.IsNullOrEmpty(value))
             ConversationSelected?.Invoke(this, value);
     }
@@ -1044,9 +1044,15 @@ public sealed partial class ConversationListViewModel : ObservableObject
             if (Items[i].Id == conversationId)
             {
                 Items[i].IsGenerating = isGenerating;
+                RefreshFoldedProjects();
                 return;
             }
         }
+    }
+
+    private void RefreshFoldedProjects()
+    {
+        foreach (var project in _sidebarProjects.Values) project.Refresh(SelectedId);
     }
 
     /// <summary>Three-way sidebar group for a conversation, derived from its
@@ -1068,6 +1074,7 @@ public sealed partial class ConversationListViewModel : ObservableObject
 public sealed class ConversationListItem : CommunityToolkit.Mvvm.ComponentModel.ObservableObject
 {
     public string Id { get; }
+    public string? ProjectId { get; init; }
     private string _title;
     public string Title => _title;
     private string _searchQuery = string.Empty;
@@ -1084,14 +1091,33 @@ public sealed class ConversationListItem : CommunityToolkit.Mvvm.ComponentModel.
     public bool IsByok => Group == AppMode.Byok;
     public bool IsWork => Group == AppMode.Work;
     public bool IsMolaGptAccountConversation => Group is AppMode.Chat or AppMode.Work;
-    /// <summary>Whether this sidebar row has a role or mode label that merits a metadata line.</summary>
-    public bool HasSidebarMetadata => IsByok || IsWork;
     private bool _isImageTask;
     public bool IsImageTask => _isImageTask;
     private bool _pinned;
     public bool Pinned => _pinned;
-    public string IconGlyph => IsImageTask ? "\uE91B" : "\uE8BD";
-    public string ModeBadgeLabel => IsWork ? "Work" : string.Empty;
+    public string IconGlyph => IsImageTask ? "\uE91B" : IsWork ? "\uE756" : "\uE8BD";
+
+    private string _tag = string.Empty;
+    /// <summary>Where the conversation belongs, when the rows around it leave that open.</summary>
+    public string Tag => _tag;
+    public bool HasTag => _tag.Length > 0;
+
+    private bool _isUnderProject;
+    /// <summary>Listed under its project, so indented and without an icon.</summary>
+    public bool IsUnderProject => _isUnderProject;
+
+    private bool _isUnderDay;
+
+    internal void RefreshTimeLabel() => OnPropertyChanged(nameof(TimeLabel));
+
+    internal void Place(string tag, bool inProject = false, bool underDay = false)
+    {
+        if (SetProperty(ref _tag, tag, nameof(Tag))) OnPropertyChanged(nameof(HasTag));
+        SetProperty(ref _isUnderProject, inProject, nameof(IsUnderProject));
+        if (_isUnderDay == underDay) return;
+        _isUnderDay = underDay;
+        OnPropertyChanged(nameof(TimeLabel));
+    }
 
     private bool _isAwaitingQuestion;
     public bool IsAwaitingQuestion
@@ -1108,24 +1134,18 @@ public sealed class ConversationListItem : CommunityToolkit.Mvvm.ComponentModel.
     }
 
     private string? _personaLabel;
-    /// <summary>
-    /// Display label for the persona bound to this conversation, or null
-    /// when no persona is attached. Used by the sidebar BYOK badge —
-    /// when set, the badge shows this name instead of the generic "自定义".
-    /// </summary>
+    /// <summary>Name of the persona bound to this conversation, or null.</summary>
     public string? PersonaLabel
     {
         get => _personaLabel;
         set
         {
-            if (SetProperty(ref _personaLabel, value))
-                OnPropertyChanged(nameof(BadgeLabel));
+            if (SetProperty(ref _personaLabel, value)) OnPropertyChanged(nameof(Hint));
         }
     }
 
-    /// <summary>Sidebar badge text. Falls back to "自定义" only when no
-    /// persona name was resolved.</summary>
-    public string BadgeLabel => IsImageTask ? "图像" : string.IsNullOrWhiteSpace(PersonaLabel) ? "自定义" : PersonaLabel!;
+    /// <summary>The row's tooltip: the whole title, and the persona the row has no room for.</summary>
+    public string Hint => string.IsNullOrWhiteSpace(PersonaLabel) ? Title : $"{Title}\n{PersonaLabel}";
 
     public ConversationListItem(string id, string title, DateTimeOffset updatedAt, bool isByok)
         : this(id, title, updatedAt, isByok ? AppMode.Byok : AppMode.Chat, null, false) { }
@@ -1154,7 +1174,7 @@ public sealed class ConversationListItem : CommunityToolkit.Mvvm.ComponentModel.
 
     internal void UpdateFrom(ConversationListItem source)
     {
-        SetProperty(ref _title, source.Title, nameof(Title));
+        if (SetProperty(ref _title, source.Title, nameof(Title))) OnPropertyChanged(nameof(Hint));
         UpdateSearchMatch(source.SearchQuery, source.SearchSnippet);
         if (SetProperty(ref _updatedAt, source.UpdatedAt, nameof(UpdatedAt)))
             OnPropertyChanged(nameof(TimeLabel));
@@ -1163,14 +1183,10 @@ public sealed class ConversationListItem : CommunityToolkit.Mvvm.ComponentModel.
             OnPropertyChanged(nameof(IsByok));
             OnPropertyChanged(nameof(IsWork));
             OnPropertyChanged(nameof(IsMolaGptAccountConversation));
-            OnPropertyChanged(nameof(HasSidebarMetadata));
-            OnPropertyChanged(nameof(ModeBadgeLabel));
+            OnPropertyChanged(nameof(IconGlyph));
         }
         if (SetProperty(ref _isImageTask, source.IsImageTask, nameof(IsImageTask)))
-        {
             OnPropertyChanged(nameof(IconGlyph));
-            OnPropertyChanged(nameof(BadgeLabel));
-        }
         SetProperty(ref _pinned, source.Pinned, nameof(Pinned));
         PersonaLabel = source.PersonaLabel;
         IsGenerating = source.IsGenerating;
@@ -1188,7 +1204,8 @@ public sealed class ConversationListItem : CommunityToolkit.Mvvm.ComponentModel.
     /// Sidebar timestamp, coarsening as the row gets older: today shows the
     /// clock, the rest of this year shows month/day, anything older adds a
     /// two-digit year. Without the last tier a row from last September reads
-    /// "9/12", exactly like one from this September.
+    /// "9/12", exactly like one from this September. Under a 昨天 heading the date
+    /// would repeat it, so yesterday shows the clock there too.
     /// <para>
     /// The year tier is the widest label in the list — "25/12/28" measures 52px
     /// at Font.Size.XSmall, against 30px for a clock — and it shares a
@@ -1208,7 +1225,7 @@ public sealed class ConversationListItem : CommunityToolkit.Mvvm.ComponentModel.
         {
             var local = UpdatedAt.ToLocalTime();
             var now = DateTimeOffset.Now;
-            if (local.Date == now.Date)
+            if (local.Date == now.Date || _isUnderDay && local.Date == now.Date.AddDays(-1))
                 return local.ToString("HH:mm");
             return local.Year == now.Year
                 ? local.ToString("M/d")

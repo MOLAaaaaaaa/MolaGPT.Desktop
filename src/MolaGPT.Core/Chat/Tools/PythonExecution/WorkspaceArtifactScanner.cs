@@ -21,10 +21,28 @@ public static class WorkspaceArtifactScanner
     /// <summary>Scans the working directory for the given conversation. Returns an
     /// empty list when the directory does not exist yet (no python run / upload
     /// has happened). Never throws on a single unreadable file — it is skipped.</summary>
-    public static IReadOnlyList<WorkspaceArtifact> Scan(string? conversationId)
+    /// <param name="projectRoot">The main folder of the conversation's project. Only
+    /// the files this conversation wrote in the project are listed.</param>
+    public static IReadOnlyList<WorkspaceArtifact> Scan(string? conversationId, string? projectRoot = null)
     {
         var sessionDir = PythonExecutionTool.GetSessionDirectory(conversationId);
-        return ScanDirectory(sessionDir);
+        var files = ScanDirectory(sessionDir);
+        if (projectRoot is null || !Directory.Exists(sessionDir)) return files;
+
+        return ProjectFileLog.Read(sessionDir)
+            .Select(relative => (Relative: relative, File: new FileInfo(Path.Combine(projectRoot, relative))))
+            .Where(item => item.File.Exists && item.File.Length <= MaxReportableBytes)
+            .Select(item => new WorkspaceArtifact(
+                item.File.Name,
+                item.Relative.Replace('\\', '/'),
+                item.File.FullName,
+                item.File.Length,
+                item.File.LastWriteTimeUtc,
+                IsBitmapExtension(item.File.Extension)))
+            .Concat(files)
+            .OrderByDescending(a => a.LastWriteUtc)
+            .ThenBy(a => a.RelativePath, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
     }
 
     /// <summary>Directory-level scan, separated so tests can target an arbitrary

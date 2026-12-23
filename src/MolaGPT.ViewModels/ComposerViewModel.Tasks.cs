@@ -66,7 +66,7 @@ public sealed partial class ComposerViewModel
     public bool IsInjectAvailable => CanInject;
     public bool QueueDuringTaskByDefault => _settings?.RunningTaskSendModeIndex == 1;
     // A pending question also disables injection. Use one text slot, not overlapping hints.
-    public string ComposerHint => IsWaitingForAnswer ? "请先完成上方问答"
+    public string ComposerHint => IsWaitingForAnswer ? "等待回答"
         : UserQuestions.ShowPhoneNotice ? "已在手机端回答"
         : IsInjectAvailable ? RunningSendHint
         : EnterToSend ? "Enter 发送 · Shift+Enter 换行" : "Enter 换行 · Ctrl+Enter 发送";

@@ -53,9 +53,26 @@ public sealed record FunctionPlotSpec(
     /// parameter under each name models use for it, then the sliders.</summary>
     public static readonly string[] FixedVariables = ["x", "y", "t", "theta", "θ"];
 
-    public IReadOnlyList<string> VariableOrder => FixedVariables.Concat(Params.Select(p => p.Name)).ToArray();
+    /// <summary>Variables supplied from outside, with no slider of their own.
+    /// One named like a fixed variable (theta) takes over that slot in curves
+    /// that do not run along it.</summary>
+    public IReadOnlyList<string> Externals { get; init; } = [];
 
-    public static bool TryParse(JsonElement props, out FunctionPlotSpec? spec, out string? error)
+    public IReadOnlyList<string> VariableOrder => Order(Params, Externals);
+
+    private static string[] Order(IEnumerable<PlotParam> parameters, IEnumerable<string> externals)
+    {
+        var names = FixedVariables.Concat(parameters.Select(p => p.Name)).ToList();
+        names.AddRange(externals.Where(name => !names.Contains(name)));
+        return names.ToArray();
+    }
+
+    public static bool TryParse(JsonElement props, out FunctionPlotSpec? spec, out string? error) =>
+        TryParse(props, null, out spec, out error);
+
+    /// <param name="externals">Names whose values the host will keep supplying;
+    /// null for a plot that stands alone.</param>
+    public static bool TryParse(JsonElement props, IReadOnlyList<string>? externals, out FunctionPlotSpec? spec, out string? error)
     {
         spec = null;
         error = null;
@@ -81,9 +98,11 @@ public sealed record FunctionPlotSpec(
         }
 
         var x = VisualJson.Range(props, "x", out var xError);
-        if (xError is not null) { error = xError; return false; }
+        // A range worked out from state can be empty for a moment; the plot then
+        // chooses its own rather than disappearing.
+        if (xError is not null && externals is null) { error = xError; return false; }
         var y = VisualJson.Range(props, "y", out var yError);
-        if (yError is not null) { error = yError; return false; }
+        if (yError is not null && externals is null) { error = yError; return false; }
 
         if (!props.TryGetProperty("functions", out var functions))
             props.TryGetProperty("curves", out functions);
@@ -95,14 +114,14 @@ public sealed record FunctionPlotSpec(
             return false;
         }
 
-        var order = FixedVariables.Concat(parameters.Select(p => p.Name)).ToArray();
+        var order = Order(parameters, externals ?? []);
         var known = order;
         var counting = new HashSet<string>(StringComparer.Ordinal);
         var curves = new List<PlotCurve>();
         foreach (var item in functions.EnumerateArray())
         {
             if (curves.Count >= MaxCurves) break;
-            curves.Add(ParseCurve(item, order, known, counting));
+            curves.Add(ParseCurve(item, order, known, counting, externals ?? []));
         }
 
         // A slider that counts terms, given no step, moves in whole numbers: a
@@ -113,9 +132,12 @@ public sealed record FunctionPlotSpec(
                     ? p with { Step = 1, Default = Math.Floor(p.Default + 0.5) }
                     : p)
             .ToList();
-        spec = new FunctionPlotSpec(title, curves, sliders, x, y);
+        spec = new FunctionPlotSpec(title, curves, sliders, x, y) { Externals = externals ?? [] };
         return true;
     }
+
+    /// <summary>A range prop by itself, null when absent or not (yet) a range.</summary>
+    public static (double Min, double Max)? ReadRange(JsonElement props, string name) => VisualJson.Range(props, name, out _);
 
     private static bool TryParseParam(JsonElement item, out PlotParam? param, out string? error)
     {
@@ -148,7 +170,7 @@ public sealed record FunctionPlotSpec(
         return true;
     }
 
-    private static PlotCurve ParseCurve(JsonElement item, string[] order, string[] known, HashSet<string> counting)
+    private static PlotCurve ParseCurve(JsonElement item, string[] order, string[] known, HashSet<string> counting, IReadOnlyList<string> externals)
     {
         string? label = null;
         string? expr = null;
@@ -192,7 +214,7 @@ public sealed record FunctionPlotSpec(
             if (string.IsNullOrWhiteSpace(expr))
                 return Broken(expr ?? string.Empty, label, "缺少 expr");
 
-            return ParseEquation(expr.Trim(), label, t, order, known, counting);
+            return ParseEquation(expr.Trim(), label, t, order, known, counting, externals);
         }
         catch (MathSyntaxException ex)
         {
@@ -201,9 +223,10 @@ public sealed record FunctionPlotSpec(
     }
 
     private static PlotCurve ParseEquation(
-        string text, string? label, (double Min, double Max)? t, string[] order, string[] known, HashSet<string> counting)
+        string text, string? label, (double Min, double Max)? t, string[] order, string[] known, HashSet<string> counting, IReadOnlyList<string> externals)
     {
-        var normalized = text.Replace("==", "=", StringComparison.Ordinal);
+        // In a piecewise function "==" is a comparison, not a slip for "=".
+        var normalized = text.Contains('?') ? text : text.Replace("==", "=", StringComparison.Ordinal);
         var parts = SplitTopLevel(normalized);
         if (parts.Length > 2) return Broken(text, label, "只能有一个等号");
 
@@ -217,7 +240,7 @@ public sealed record FunctionPlotSpec(
                 return Implicit(text, label, e, Parse("0", known, counting), order);
             if (usesY)
                 return Broken(text, label, "只含 y 时请写成 x = …");
-            return Explicit(CurveKind.ExplicitY, text, label, "y", e, order);
+            return Explicit(CurveKind.ExplicitY, text, label, "y", e, order, externals);
         }
 
         var lhs = parts[0].Trim();
@@ -225,9 +248,9 @@ public sealed record FunctionPlotSpec(
         if (lhs.Length == 0 || rhs.Length == 0) return Broken(text, label, "等式不完整");
 
         if (lhs == "y" || Regex.IsMatch(lhs, @"^[A-Za-z]\s*\(\s*x\s*\)$"))
-            return Explicit(CurveKind.ExplicitY, text, label, lhs == "y" ? "y" : lhs, Parse(rhs, known, counting), order);
+            return Explicit(CurveKind.ExplicitY, text, label, lhs == "y" ? "y" : lhs, Parse(rhs, known, counting), order, externals);
         if (lhs == "x")
-            return Explicit(CurveKind.ExplicitX, text, label, "x", Parse(rhs, known, counting), order);
+            return Explicit(CurveKind.ExplicitX, text, label, "x", Parse(rhs, known, counting), order, externals);
         if (lhs is "r" or "ρ")
         {
             var polar = Parse(rhs, known, counting);
@@ -268,6 +291,8 @@ public sealed record FunctionPlotSpec(
             {
                 case '(' or '[' or '（': depth++; break;
                 case ')' or ']' or '）': depth--; break;
+                // ==, !=, <= and >= compare; only a lone "=" makes an equation.
+                case '=' or '!' or '<' or '>' when i + 1 < text.Length && text[i + 1] == '=': i++; break;
                 case '=' when depth == 0:
                     parts.Add(text[start..i]);
                     start = i + 1;
@@ -279,10 +304,10 @@ public sealed record FunctionPlotSpec(
         return parts.ToArray();
     }
 
-    private static PlotCurve Explicit(CurveKind kind, string text, string? label, string lhs, MathExpression e, string[] order)
+    private static PlotCurve Explicit(CurveKind kind, string text, string? label, string lhs, MathExpression e, string[] order, IReadOnlyList<string> externals)
     {
         var allowed = kind == CurveKind.ExplicitY ? "x" : "y";
-        var stray = e.Variables.FirstOrDefault(v => FixedVariables.Contains(v) && v != allowed);
+        var stray = e.Variables.FirstOrDefault(v => FixedVariables.Contains(v) && v != allowed && !externals.Contains(v));
         if (stray is not null)
             return Broken(text, label, kind == CurveKind.ExplicitY ? $"y = … 右边只能用 x（出现了 {stray}）" : $"x = … 右边只能用 y（出现了 {stray}）");
 
@@ -349,7 +374,10 @@ public sealed record ChartSpec(
     bool Stacked)
 {
     public const int MaxSeries = 8;
-    public const int MaxPoints = 400;
+    public const int MaxPoints = 2000;
+
+    /// <summary>Length of the longest series as written, which may be more than was kept.</summary>
+    public int TotalPoints { get; init; }
 
     public static bool TryParse(JsonElement props, out ChartSpec? spec, out string? error)
     {
@@ -402,6 +430,7 @@ public sealed record ChartSpec(
         }
 
         var series = new List<ChartSeries>();
+        var total = 0;
         foreach (var node in seriesNodes)
         {
             if (series.Count >= MaxSeries) break;
@@ -411,6 +440,7 @@ public sealed record ChartSpec(
                 return false;
             }
 
+            total = Math.Max(total, data.GetArrayLength());
             var name = VisualJson.String(node, "name") ?? $"系列 {series.Count + 1}";
             var values = new List<double?>();
             var points = new List<(double, double)>();
@@ -447,7 +477,7 @@ public sealed record ChartSpec(
         }
 
         var stacked = props.TryGetProperty("stacked", out var stackedNode) && stackedNode.ValueKind == JsonValueKind.True;
-        spec = new ChartSpec(VisualJson.String(props, "title"), type, categories, series, VisualJson.String(props, "unit"), stacked);
+        spec = new ChartSpec(VisualJson.String(props, "title"), type, categories, series, VisualJson.String(props, "unit"), stacked) { TotalPoints = total };
         return true;
     }
 
