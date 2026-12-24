@@ -460,7 +460,6 @@ public partial class MainWindow : MolaWindow
         if (e.PropertyName == nameof(SettingsViewModel.HasSettingsNotice))
             PART_TitleBar.SetSettingsNoticeVisible(_settings.HasSettingsNotice);
         PART_TitleBar.SetRemotePhoneConnected(_remoteWork.PhoneConnected);
-        _remoteWork.PropertyChanged += OnRemoteWorkPropertyChanged;
         if (e.PropertyName == nameof(SettingsViewModel.AccountSessionGeneration))
             RefreshAccountState();
     }

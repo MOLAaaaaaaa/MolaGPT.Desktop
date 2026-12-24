@@ -151,6 +151,7 @@ public partial class TranscriptView : UserControl
             case nameof(ChatViewModel.ConversationId):
                 // A different conversation always starts pinned to the newest
                 // message, whatever the user was doing in the previous one.
+                DismissTransientUi();
                 ReleaseTurnJump();
                 _followBottom = true;
                 RequestScrollToEnd(force: true);
@@ -161,6 +162,24 @@ public partial class TranscriptView : UserControl
                 UpdateWelcome();
                 break;
         }
+    }
+
+    /// <summary>
+    /// Menus and flyouts are shared by the whole transcript, but the items and
+    /// content they build capture a message/row from the conversation that
+    /// opened them. Clear those captures on a conversation switch so a hidden
+    /// menu cannot keep a few old rows alive until it is opened again.
+    /// </summary>
+    private void DismissTransientUi()
+    {
+        _messageMenu.Hide();
+        _messageMenu.Items.Clear();
+        _attemptsFlyout.Hide();
+        _attemptsFlyout.Content = null;
+        _statsFlyout?.Hide();
+        _statsFlyout = null;
+        _statsHoverButton = null;
+        _statsPinnedButton = null;
     }
 
     private void UpdateWelcome()
