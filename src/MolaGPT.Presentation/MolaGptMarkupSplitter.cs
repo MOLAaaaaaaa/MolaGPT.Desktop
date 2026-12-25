@@ -84,6 +84,7 @@ public static partial class MolaGptMarkupSplitter
         string? RetryTicket = null,
         string? FileTicket = null,
         string? Filename = null,
+        string? UndoId = null,
         bool PresentationPending = false,
         int SourceOffset = -1,
         string? SlidesId = null,
@@ -444,6 +445,7 @@ public static partial class MolaGptMarkupSplitter
                 RetryTicket = ActionTicket(original.Source, "tool-download-retry"),
                 FileTicket = ActionTicket(original.Source, "tool-retry-file"),
                 Filename = ActionTicket(original.Source, "tool-retry-file", "data-filename"),
+                UndoId = ActionTicket(original.Source, "memory-undo-btn", "data-undo-id"),
                 SlidesId = attrs.GetValueOrDefault("data-slides-id"),
                 SlidesRevision = int.TryParse(attrs.GetValueOrDefault("data-slides-revision"), out var revision) && revision > 0
                     ? revision : null,
@@ -476,6 +478,8 @@ public static partial class MolaGptMarkupSplitter
                 RetryTicket = unit.RetryTicket ?? previous.RetryTicket,
                 FileTicket = unit.FileTicket ?? previous.FileTicket,
                 Filename = unit.Filename ?? previous.Filename,
+                // 撤销后的卡片不再带按钮，不能沿用前一张的。
+                UndoId = unit.ToolVariant != Variant.None ? unit.UndoId : previous.UndoId,
                 SlidesId = unit.SlidesId ?? previous.SlidesId,
                 SlidesRevision = unit.SlidesRevision ?? previous.SlidesRevision
             };

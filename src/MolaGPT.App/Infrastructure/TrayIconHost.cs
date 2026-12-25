@@ -45,8 +45,17 @@ internal sealed class TrayIconHost : IDisposable
         // 所以圆角和描边交给 DWM。Windows 11 之前没有这个属性，菜单保持直角和自带描边。
         TemplatedControl.TemplateAppliedEvent.AddClassHandler<MenuFlyoutPresenter>((presenter, _) =>
         {
-            if (presenter.Parent is Window window) RoundMenuWindow(window, presenter);
+            if (presenter.Parent is not Window window) return;
+            MolaWindow.ApplyTextRasterization(window);
+            window.ScalingChanged -= HandleMenuScalingChanged;
+            window.ScalingChanged += HandleMenuScalingChanged;
+            RoundMenuWindow(window, presenter);
         });
+    }
+
+    private static void HandleMenuScalingChanged(object? sender, EventArgs e)
+    {
+        if (sender is Window window) MolaWindow.ApplyTextRasterization(window);
     }
 
     private static void RoundMenuWindow(Window window, MenuFlyoutPresenter presenter)

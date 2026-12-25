@@ -45,7 +45,6 @@ public partial class PersonalizationWindow : MolaContentWindow
         PART_TracksToggle.Bind(ToggleButton.IsCheckedProperty,
             new Binding(nameof(SettingsViewModel.TracksEnabled)) { Mode = BindingMode.TwoWay });
 
-        PART_Candidates.ItemsSource = _vm.Candidates;
         PART_Groups.ItemsSource = _vm.Groups;
         PART_NewMemorySection.ItemsSource = MemorySections.Ordered.Select(MemorySections.Label).ToList();
         PART_NewMemorySection.SelectedIndex = Math.Max(0,
@@ -62,8 +61,10 @@ public partial class PersonalizationWindow : MolaContentWindow
         Closed += (_, _) => _vm.PropertyChanged -= OnVmChanged;
 
         Opened += (_, _) => _ = LoadAsync();
+        _vm.Query = string.Empty;
         RefreshLoginState();
         RefreshListsUi();
+        RefreshRecordsUi();
         RefreshStyleUi();
     }
 
@@ -106,10 +107,15 @@ public partial class PersonalizationWindow : MolaContentWindow
 
     private void RefreshListsUi()
     {
-        PART_CandidatesSection.IsVisible = _vm.Candidates.Count > 0;
-        PART_CandidatesTitle.Text = _vm.CandidatesTitle;
+        var searching = _vm.IsSearching;
+        var candidates = _vm.ShownCandidates;
+        PART_Candidates.ItemsSource = candidates;
+        PART_CandidatesSection.IsVisible = candidates.Count > 0;
+        PART_CandidatesTitle.Text = $"待确认 · {candidates.Count}";
+        PART_WritingSection.IsVisible = !searching;
+        PART_DangerSection.IsVisible = !searching;
         PART_Projection.Text = _vm.ProjectionText;
-        PART_Projection.IsVisible = !string.IsNullOrEmpty(_vm.ProjectionText);
+        PART_Projection.IsVisible = !searching && !string.IsNullOrEmpty(_vm.ProjectionText);
         UpdateProjectionBar();
         // Placeholder or content, never both: entries land before IsLoading
         // clears (the style request is still in flight), and the loading card
@@ -117,8 +123,69 @@ public partial class PersonalizationWindow : MolaContentWindow
         PART_Empty.IsVisible = _vm.Groups.Count == 0;
         PART_EmptyText.Text = _vm.IsLoading
             ? "正在加载记忆…"
+            : searching && _vm.Entries.Count > 0 ? NoSearchResult
             : "还没有形成记忆。多与 MolaGPT 对话，它会在夜间自动整理；也可以在上方「添加记忆」里直接写下想让 MolaGPT 记住的事。";
         PART_Refresh.IsEnabled = !_vm.IsRefreshing && IsLoggedIn;
+    }
+
+    // -- tabs, consolidation runs, topics --
+
+    private const string NoSearchResult = "没有找到相关内容。";
+
+    private void OnTabClick(object? sender, RoutedEventArgs e)
+    {
+        foreach (var tab in new[] { PART_TabEntries, PART_TabDreams, PART_TabTopics })
+            tab.Classes.Set("active", ReferenceEquals(tab, sender));
+        PART_EntriesPanel.IsVisible = ReferenceEquals(sender, PART_TabEntries);
+        PART_RecordsPanel.IsVisible = !PART_EntriesPanel.IsVisible;
+        PART_RecordsPanel.Offset = default;
+        RefreshRecordsUi();
+    }
+
+    private void OnSearchChanged(object? sender, TextChangedEventArgs e) =>
+        _vm.Query = PART_Search.Text ?? string.Empty;
+
+    private void RefreshRecordsUi()
+    {
+        var topics = PART_TabTopics.Classes.Contains("active");
+        PART_OrganizeRow.IsVisible = !topics && !_vm.IsSearching;
+        PART_Organize.IsEnabled = IsLoggedIn && _settings.TracksEnabled && !_vm.IsOrganizing;
+        PART_Dreams.IsVisible = !topics;
+        PART_Topics.IsVisible = topics;
+        PART_Dreams.ItemsSource = _vm.ShownDreams;
+        PART_Topics.ItemsSource = _vm.ShownTopics;
+
+        var total = topics ? _vm.Topics?.Count : _vm.Dreams?.Count;
+        PART_RecordsEmpty.IsVisible = (topics ? _vm.ShownTopics.Count : _vm.ShownDreams.Count) == 0;
+        PART_RecordsEmptyText.Text = total switch
+        {
+            null => _vm.IsLoading && IsLoggedIn ? "正在加载…" : "暂时无法读取，请稍后刷新。",
+            > 0 => NoSearchResult,
+            _ => topics
+                ? "还没有主题档案。长期聊到的话题会在整理时归档，聊到相关内容时 MolaGPT 会想起来。"
+                : "还没有整理记录，首次整理完成后会显示在这里。"
+        };
+    }
+
+    private async void OnOrganizeClick(object? sender, RoutedEventArgs e) =>
+        Notify(await _vm.OrganizeAsync().ConfigureAwait(true));
+
+    private async void OnDeleteTopicItem(object? sender, RoutedEventArgs e)
+    {
+        if (sender is not Control { Tag: MemoryTopicItemRow item }) return;
+        if (!await Confirm.AskAsync(this, "删除这条内容",
+                "确定删除吗？删除后 MolaGPT 不会再从旧对话中学到同一内容。", "删除").ConfigureAwait(true))
+            return;
+        Notify(await _vm.DeleteTopicAsync(item.Slug, item.Text).ConfigureAwait(true));
+    }
+
+    private async void OnDeleteTopic(object? sender, RoutedEventArgs e)
+    {
+        if (sender is not Control { Tag: MemoryTopicRow topic }) return;
+        if (!await Confirm.AskAsync(this, $"删除主题「{topic.Title}」",
+                $"其中 {topic.Items.Count} 条内容会一并删除，也不会再从旧对话中学回。", "删除").ConfigureAwait(true))
+            return;
+        Notify(await _vm.DeleteTopicAsync(topic.Slug, null).ConfigureAwait(true));
     }
 
     /// <summary>
@@ -128,8 +195,8 @@ public partial class PersonalizationWindow : MolaContentWindow
     /// </summary>
     private void UpdateProjectionBar()
     {
-        PART_ProjectionTrack.IsVisible = _vm.HasProjectionBar;
-        if (!_vm.HasProjectionBar) return;
+        PART_ProjectionTrack.IsVisible = _vm.HasProjectionBar && !_vm.IsSearching;
+        if (!PART_ProjectionTrack.IsVisible) return;
         var track = PART_ProjectionTrack.Bounds.Width;
         PART_ProjectionFill.Width = Math.Clamp(track * _vm.Projection.Usage, 0, track);
         // Skipped entries mean the budget actually bit, not that it is merely close.
@@ -141,8 +208,15 @@ public partial class PersonalizationWindow : MolaContentWindow
         if (args.PropertyName is nameof(PersonalizationViewModel.IsLoading)
             or nameof(PersonalizationViewModel.Projection)
             or nameof(PersonalizationViewModel.ProjectionText)
-            or nameof(PersonalizationViewModel.CandidatesTitle))
+            or nameof(PersonalizationViewModel.ShownCandidates))
+        {
             RefreshListsUi();
+            if (args.PropertyName is nameof(PersonalizationViewModel.IsLoading)) RefreshRecordsUi();
+        }
+        else if (args.PropertyName is nameof(PersonalizationViewModel.ShownDreams)
+                 or nameof(PersonalizationViewModel.ShownTopics)
+                 or nameof(PersonalizationViewModel.IsOrganizing))
+            RefreshRecordsUi();
         else if (args.PropertyName is nameof(PersonalizationViewModel.IsRefreshing))
             PART_Refresh.IsEnabled = !_vm.IsRefreshing && IsLoggedIn;
         else if (args.PropertyName is nameof(PersonalizationViewModel.Style)
@@ -168,6 +242,7 @@ public partial class PersonalizationWindow : MolaContentWindow
     {
         var value = PART_TracksToggle.IsChecked == true;
         var error = await TracksToggleHelper.SyncAsync(value, _settings, _auth, _cloudSync).ConfigureAwait(true);
+        RefreshRecordsUi();
         if (error is null) return;
         SetStatus(error, isError: true);
         _notifications?.Error("个性化设置同步失败", error, NotificationKey);

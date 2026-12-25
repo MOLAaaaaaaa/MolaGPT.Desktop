@@ -113,6 +113,7 @@ public partial class TranscriptView : UserControl
 
     private void Attach(ChatViewModel? chat)
     {
+        PART_LoadingSkeleton.IsVisible = false;
         CancelWheelAnimation();
         if (_chat is not null)
         {
@@ -149,6 +150,7 @@ public partial class TranscriptView : UserControl
         switch (e.PropertyName)
         {
             case nameof(ChatViewModel.ConversationId):
+                UpdateWelcome();
                 // A different conversation always starts pinned to the newest
                 // message, whatever the user was doing in the previous one.
                 DismissTransientUi();
@@ -192,7 +194,8 @@ public partial class TranscriptView : UserControl
         var empty = (_chat?.IsEmpty ?? true) && !loading;
 
         PART_Welcome.IsVisible = empty;
-        PART_LoadingPill.IsVisible = loading;
+        // Local messages can arrive while the cloud refresh is still running.
+        PART_LoadingSkeleton.IsVisible = loading && _chat?.IsEmpty == true;
 
         // The whole scroller goes down, not just the rows inside it. Hiding only
         // the ItemsControl left the ScrollViewer up with the extent the
@@ -432,18 +435,18 @@ public partial class TranscriptView : UserControl
 
     private void QueueMaybeLoadOlderMessages()
     {
-        if (_olderLoadQueued || _loadingOlder) return;
+        if (_olderLoadQueued || _loadingOlder || _chat is not { HasOlderMessages: true }) return;
         _olderLoadQueued = true;
         Dispatcher.UIThread.Post(() =>
         {
             _olderLoadQueued = false;
-            _ = MaybeLoadOlderMessagesAsync();
+            MaybeLoadOlderMessages();
         }, DispatcherPriority.Loaded);
     }
 
-    private async Task MaybeLoadOlderMessagesAsync()
+    private void MaybeLoadOlderMessages()
     {
-        if (_loadingOlder || _chat is not { HasOlderMessages: true } || _scroll is null) return;
+        if (_loadingOlder || _chat is not { HasOlderMessages: true } || _scroll is null || _rows is null) return;
 
         var scrollable = Math.Max(0, _scroll.Extent.Height - _scroll.Viewport.Height);
         if (scrollable > 0 && _scroll.Offset.Y > OlderLoadTrigger) return;
@@ -451,12 +454,26 @@ public partial class TranscriptView : UserControl
         _loadingOlder = true;
         try
         {
+            var previousCount = _rows.Count;
+            var previousOffset = _scroll.Offset.Y;
             if (_chat.LoadOlderMessages(OlderLoadBatch) <= 0) return;
 
-            // StableVirtualizingStackPanel registers the first visible row as a
-            // ScrollViewer anchor, so prepending keeps that row in place while
-            // the newly inserted history is measured.
-            await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Loaded);
+            // ScrollContentPresenter can have no anchor at the top. Restore
+            // the old row's absolute position, also when it did anchor.
+            var added = _rows.Count - previousCount;
+            if (added > 0 && previousCount > 0 && scrollable > 0
+                && PART_Rows.ItemsPanelRoot is StableVirtualizingStackPanel panel)
+            {
+                panel.PreparePrepend(added);
+                _scroll.UpdateLayout();
+                var shift = panel.TopOf(added);
+                SetScrollOffset(previousOffset + shift);
+                if (_wheelAnimating)
+                {
+                    _wheelCurrent += shift;
+                    _wheelTarget += shift;
+                }
+            }
         }
         finally
         {
@@ -544,6 +561,7 @@ public partial class TranscriptView : UserControl
         {
             SetScrollOffset(target);
             CancelWheelAnimation("settled");
+            if (target <= OlderLoadTrigger) QueueMaybeLoadOlderMessages();
             return;
         }
 
@@ -1121,7 +1139,7 @@ public partial class TranscriptView : UserControl
     /// reloaded conversation has exactly one of the last two, so all three
     /// branches are load-bearing.
     /// </summary>
-    private void OnSentAttachment(object? sender, RoutedEventArgs e)
+    private async void OnSentAttachment(object? sender, RoutedEventArgs e)
     {
         if (sender is not Control { DataContext: AttachmentChip chip }) return;
         if (!chip.HasInlinePreview) return;
@@ -1134,7 +1152,8 @@ public partial class TranscriptView : UserControl
         }
 
         if (chip.LocalName is { Length: > 0 } local
-            && _attachments?.Load(local) is { Length: > 0 } stored)
+            && _attachments is { } store
+            && await Task.Run(() => store.Load(local, ImageSourceLoader.MaxEncodedBytes)) is { Length: > 0 } stored)
         {
             _ = ImagePreviewWindow.ShowAsync(owner, stored, chip.FileName);
             return;

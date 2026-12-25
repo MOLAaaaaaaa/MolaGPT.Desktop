@@ -1,6 +1,8 @@
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
 using Avalonia.Media;
+using Avalonia.VisualTree;
 using System.Runtime.InteropServices;
 
 namespace MolaGPT.App.Views;
@@ -54,11 +56,29 @@ public class MolaWindow : Window
     /// </summary>
     public static event EventHandler? AnyWindowActivated;
 
+    static MolaWindow()
+    {
+        // White text on the dusty-rose primary fill picks up yellow-green/magenta ClearType
+        // fringes and gamma-bloats under Hinting=None. Grayscale + Light hinting keeps every
+        // primary button crisp without tinting below 2x.
+        TemplatedControl.TemplateAppliedEvent.AddClassHandler<Button>((button, _) =>
+            ApplyPrimaryTextRasterization(button, TopLevel.GetTopLevel(button)?.RenderScaling ?? 1d));
+    }
+
+    private static void ApplyPrimaryTextRasterization(Button button, double renderScaling)
+    {
+        if (!button.Classes.Contains("primary") && !button.Classes.Contains("pillprimary")) return;
+        TextOptions.SetTextRenderingMode(button, TextRenderingMode.Antialias);
+        TextOptions.SetTextHintingMode(button, renderScaling >= HighDensityRenderScaling
+            ? TextHintingMode.None
+            : TextHintingMode.Light);
+    }
+
     public MolaWindow()
     {
         Classes.Add("molawindow");
         Activated += (_, _) => AnyWindowActivated?.Invoke(this, EventArgs.Empty);
-        ApplyTextRasterization(RenderScaling);
+        ApplyTextRasterization(this);
         ScalingChanged += HandleScalingChanged;
         WindowDecorations = WindowDecorations.BorderOnly;
         ExtendClientAreaToDecorationsHint = true;
@@ -69,30 +89,33 @@ public class MolaWindow : Window
         Win32Properties.SetWindowCornerPreference(this, Win32Properties.WindowCornerPreference.Round);
     }
 
-    // Text rasterization adapts to pixel density, because "smooth" and "sharp"
-    // want opposite things depending on how many pixels a glyph gets:
-    //   * Standard density (<2x, e.g. a 1080p/1440p panel at 100%): subpixel
-    //     (ClearType) + hinting. There aren't enough pixels for grayscale outlines
-    //     to look crisp, so we spend the LCD's RGB stripes on horizontal resolution
-    //     and grid-fit the stems. This is the "not blurry" path.
-    //   * High density (>=2x, a HiDPI/Retina-class panel): grayscale + no hinting +
-    //     unaligned baselines. There the pixels are plentiful, so we render the true
-    //     outline for the smooth, unmechanical macOS look without any fuzz.
+    // Hinting stays off across densities so curves and diagonals render smoothly
+    // rather than snapping into hard 1px strokes. Below 2x, ClearType subpixel
+    // antialiasing plus DirectWrite's Adobe CFF stem darkening keep Regular weight
+    // solid without fattening it; at 2x and above, grayscale and unaligned
+    // baselines render the raw outlines directly.
     internal static (TextRenderingMode Rendering, TextHintingMode Hinting, BaselinePixelAlignment Baseline)
         SelectTextRasterization(double renderScaling)
         => renderScaling >= HighDensityRenderScaling
             ? (TextRenderingMode.Antialias, TextHintingMode.None, BaselinePixelAlignment.Unaligned)
-            : (TextRenderingMode.SubpixelAntialias, TextHintingMode.Light, BaselinePixelAlignment.Aligned);
+            : (TextRenderingMode.SubpixelAntialias, TextHintingMode.None, BaselinePixelAlignment.Aligned);
 
     private void HandleScalingChanged(object? sender, EventArgs e)
-        => ApplyTextRasterization(RenderScaling);
+    {
+        ApplyTextRasterization(this);
+        foreach (var button in this.GetVisualDescendants().OfType<Button>())
+            ApplyPrimaryTextRasterization(button, RenderScaling);
+    }
 
-    private void ApplyTextRasterization(double renderScaling)
+    internal static void ApplyTextRasterization(Window window)
+        => ApplyTextRasterization(window, window.RenderScaling);
+
+    private static void ApplyTextRasterization(Window window, double renderScaling)
     {
         var options = SelectTextRasterization(renderScaling);
-        TextOptions.SetTextRenderingMode(this, options.Rendering);
-        TextOptions.SetTextHintingMode(this, options.Hinting);
-        TextOptions.SetBaselinePixelAlignment(this, options.Baseline);
+        TextOptions.SetTextRenderingMode(window, options.Rendering);
+        TextOptions.SetTextHintingMode(window, options.Hinting);
+        TextOptions.SetBaselinePixelAlignment(window, options.Baseline);
     }
 
     private static (uint style, uint exStyle) PreserveNativeTransitionStyles(uint style, uint exStyle)

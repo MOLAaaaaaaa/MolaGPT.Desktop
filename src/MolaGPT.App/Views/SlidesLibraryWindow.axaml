@@ -176,45 +176,6 @@
   </Grid>
 
   <Window.Styles>
-    <Style Selector="Border.segtrack">
-      <Setter Property="Background" Value="{DynamicResource Brush.Bg.Tertiary}" />
-      <Setter Property="CornerRadius" Value="{DynamicResource Radius.Sm}" />
-      <Setter Property="Padding" Value="3" />
-    </Style>
-    <Style Selector="Button.segtab">
-      <Setter Property="Background" Value="Transparent" />
-      <Setter Property="BorderBrush" Value="Transparent" />
-      <Setter Property="BorderThickness" Value="1" />
-      <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Secondary}" />
-      <Setter Property="CornerRadius" Value="{DynamicResource Radius.Xs}" />
-      <Setter Property="Padding" Value="12,0" />
-      <Setter Property="Height" Value="28" />
-      <Setter Property="MinHeight" Value="28" />
-      <Setter Property="FontSize" Value="12.5" />
-      <Setter Property="FontWeight" Value="Medium" />
-    </Style>
-    <Style Selector="Button.segtab:pointerover">
-      <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Primary}" />
-    </Style>
-    <Style Selector="Button.segtab.active">
-      <Setter Property="Background" Value="{DynamicResource Brush.Bg.Primary}" />
-      <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border.Subtle}" />
-      <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Primary}" />
-      <Setter Property="FontWeight" Value="SemiBold" />
-    </Style>
-    <Style Selector="Button.segtab TextBlock">
-      <Setter Property="FontSize" Value="12.5" />
-      <Setter Property="TextWrapping" Value="NoWrap" />
-      <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Secondary}" />
-    </Style>
-    <Style Selector="Button.segtab:pointerover TextBlock">
-      <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Primary}" />
-    </Style>
-    <Style Selector="Button.segtab.active TextBlock">
-      <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Primary}" />
-      <Setter Property="FontWeight" Value="SemiBold" />
-    </Style>
-
     <Style Selector="Button.menurow">
       <Setter Property="Background" Value="Transparent" />
       <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Primary}" />

@@ -24,6 +24,7 @@ public sealed partial class AgentBridgeStatusViewModel : ObservableObject
     private readonly AgentBridgeService _bridge;
     private readonly AgentRelayClient _relay;
     private readonly SynchronizationContext _sync;
+    private bool _pageVisible;
 
     /// <summary>Bound session list (plain DTOs — phase/attention/title/cwd).</summary>
     public ObservableCollection<AgentSessionStateDto> Sessions { get; } = new();
@@ -80,21 +81,51 @@ public sealed partial class AgentBridgeStatusViewModel : ObservableObject
         _bridge = bridge;
         _relay = relay;
         _sync = SynchronizationContext.Current ?? new SynchronizationContext();
-        bridge.SessionsChanged += OnSessionsChanged;
+    }
+
+    public void SetPageVisible(bool visible)
+    {
+        if (_pageVisible == visible) return;
+        _pageVisible = visible;
+        if (visible)
+        {
+            _bridge.SessionsChanged += OnSessionsChanged;
+            _ = LoadAsync();
+        }
+        else
+        {
+            _bridge.SessionsChanged -= OnSessionsChanged;
+        }
     }
 
     private void OnSessionsChanged(IReadOnlyList<AgentSessionStateDto> snap)
     {
-        _sync.Post(_ => Replace(snap), null);
-        _ = RefreshRelayStatusAsync();
+        _sync.Post(_ =>
+        {
+            if (!_pageVisible) return;
+            Replace(snap);
+            // Streaming changes local progress, not the paired-device list.
+            // Fetch devices on page entry and explicit refresh, not per token batch.
+            if (!IsBridgeEnabled || !_isSignedIn) return;
+            var status = _relay.GetProjectionStatus();
+            ProjectedSessionCount = status.ProjectedSessions;
+            QueuedProjectionCount = status.QueuedProjections;
+            ActiveProjectionCount = status.ActiveProjections;
+        }, null);
     }
 
     /// <summary>Replace the session list while preserving the current selection.</summary>
     private void Replace(IReadOnlyList<AgentSessionStateDto> snap)
     {
         var selId = SelectedSession?.ConversationId;
-        Sessions.Clear();
-        foreach (var s in snap) Sessions.Add(s);
+        // A streaming turn usually changes just the first session. A reset
+        // would recreate every row, even for an identical status snapshot.
+        for (var i = 0; i < snap.Count; i++)
+        {
+            if (i >= Sessions.Count) Sessions.Add(snap[i]);
+            else if (Sessions[i] != snap[i]) Sessions[i] = snap[i];
+        }
+        while (Sessions.Count > snap.Count) Sessions.RemoveAt(Sessions.Count - 1);
         SessionCount = Sessions.Count;
         if (selId is not null)
             SelectedSession = Sessions.FirstOrDefault(s => s.ConversationId == selId)
@@ -108,13 +139,14 @@ public sealed partial class AgentBridgeStatusViewModel : ObservableObject
     {
         try
         {
-            var snap = await _bridge.ListSessionsAsync().ConfigureAwait(false);
+            var snap = await _bridge.ListSessionsAsync(includeTranscript: false).ConfigureAwait(false);
             _sync.Post(_ =>
             {
+                if (!_pageVisible) return;
                 Replace(snap);
                 BridgeStatusText = DescribeBridge();
             }, null);
-            await RefreshRelayStatusAsync().ConfigureAwait(false);
+            if (_pageVisible) await RefreshRelayStatusAsync().ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -131,7 +163,6 @@ public sealed partial class AgentBridgeStatusViewModel : ObservableObject
         IsBridgeEnabled = enabled;
         _isSignedIn = signedIn;
         BridgeStatusText = DescribeBridge();
-        if (enabled) _ = LoadAsync();
     }
 
     /// <summary>The relay only runs signed in, so an enabled bridge is not
@@ -141,7 +172,7 @@ public sealed partial class AgentBridgeStatusViewModel : ObservableObject
         if (_isSignedIn == signedIn) return;
         _isSignedIn = signedIn;
         BridgeStatusText = DescribeBridge();
-        _ = RefreshRelayStatusAsync();
+        if (_pageVisible || !signedIn) _ = RefreshRelayStatusAsync();
     }
 
     private string DescribeBridge() =>
@@ -208,6 +239,7 @@ public sealed partial class AgentBridgeStatusViewModel : ObservableObject
 
         _sync.Post(_ =>
         {
+            if (!_pageVisible || !IsBridgeEnabled || !_isSignedIn) return;
             ProjectedSessionCount = status.ProjectedSessions;
             QueuedProjectionCount = status.QueuedProjections;
             ActiveProjectionCount = status.ActiveProjections;

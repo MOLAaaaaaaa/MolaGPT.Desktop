@@ -513,9 +513,14 @@ internal static class AppServices
                 sp.GetRequiredService<ConversationRepository>(),
                 sp.GetRequiredService<PersonaListViewModel>(),
                 sp.GetRequiredService<SettingsRepository>(),
-                sp.GetRequiredService<ProjectListViewModel>())
+                sp.GetRequiredService<ProjectListViewModel>(),
+                loadOnConstruct: false)
             {
-                SearchCloudAsync = sp.GetRequiredService<CloudSyncService>().SearchConversationsAsync
+                SearchCloudAsync = sp.GetRequiredService<CloudSyncService>().SearchConversationsAsync,
+                DeletesMemories = ids => sp.GetRequiredService<SettingsViewModel>() is
+                    { IsLoggedIn: true, TracksEnabled: true, SyncConversations: true }
+                    && ids.Any(id => sp.GetRequiredService<ConversationRepository>().Get(id) is { } row
+                        && sp.GetRequiredService<CloudSyncService>().RequiresCloudDeletion(row))
             };
             list.SearchFailed += (_, message) => sp.GetRequiredService<NotificationCenter>()
                 .Error("对话搜索失败", message, key: "conversation-search");

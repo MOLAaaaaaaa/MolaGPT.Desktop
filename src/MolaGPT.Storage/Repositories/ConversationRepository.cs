@@ -31,6 +31,27 @@ public sealed class ConversationRepository
             .ToList();
     }
 
+    // Sidebar refreshes never need system prompts, role JSON or timeline state.
+    public IReadOnlyList<ConversationRow> ListSidebar()
+    {
+        using var conn = _db.Open();
+        return conn.Query<ConversationRow>(
+            "SELECT id AS Id, title AS Title, provider_id AS ProviderId, updated_at AS UpdatedAt, " +
+            "pinned AS Pinned, persona_id AS PersonaId, project_id AS ProjectId FROM conversations " +
+            "WHERE deleted_at IS NULL ORDER BY pinned DESC, updated_at DESC, id").AsList();
+    }
+
+    public IReadOnlyList<ConversationRow> ListRecentForProviders(string[] providerIds, int limit)
+    {
+        if (providerIds.Length == 0 || limit <= 0) return [];
+        using var conn = _db.Open();
+        return conn.Query<ConversationRow>(
+            "SELECT id AS Id, title AS Title, provider_id AS ProviderId, model_id AS ModelId, " +
+            "updated_at AS UpdatedAt, project_id AS ProjectId FROM conversations " +
+            "WHERE deleted_at IS NULL AND provider_id IN @providerIds " +
+            "ORDER BY updated_at DESC, pinned DESC LIMIT @limit", new { providerIds, limit }).AsList();
+    }
+
     public Dictionary<string, string> ListActivePersonaAssignments()
     {
         using var conn = _db.Open();

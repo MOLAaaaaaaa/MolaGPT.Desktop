@@ -38,7 +38,47 @@ public sealed record MemoryEntry(
     public bool IsExpired(long nowSeconds) => Ttl.HasValue && Ttl.Value < nowSeconds;
 }
 
-public sealed record MemorySource(long Ts, string ChatId);
+/// <param name="Title">Null once the chat has been deleted.</param>
+public sealed record MemorySource(long Ts, string ChatId, string? Title = null);
+
+/// <summary>One consolidation run (<c>get_dreams</c>).</summary>
+/// <param name="Date">yyyy-MM-dd.</param>
+/// <param name="Changes">Display strings such as "新增 3"; untouched kinds are absent.</param>
+public sealed record DreamRecord(string Date, string Narrative, IReadOnlyList<string> Changes)
+{
+    public bool HasChanges => Changes.Count > 0;
+}
+
+/// <summary>
+/// Topic archive (<c>get_topics</c>): details that are not injected by default
+/// and only come up when the conversation touches them.
+/// </summary>
+/// <param name="Items">Newest first.</param>
+public sealed record MemoryTopic(string Slug, string Title, long UpdatedTs, IReadOnlyList<MemoryTopicItem> Items)
+{
+    /// <summary>The whole topic when the title matches, otherwise only the
+    /// matching items; null when nothing matches.</summary>
+    public MemoryTopic? Filtered(string query)
+    {
+        if (MemorySearch.Matches(query, Title)) return this;
+        var hits = Items.Where(i => MemorySearch.Matches(query, Title, i.Text)).ToList();
+        return hits.Count == 0 ? null : this with { Items = hits };
+    }
+}
+
+/// <param name="Date">yyyy-MM-dd.</param>
+public sealed record MemoryTopicItem(string Date, string Text);
+
+public static class MemorySearch
+{
+    /// <summary>Whitespace-separated words must all appear, ignoring case.</summary>
+    public static bool Matches(string query, params string?[] fields)
+    {
+        var text = string.Join(' ', fields);
+        return query.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)
+            .All(word => text.Contains(word, StringComparison.OrdinalIgnoreCase));
+    }
+}
 
 /// <summary>
 /// MEMORY.md projection stats. The server trims by token budget;

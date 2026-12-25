@@ -7,6 +7,7 @@ public sealed partial class RemoteControlHost
 {
     // Only the state tick writes these fingerprints.
     private readonly Dictionary<string, string> _tasksSent = new(StringComparer.Ordinal);
+    private bool _watchingRunningTasks;
     private readonly Dictionary<string, AgentWatch> _agentWatches = new(StringComparer.Ordinal);
     private long _agentWatchSeq;
 
@@ -63,6 +64,7 @@ public sealed partial class RemoteControlHost
                 tasks.ListAgentActivities(conversationId, agentId, RemoteTasks.MaxActivities + 1));
             var watch = new AgentWatch(conversationId, agentId, ++_agentWatchSeq, items, hasEarlier, version);
             _agentWatches[peer] = watch;
+            MarkStateSyncNeeded();
             return new JsonObject { ["watch"] = watch.Id, ["activities"] = items, ["hasEarlier"] = hasEarlier };
         }
     }
@@ -79,16 +81,19 @@ public sealed partial class RemoteControlHost
         return new JsonObject();
     }
 
-    private void PushTaskChanges()
+    private void PushTaskChanges(HashSet<string> open, bool dirty)
     {
         if (_chat.Tasks is not { } registry) return;
-        HashSet<string> open;
-        lock (_gate)
-            open = _subscriptions.Values.SelectMany(mine => mine.Keys).ToHashSet(StringComparer.Ordinal);
-        foreach (var id in _tasksSent.Keys.Where(id => !open.Contains(id)).ToList()) _tasksSent.Remove(id);
+        foreach (var id in _tasksSent.Keys)
+            if (!open.Contains(id)) _tasksSent.Remove(id);
+        // Task start/end and subscription changes mark the snapshot dirty.
+        // While a task runs, its current action can also change between events.
+        if (!dirty && !_watchingRunningTasks && _tasksSent.Count == open.Count) return;
+        _watchingRunningTasks = false;
         foreach (var id in open)
         {
             var data = RemoteTasks.List(registry, id);
+            _watchingRunningTasks |= data["running"] is JsonArray { Count: > 0 };
             var stable = (JsonObject)data.DeepClone();
             foreach (var items in stable.Select(pair => pair.Value).OfType<JsonArray>())
                 foreach (var item in items.OfType<JsonObject>()) item.Remove("elapsedMs");
@@ -105,6 +110,7 @@ public sealed partial class RemoteControlHost
         List<(string Peer, AgentWatch Watch)> watches;
         lock (_gate)
         {
+            if (_agentWatches.Count == 0) return;
             foreach (var peer in _agentWatches.Where(p => !_subscriptions.TryGetValue(p.Key, out var mine)
                          || !mine.ContainsKey(p.Value.ConversationId)).Select(p => p.Key).ToList())
                 _agentWatches.Remove(peer);

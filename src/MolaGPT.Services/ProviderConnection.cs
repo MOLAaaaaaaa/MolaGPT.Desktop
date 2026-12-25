@@ -330,14 +330,14 @@ public sealed class ProviderConnection(IHttpClientFactory httpClients)
             // Imagen is no longer served by the Gemini API.
             if (gemini && id.StartsWith("imagen", StringComparison.OrdinalIgnoreCase)) continue;
             var declaredImagesApi = ReadStringArray(item, "supported_endpoint_types").Contains("image-generation");
-            if (catalogFormat is null && !declaredImagesApi && !LooksLikeImageModel(id)) continue;
+            if (catalogFormat is null && !declaredImagesApi && !ImageModelNames.IsImageModel(id)) continue;
 
             string? format = null;
             if (!gemini)
             {
                 var inferred = catalogFormat
                     ?? (declaredImagesApi ? ImageApiFormat.OpenAiImages
-                        : ImageApiFormat.LooksLikeChatImageModel(id) ? ImageApiFormat.OpenAiChatImage : null);
+                        : ImageModelNames.UsesChatApi(id) ? ImageApiFormat.OpenAiChatImage : null);
                 format = inferred is not null && !string.Equals(inferred, providerFormat, StringComparison.OrdinalIgnoreCase)
                     ? inferred : null;
             }
@@ -345,7 +345,7 @@ public sealed class ProviderConnection(IHttpClientFactory httpClients)
                 ? item.TryGetProperty("supported_parameters", out var parameters)
                   && parameters.ValueKind == JsonValueKind.Object
                   && parameters.TryGetProperty("input_references", out _)
-                : LooksLikeImageEditModel(id);
+                : ImageModelNames.SupportsEdit(id);
             var display = item.TryGetProperty("displayName", out var displayNode) && displayNode.ValueKind == JsonValueKind.String
                 ? displayNode.GetString()
                 : hasId && item.TryGetProperty("name", out var labelNode) && labelNode.ValueKind == JsonValueKind.String
@@ -400,8 +400,8 @@ public sealed class ProviderConnection(IHttpClientFactory httpClients)
         if (ModelCapabilityCatalog.Find(id) is { } known) return known.Chat;
         var value = id.ToLowerInvariant();
         if (value.Contains("embedding") || value.Contains("moderation") || value.Contains("tts")
-            || value.Contains("transcribe") || value.Contains("whisper") || value.Contains("dall-e")
-            || value.Contains("image") || value.Contains("audio") || value.Contains("realtime")) return false;
+            || value.Contains("transcribe") || value.Contains("whisper") || value.Contains("imagine")
+            || value.Contains("audio") || value.Contains("realtime") || ImageModelNames.IsImageModel(id)) return false;
         var leaf = value.Split('/')[^1];
         string[] prefixes = ["gpt-", "o1", "o3", "o4", "deepseek", "moonshot", "kimi", "qwen", "qwq",
             "gemini", "claude", "llama", "mistral", "mixtral", "grok", "glm", "minimax", "mimo", "step-", "yi-", "ernie"];
@@ -417,31 +417,6 @@ public sealed class ProviderConnection(IHttpClientFactory httpClients)
                || value.Contains("gpt-5") || value.Contains("gemini") || value.Contains("claude-3")
                || value.Contains("claude-sonnet-4") || value.Contains("claude-opus-4")
                || value.Contains("claude-haiku-4") || value.Contains("deepseek-chat") || value.Contains("qwen-vl");
-    }
-
-    // Same rules as the mobile client's looksLikeByokImageModel / looksLikeByokImageEditModel.
-    private static bool LooksLikeImageModel(string id)
-    {
-        var value = id.ToLowerInvariant();
-        if (value.Contains("video")) return false;
-        string[] markers =
-        [
-            "dall-e", "image", "imagen", "flux", "midjourney", "sdxl", "stable-diffusion", "recraft",
-            "seedream", "seededit", "nano-banana", "cogview", "kolors", "grok-imagine", "riverflow",
-            "ideogram", "jimeng", "hidream", "z-image", "wanx"
-        ];
-        return markers.Any(value.Contains)
-               || System.Text.RegularExpressions.Regex.IsMatch(value[(value.LastIndexOf('/') + 1)..], @"^wan\d.*(?:t2i|image)");
-    }
-
-    private static bool LooksLikeImageEditModel(string id)
-    {
-        var value = id.ToLowerInvariant();
-        return value.Contains("gpt-image") || value.Contains("gpt image") || value.Contains("edit")
-               || value.Contains("inpaint") || value.Contains("kontext") || value.Contains("seededit")
-               || value.Contains("nano-banana") || value.Contains("grok-imagine")
-               || value.Contains("seedream") && !value.Contains("t2i")
-               || System.Text.RegularExpressions.Regex.IsMatch(value, @"qwen-image-(?:edit|[23])|sora[-_]image|gemini-.*image");
     }
 
     private static bool LooksLikeToolModel(string id)

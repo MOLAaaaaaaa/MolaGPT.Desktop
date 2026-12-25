@@ -24,7 +24,7 @@ public static class ProviderRowCodec
                     || entry.Type == "gemini" && entry.ApiPath?.Contains(":generateContent", StringComparison.OrdinalIgnoreCase) == true;
                 entry = entry with
                 {
-                    ImageChatPath = legacyChat && entry.ApiPath is { } path ? path : ImageApiFormat.DefaultChatPath(entry.Type),
+                    ImageChatPath = legacyChat && entry.ApiPath is { } path ? path : ImageApiFormat.DefaultChatPath(entry.Type, entry.BaseUrl),
                     ApiPath = legacyChat ? ImageApiFormat.DefaultImagesPath(entry.BaseUrl) : entry.ApiPath,
                     ImageFormat = legacyChat ? ImageApiFormat.OpenAiChatImage : entry.ImageFormat
                 };

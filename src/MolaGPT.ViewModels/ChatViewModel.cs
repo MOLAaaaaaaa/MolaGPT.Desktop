@@ -26,6 +26,7 @@ public sealed partial class ChatViewModel : ObservableObject
     // before the first frame. Streaming still appends one message at a time.
     private readonly BulkObservableCollection<MessageViewModel> _messages = new();
     public ObservableCollection<MessageViewModel> Messages => _messages;
+    public MessageViewModel? LatestAssistant { get; private set; }
 
     /// <summary>
     /// Session-level artifacts: fences the answers produced (published by the
@@ -715,7 +716,6 @@ public sealed partial class ChatViewModel : ObservableObject
             }
             _messages.ReplaceAll(materialized);
             OnPropertyChanged(nameof(HasOlderMessages));
-            UpdateLatestAssistantFlags();
             PerfTrace?.Invoke("load.materialize",
                 $"{Messages.Count} shown, {_pendingOlderMessages.Count} parked");
         }
@@ -1190,8 +1190,10 @@ public sealed partial class ChatViewModel : ObservableObject
         // last entries are the ones immediately preceding Messages[0].
         var take = Math.Min(count, _pendingOlderMessages.Count);
         var start = _pendingOlderMessages.Count - take;
+        var batch = new MessageViewModel[take];
         for (int i = 0; i < take; i++)
-            Messages.Insert(i, CreateMessageViewModel(_pendingOlderMessages[start + i]));
+            batch[i] = CreateMessageViewModel(_pendingOlderMessages[start + i]);
+        _messages.PrependRange(batch);
         _pendingOlderMessages.RemoveRange(start, take);
 
         ApplyTaskStates();
@@ -1268,8 +1270,7 @@ public sealed partial class ChatViewModel : ObservableObject
 
     public void DetachTransientMessage(MessageViewModel vm)
     {
-        if (Messages.Remove(vm))
-            UpdateLatestAssistantFlags();
+        Messages.Remove(vm);
     }
 
     public void AttachTransientMessage(MessageViewModel vm)
@@ -1289,13 +1290,11 @@ public sealed partial class ChatViewModel : ObservableObject
                 var at = Messages.IndexOf(stale);
                 Messages.RemoveAt(at);
                 Messages.Insert(at, vm);
-                UpdateLatestAssistantFlags();
                 return;
             }
         }
 
         Messages.Add(vm);
-        UpdateLatestAssistantFlags();
     }
 
     public void ApplyExternalConversationTitle(string conversationId, string title)
@@ -1384,6 +1383,31 @@ public sealed partial class ChatViewModel : ObservableObject
             };
         }
         return QueueMessageWrite(vm.MessageId, snapshot);
+    }
+
+    /// <summary>
+    /// 把服务端工具的新结果写进消息。同一次调用的后一张卡片会取代前一张，其他客户端同步后也会看到。
+    /// 若请求在途时已切换对话（原 MessageViewModel 已释放），直接更新数据库原记录并同步重试版本。
+    /// </summary>
+    public async Task SaveToolResultAsync(string conversationId, MessageViewModel message, string html)
+    {
+        if (message.AppendToolResult(html))
+        {
+            await SaveInProgressMessageAsync(conversationId, message);
+            TouchConversation(conversationId);
+            return;
+        }
+        if (_messageRepo is null || string.IsNullOrWhiteSpace(message.MessageId)) return;
+        var messageId = message.MessageId;
+        await QueueMessageWrite(conversationId, () =>
+        {
+            var row = _messageRepo.Get(messageId);
+            if (row is null || !string.Equals(row.ConversationId, conversationId, StringComparison.Ordinal)) return;
+            var nextContent = row.Content + "\n\n" + html;
+            var nextMeta = AppendToolResultToRetryMeta(row.Meta, html);
+            _messageRepo.Update(messageId, nextContent, nextMeta);
+        });
+        TouchConversation(conversationId);
     }
 
     /// <summary>
@@ -1682,12 +1706,7 @@ public sealed partial class ChatViewModel : ObservableObject
 
     private void UpdateLatestAssistantFlags()
     {
-        MessageViewModel? latest = null;
-        foreach (var message in Messages)
-        {
-            if (message.Role == ChatMessage.RoleAssistant)
-                latest = message;
-        }
+        var latest = Messages.LastOrDefault(message => message.Role == ChatMessage.RoleAssistant);
 
         var hasUser = false;
         foreach (var message in Messages)
@@ -1696,6 +1715,10 @@ public sealed partial class ChatViewModel : ObservableObject
             message.IsLatestAssistant = ReferenceEquals(message, latest);
             if (message.Role == ChatMessage.RoleUser) hasUser = true;
         }
+
+        if (ReferenceEquals(LatestAssistant, latest)) return;
+        LatestAssistant = latest;
+        OnPropertyChanged(nameof(LatestAssistant));
     }
 
     private static IReadOnlyList<SourceReference>? ParseSources(JsonElement root)

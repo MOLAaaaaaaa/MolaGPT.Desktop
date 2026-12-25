@@ -331,10 +331,10 @@ internal sealed class ComputerUseLayer : IDisposable
 
     private static Bitmap RenderTip(float scale, bool dark)
     {
-        static SKTypeface Typeface(string name) => SKTypeface.FromStream(AssetLoader.Open(
-            new Uri($"avares://MolaGPT.Desktop/Assets/Fonts/{name}-Medium.ttf")));
-        using var geist = Typeface("Geist");
-        using var noto = Typeface("NotoSansSC");
+        static SKTypeface Typeface(string fileName) => SKTypeface.FromStream(AssetLoader.Open(
+            new Uri($"avares://MolaGPT.Desktop/Assets/Fonts/{fileName}")));
+        using var geist = Typeface("Geist-Medium.ttf");
+        using var noto = Typeface("NotoSansSC-Medium.otf");
         var size = MathF.Round(13 * scale);
         using var latin = new SKFont(geist, size) { Hinting = SKFontHinting.Slight };
         using var cjk = new SKFont(noto, size) { Hinting = SKFontHinting.Slight };

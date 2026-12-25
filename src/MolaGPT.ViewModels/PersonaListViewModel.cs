@@ -79,8 +79,13 @@ public sealed partial class PersonaListViewModel : ObservableObject
         PersonasChanged?.Invoke(this, EventArgs.Empty);
     }
 
-    public PersonaItemViewModel? Find(string? id) =>
-        string.IsNullOrEmpty(id) ? null : Personas.FirstOrDefault(p => p.Id == id);
+    public PersonaItemViewModel? Find(string? id)
+    {
+        if (string.IsNullOrEmpty(id)) return null;
+        for (var i = 0; i < Personas.Count; i++)
+            if (Personas[i].Id == id) return Personas[i];
+        return null;
+    }
 
     public PersonaItemViewModel CreateBlank()
     {

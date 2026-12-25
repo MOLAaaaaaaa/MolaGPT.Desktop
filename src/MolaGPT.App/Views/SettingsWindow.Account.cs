@@ -21,6 +21,7 @@ public partial class SettingsWindow
 {
     private readonly ObservableCollection<AccountModelRow> _accountModels = [];
     private int _usageRequest;
+    private bool _hasUsageData;
     private long _usageSessionGeneration = -1;
     private readonly DispatcherTimer _creditsRefreshTimer = new();
     private MolaGptCredits? _displayedCredits;
@@ -63,6 +64,7 @@ public partial class SettingsWindow
         if (_usageSessionGeneration != generation)
         {
             _usageSessionGeneration = generation;
+            _hasUsageData = false;
             _usageRequest++;
             _accountModels.Clear();
             _displayedCredits = null;
@@ -71,6 +73,8 @@ public partial class SettingsWindow
             _creditsRefreshTimer.Stop();
             if (HasPageContent(PAGE_Account))
             {
+                SetUsageLoading(false);
+                ShowUsageEmpty(null);
                 PART_RefreshUsage.IsEnabled = true;
                 PART_CloudSyncStatus.Text = string.Empty;
                 UpdateAccountSecurityBanner(null);
@@ -97,7 +101,7 @@ public partial class SettingsWindow
             // The badge is filled in by the usage fetch; until then it only says
             // the session is live.
             if (_settings.AccountStatus is null) PART_AccountDetail.Text = "已登录";
-            if (PART_AccountNav.IsSelected) _ = RefreshUsageAsync(force: false);
+            if (IsPageActive(PAGE_Account)) _ = RefreshUsageAsync(force: false);
             return;
         }
 
@@ -118,14 +122,17 @@ public partial class SettingsWindow
         var request = ++_usageRequest;
         var generation = _settings.AccountSessionGeneration;
         PART_RefreshUsage.IsEnabled = false;
-        if (_accountModels.Count == 0) ShowUsageStatus("正在加载用量…");
+        if (!_hasUsageData) SetUsageLoading(true);
 
         MolaGptStatus? status;
         try
         {
             status = await _settings.RefreshAccountStatusAsync(force);
         }
-        catch (OperationCanceledException) { return; }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
         catch (Exception ex) when (ex is MolaGptAuthExpiredException
             or ChatRequestException { Error.InvalidatesAccountSession: true })
         {
@@ -136,15 +143,21 @@ public partial class SettingsWindow
         catch (Exception ex)
         {
             if (request != _usageRequest || generation != _settings.AccountSessionGeneration) return;
-            ShowUsageEmpty($"无法获取用量：{ex.Message}");
+            if (_hasUsageData) ShowUsageStatus($"刷新失败，仍显示上次用量：{ex.Message}");
+            else ShowUsageEmpty($"无法获取用量：{ex.Message}");
             return;
         }
         finally
         {
-            if (request == _usageRequest) PART_RefreshUsage.IsEnabled = true;
+            if (request == _usageRequest)
+            {
+                SetUsageLoading(false);
+                PART_RefreshUsage.IsEnabled = true;
+            }
         }
 
         if (status is null || request != _usageRequest || generation != _settings.AccountSessionGeneration) return;
+        _hasUsageData = true;
         PART_AccountDetail.Text = status.Unlimited ? "无限制账户" : status.IsDonor ? "支持者" : "已注册用户";
         UpdateAccountSecurityBanner(status.WorkSecurityStatus);
         _apiKeysEntryVisible = status.ApiAccessState is not null;
@@ -248,7 +261,7 @@ public partial class SettingsWindow
         PART_CreditsRefresh.Text = label ?? string.Empty;
         PART_CreditsRefresh.IsVisible = label is not null;
 
-        if (_displayedCredits?.NextRefreshAt is not { } at)
+        if (!IsPageActive(PAGE_Account) || _displayedCredits?.NextRefreshAt is not { } at)
         {
             _creditsRefreshTimer.Stop();
             return;
@@ -385,6 +398,15 @@ public partial class SettingsWindow
         PART_AccountSecurityBanner.IsVisible = hasRestriction;
     }
 
+    private void SetUsageLoading(bool loading)
+    {
+        if (!HasPageContent(PAGE_Account)) return;
+        PART_UsageSkeleton.IsVisible = loading;
+        PART_UsageMetrics.IsVisible = !loading;
+        PART_UsageModelsExpander.IsVisible = !loading;
+        if (loading) ShowUsageStatus(null);
+    }
+
     private void ShowUsageStatus(string? message)
     {
         PART_UsageStatus.Text = message ?? string.Empty;
@@ -392,8 +414,9 @@ public partial class SettingsWindow
     }
 
     /// <summary>The whole fetch failed: nothing on the card is current.</summary>
-    private void ShowUsageEmpty(string message)
+    private void ShowUsageEmpty(string? message)
     {
+        _hasUsageData = false;
         _accountModels.Clear();
         _displayedCredits = null;
         _creditsRefreshTimer.Stop();

@@ -15,7 +15,7 @@ namespace MolaGPT.Core.Chat.Agents;
 /// and (Phase 2) the cloud relay read from; the phone renders the same model.
 ///
 /// Lifecycle mirrors <see cref="MolaGPT.Desktop.Services.CloudSyncService"/>: a DI
-/// singleton started/stopped explicitly, a <see cref="System.Timers.Timer"/> for
+/// singleton started/stopped explicitly, a one-shot <see cref="Timer"/> for
 /// batched state publication, and best-effort cleanup on stop. Turns are serial
 /// per session (one in-flight turn at a time); concurrent sends on the same
 /// session queue behind a per-session gate.
@@ -28,19 +28,21 @@ public sealed partial class AgentBridgeService : IAsyncDisposable
     private readonly IActivityTracker _activity;
 
     private readonly ConcurrentDictionary<string, BridgeSession> _sessions = new(StringComparer.Ordinal);
-    private readonly System.Timers.Timer _publishTimer;
+    private readonly Timer _publishTimer;
+    private int _publishDelay = 100;
+    private bool _started;
+    private bool _publishing;
     private bool _dirty;
     private bool _disposed;
 
-    /// <summary>Raised on the timer thread whenever session state has changed
-    /// since the last publication. Subscribers marshal to their own thread
-    /// (the WPF status window posts to the Dispatcher).</summary>
+    /// <summary>Session metadata for the desktop status list, coalesced on
+    /// the timer thread. Only explicit snapshots and replay need transcripts.</summary>
     public event Action<IReadOnlyList<AgentSessionStateDto>>? SessionsChanged;
 
     /// <summary>Raised for every transcript event appended to a session's event
     /// log — the <b>incremental</b> feed the cloud relay ships to the phone
     /// (one envelope per event, with the log's monotonic seq), as opposed to the
-    /// 100ms full-snapshot <see cref="SessionsChanged"/>. Fires on the turn
+    /// coalesced status updates in <see cref="SessionsChanged"/>. Fires on the turn
     /// thread; handlers must not block (the relay client posts to a transport).</summary>
     public event Action<string, AgentReplayEntry>? ReplayEventAppended;
 
@@ -59,17 +61,32 @@ public sealed partial class AgentBridgeService : IAsyncDisposable
         _history = history;
         _config = config;
         _activity = activity ?? NullActivityTracker.Instance;
-        _publishTimer = new System.Timers.Timer(100) { AutoReset = true };
-        _publishTimer.Elapsed += (_, _) => PublishIfDirty();
+        _publishTimer = new Timer(_ => PublishIfDirty());
     }
 
-    /// <summary>Start the state-publication timer. Idempotent.</summary>
-    public void Start() => _publishTimer.Start();
+    /// <summary>Enable batched publication. No timer runs between changes.</summary>
+    public void Start()
+    {
+        lock (_publishTimer)
+        {
+            if (_started || _disposed) return;
+            _started = true;
+            if (_dirty) _publishTimer.Change(_publishDelay, Timeout.Infinite);
+        }
+    }
 
     /// <summary>退到后台时把 100ms 的快照发布降到 2s，切回来恢复。
     /// 中继走 <see cref="ReplayEventAppended"/> / <see cref="SessionMetaChanged"/>
     /// 直连事件，不经过这个 timer，所以手机端不受影响。</summary>
-    public void SetBackgroundMode(bool background) => _publishTimer.Interval = background ? 2000 : 100;
+    public void SetBackgroundMode(bool background)
+    {
+        lock (_publishTimer)
+        {
+            _publishDelay = background ? 2000 : 100;
+            if (!background && _started && _dirty && !_publishing && !_disposed)
+                _publishTimer.Change(_publishDelay, Timeout.Infinite);
+        }
+    }
 
     /// <summary>Snapshot every live session now (bypasses the 100ms timer) — used
     /// right after a command so the caller sees the new state without waiting.</summary>
@@ -888,22 +905,44 @@ public sealed partial class AgentBridgeService : IAsyncDisposable
         return string.IsNullOrWhiteSpace(value) ? null : value;
     }
 
-    private void MarkDirty() => Volatile.Write(ref _dirty, true);
+    private void MarkDirty()
+    {
+        lock (_publishTimer)
+        {
+            if (_dirty || _disposed || SessionsChanged is null) return;
+            _dirty = true;
+            if (_started && !_publishing) _publishTimer.Change(_publishDelay, Timeout.Infinite);
+        }
+    }
 
     private void PublishIfDirty()
     {
-        if (!Volatile.Read(ref _dirty) || _disposed) return;
-        _dirty = false;
-        try { SessionsChanged?.Invoke(BuildSnapshot()); }
+        lock (_publishTimer)
+        {
+            if (!_dirty || _publishing || _disposed) return;
+            _dirty = false;
+            _publishing = true;
+        }
+        try { SessionsChanged?.Invoke(BuildSnapshot(includeTranscript: false)); }
         catch { /* subscribers must not throw the timer */ }
+        finally
+        {
+            lock (_publishTimer)
+            {
+                _publishing = false;
+                if (_dirty && !_disposed) _publishTimer.Change(_publishDelay, Timeout.Infinite);
+            }
+        }
     }
 
     public async ValueTask DisposeAsync()
     {
-        if (_disposed) return;
-        _disposed = true;
-        _publishTimer.Stop();
-        _publishTimer.Dispose();
+        lock (_publishTimer)
+        {
+            if (_disposed) return;
+            _disposed = true;
+            _publishTimer.Dispose();
+        }
         try { _catalogCts.Cancel(); } catch { /* best-effort */ }
         _catalogCts.Dispose();
         foreach (var entry in _sessions.Values)

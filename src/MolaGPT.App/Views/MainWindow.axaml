@@ -13,6 +13,13 @@
         Foreground="{DynamicResource Brush.Text.Primary}"
         WindowStartupLocation="CenterScreen">
 
+  <views:MolaWindow.Resources>
+    <MenuFlyout x:Key="SharedArtifactFlyout" Opening="OnArtifactMenuOpening">
+      <MenuItem Header="打开" Click="OnArtifactMenuOpen" />
+      <MenuItem Header="打开文件夹" Click="OnArtifactMenuOpenFolder" />
+    </MenuFlyout>
+  </views:MolaWindow.Resources>
+
   <views:MolaWindow.NotificationContent>
     <views:NotificationHost Name="PART_Notifications" />
   </views:MolaWindow.NotificationContent>
@@ -81,7 +88,7 @@
             </StackPanel>
           </Grid>
           <ContentControl Name="PART_ImageWorkbenchHost"
-                          Margin="0,72,0,0"
+                          Margin="0,68,0,0"
                           IsVisible="{Binding IsImageWorkbenchVisible}" />
           <views:ChatHeader Name="PART_Header" VerticalAlignment="Top" />
         </Grid>
@@ -149,14 +156,19 @@
             </StackPanel>
             <Border Grid.Column="1" Classes="artifacttabs" VerticalAlignment="Center" Margin="8,0,6,0"
                      IsVisible="{Binding IsArtifactPanelSelected}">
-              <StackPanel Orientation="Horizontal">
-                <ToggleButton Classes="artifacttab" Content="列表"
-                              Command="{Binding ShowArtifactListCommand}"
-                              IsChecked="{Binding !ArtifactCanvasVisible, Mode=OneWay}" />
-                <ToggleButton Classes="artifacttab" Content="画布"
-                              Command="{Binding ShowArtifactCanvasCommand}"
-                              IsChecked="{Binding ArtifactCanvasVisible, Mode=OneWay}" />
-              </StackPanel>
+              <Panel>
+                <Border Name="PART_ArtifactViewThumb" Classes="artifactthumb"
+                        HorizontalAlignment="Left" VerticalAlignment="Stretch"
+                        IsVisible="False" IsHitTestVisible="False" />
+                <StackPanel Orientation="Horizontal">
+                  <ToggleButton Name="PART_ArtifactListTab" Classes="artifacttab" Content="列表"
+                                Command="{Binding ShowArtifactListCommand}"
+                                IsChecked="{Binding !ArtifactCanvasVisible, Mode=OneWay}" />
+                  <ToggleButton Name="PART_ArtifactCanvasTab" Classes="artifacttab" Content="画布"
+                                Command="{Binding ShowArtifactCanvasCommand}"
+                                IsChecked="{Binding ArtifactCanvasVisible, Mode=OneWay}" />
+                </StackPanel>
+              </Panel>
             </Border>
             <Button Grid.Column="2" Classes="headericon" VerticalAlignment="Center"
                     Command="{Binding OpenWorkspaceFolderCommand}"
@@ -173,15 +185,20 @@
 
           <Border Grid.Row="1" Classes="artifacttabs" HorizontalAlignment="Left"
                   Margin="0,0,0,12" IsVisible="{Binding Chat.HasSubagents}">
-            <StackPanel Orientation="Horizontal">
-              <ToggleButton Classes="artifacttab" Content="交付物"
-                            Command="{Binding ShowArtifactListCommand}"
-                            IsVisible="{Binding Chat.HasArtifacts}"
-                            IsChecked="{Binding IsArtifactPanelSelected, Mode=OneWay}" />
-              <ToggleButton Classes="artifacttab" Content="子 Agent"
-                            Command="{Binding ShowSubagentListCommand}"
-                            IsChecked="{Binding SubagentPanelSelected, Mode=OneWay}" />
-            </StackPanel>
+            <Panel>
+              <Border Name="PART_ArtifactSectionThumb" Classes="artifactthumb"
+                      HorizontalAlignment="Left" VerticalAlignment="Stretch"
+                      IsVisible="False" IsHitTestVisible="False" />
+              <StackPanel Orientation="Horizontal">
+                <ToggleButton Name="PART_SectionArtifactsTab" Classes="artifacttab" Content="交付物"
+                              Command="{Binding ShowArtifactListCommand}"
+                              IsVisible="{Binding Chat.HasArtifacts}"
+                              IsChecked="{Binding IsArtifactPanelSelected, Mode=OneWay}" />
+                <ToggleButton Name="PART_SectionSubagentsTab" Classes="artifacttab" Content="子 Agent"
+                              Command="{Binding ShowSubagentListCommand}"
+                              IsChecked="{Binding SubagentPanelSelected, Mode=OneWay}" />
+              </StackPanel>
+            </Panel>
           </Border>
 
           <Grid Grid.Row="2" IsVisible="{Binding IsArtifactPanelSelected}">
@@ -196,13 +213,8 @@
                 <ItemsControl.ItemTemplate>
                   <DataTemplate x:DataType="vm:ArtifactItemViewModel">
                     <Button Classes="artifactrow" Tag="{Binding}" Click="OnArtifactClick"
-                            ToolTip.Tip="{Binding ToolTip}">
-                      <Button.ContextMenu>
-                        <ContextMenu Opened="OnArtifactMenuOpened">
-                          <MenuItem Header="打开" Click="OnArtifactMenuOpen" />
-                          <MenuItem Header="打开文件夹" Click="OnArtifactMenuOpenFolder" />
-                        </ContextMenu>
-                      </Button.ContextMenu>
+                            ToolTip.Tip="{Binding ToolTip}"
+                            ContextFlyout="{StaticResource SharedArtifactFlyout}">
                       <Grid ColumnDefinitions="40,*">
                         <Border Grid.Column="0" Width="36" Height="36"
                                 CornerRadius="{DynamicResource Radius.Sm}"
@@ -496,6 +508,11 @@
       <Setter Property="CornerRadius" Value="{DynamicResource Radius.Sm}" />
       <Setter Property="Padding" Value="3" />
     </Style>
+    <Style Selector="Border.artifactthumb">
+      <Setter Property="Background" Value="{DynamicResource Brush.Bg.Primary}" />
+      <Setter Property="CornerRadius" Value="{DynamicResource Radius.Xs}" />
+      <Setter Property="BoxShadow" Value="0 1 3 0 #16000000" />
+    </Style>
     <Style Selector="ToggleButton.artifacttab">
       <Setter Property="Background" Value="Transparent" />
       <Setter Property="Padding" Value="10,0" />
@@ -506,10 +523,11 @@
       <Setter Property="CornerRadius" Value="{DynamicResource Radius.Xs}" />
       <Setter Property="Height" Value="26" />
       <Setter Property="FontSize" Value="12" />
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Secondary}" />
     </Style>
-    <Style Selector="ToggleButton.artifacttab:checked /template/ Border#PART_Root">
-      <Setter Property="Background" Value="{DynamicResource Brush.Bg.Primary}" />
-      <Setter Property="BoxShadow" Value="0 1 3 0 #16000000" />
+    <Style Selector="ToggleButton.artifacttab:checked">
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Primary}" />
+      <Setter Property="FontWeight" Value="SemiBold" />
     </Style>
     <Style Selector="Border.artifactcanvasbody">
       <Setter Property="Background" Value="{DynamicResource Brush.Bg.Secondary}" />

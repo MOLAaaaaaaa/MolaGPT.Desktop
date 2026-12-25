@@ -53,6 +53,9 @@ public partial class MainWindow : MolaWindow
     private bool _openingMembership;
 
     private bool _sidebarCollapsed;
+    private bool _userCollapsedSidebar;
+    private bool _autoCollapsedSidebar;
+    private bool _userExpandedInNarrow;
     private SettingsWindow? _settingsWindow;
     private AboutWindow? _aboutWindow;
     private SupportWindow? _supportWindow;
@@ -60,6 +63,8 @@ public partial class MainWindow : MolaWindow
     internal string? DisplayedImageTaskId => _main.IsImageWorkbenchVisible ? _imageWorkbench?.ConversationId : null;
     private int _compactionTokensBeforeAtStart;
     private readonly Transitions _artifactPanelTransitions = new();
+    private readonly SlidingSegmentThumb _artifactViewThumb;
+    private readonly SlidingSegmentThumb _artifactSectionThumb;
     private bool _artifactResizeActive;
     private Point _artifactResizeStart;
     private double _artifactResizeStartWidth;
@@ -201,6 +206,16 @@ public partial class MainWindow : MolaWindow
         });
         PART_ArtifactCard.Transitions = _artifactPanelTransitions;
         PART_ArtifactGap.Transitions = _artifactPanelTransitions;
+        _artifactViewThumb = new SlidingSegmentThumb(
+            PART_ArtifactViewThumb,
+            () => PART_ArtifactListTab.IsChecked == true ? PART_ArtifactListTab
+                : PART_ArtifactCanvasTab.IsChecked == true ? PART_ArtifactCanvasTab : null,
+            PART_ArtifactListTab, PART_ArtifactCanvasTab);
+        _artifactSectionThumb = new SlidingSegmentThumb(
+            PART_ArtifactSectionThumb,
+            () => PART_SectionArtifactsTab.IsVisible && PART_SectionArtifactsTab.IsChecked == true ? PART_SectionArtifactsTab
+                : PART_SectionSubagentsTab.IsChecked == true ? PART_SectionSubagentsTab : null,
+            PART_SectionArtifactsTab, PART_SectionSubagentsTab);
         _main.PropertyChanged += OnMainPropertyChanged;
         PART_SubagentScroll.ScrollChanged += OnSubagentScrollChanged;
         PART_SubagentScroll.PointerWheelChanged += (_, e) =>
@@ -212,9 +227,12 @@ public partial class MainWindow : MolaWindow
         PART_SidebarCard.SizeChanged += OnArtifactLayoutSizeChanged;
         PART_SidebarGap.SizeChanged += OnArtifactLayoutSizeChanged;
 
-        PART_Sidebar.CollapseRequested += (_, _) => SetSidebarCollapsed(true);
-        PART_Header.ExpandSidebarRequested += (_, _) => SetSidebarCollapsed(false);
+        PART_Sidebar.CollapseRequested += (_, _) => SetSidebarCollapsed(true, isAutomatic: false);
+        PART_Header.ExpandSidebarRequested += (_, _) => SetSidebarCollapsed(false, isAutomatic: false);
         PART_Header.NewConversationRequested += (_, _) => NewConversation();
+        PART_Header.WorkbenchTabRequested += (_, showGallery) => _imageWorkbench?.SetGalleryVisible(showGallery);
+        PART_Header.WorkbenchNewTaskRequested += (_, _) => _imageWorkbench?.StartNewTask();
+        PART_Header.WorkbenchSettingsRequested += (_, _) => OpenProviderSettings();
         PART_Sidebar.NewConversationRequested += (_, _) => NewConversation();
         PART_Sidebar.AddProjectRequested += async (_, _) => await AddProjectAsync();
         PART_Sidebar.NewProjectConversationRequested += OnNewProjectConversationRequested;
@@ -316,28 +334,9 @@ public partial class MainWindow : MolaWindow
                     break;
             }
         };
-        void RefreshVisibleMessageErrors()
-        {
-            foreach (var message in _chat.Messages)
-            {
-                if (message.RequestError is null) continue;
-                message.RefreshErrorAction(_composer.ContinueCommand.CanExecute(message),
-                    _composer.RetryCommand.CanExecute(message));
-            }
-        }
-        var errorActionTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
-        errorActionTimer.Tick += (_, _) =>
-        {
-            if (!IsVisible || WindowState == WindowState.Minimized) return;
-            _conversations.RefreshDate();
-            RefreshVisibleMessageErrors();
-        };
-        errorActionTimer.Start();
-        Closed += (_, _) => errorActionTimer.Stop();
+        TrackMessageActions();
         Activated += (_, _) =>
         {
-            _conversations.RefreshDate();
-            RefreshVisibleMessageErrors();
             _ = _main.RefreshUsageAsync(force: true);
         };
 
@@ -449,6 +448,67 @@ public partial class MainWindow : MolaWindow
         _notifications.Dismiss(CompactionNotificationKey);
     }
 
+    // Only the last answer can be retried or resumed. Outside a countdown
+    // the next time-based change is the sidebar's local date rollover.
+    private void TrackMessageActions()
+    {
+        var timer = new DispatcherTimer();
+        MessageViewModel? latest = null;
+        void Refresh(object? sender = null, EventArgs? e = null)
+        {
+            timer.Stop();
+            if (!IsVisible || WindowState == WindowState.Minimized) return;
+            _conversations.RefreshDate();
+            var now = DateTimeOffset.Now;
+            var delay = new DateTimeOffset(now.Date.AddDays(1)) - now;
+            if (latest?.RequestError is { } error)
+            {
+                var remainingMs = error.RetryAt.GetValueOrDefault() - now.ToUnixTimeMilliseconds();
+                var waiting = remainingMs > 0;
+                latest.RefreshErrorAction(
+                    !waiting && error.IsPausedWork && _composer.ContinueCommand.CanExecute(latest),
+                    !waiting && _composer.RetryCommand.CanExecute(latest));
+                // Only a visible countdown changes every second. Other actions
+                // (e.g. a paused Work turn) just need to wake at their deadline.
+                if (latest.ErrorAction == MessageErrorAction.Retry) remainingMs = Math.Min(remainingMs, 1000);
+                if (waiting && remainingMs < delay.TotalMilliseconds) delay = TimeSpan.FromMilliseconds(remainingMs);
+            }
+            timer.Interval = delay;
+            timer.Start();
+        }
+        void MessageChanged(object? sender, PropertyChangedEventArgs e)
+        {
+            if (e.PropertyName is nameof(MessageViewModel.RequestError) or nameof(MessageViewModel.IsStreaming)
+                or nameof(MessageViewModel.HasPreviousUser)) Refresh();
+        }
+        void ChatChanged(object? sender, PropertyChangedEventArgs e)
+        {
+            if (e.PropertyName != nameof(ChatViewModel.LatestAssistant)) return;
+            if (latest is not null) latest.PropertyChanged -= MessageChanged;
+            latest = _chat.LatestAssistant;
+            if (latest is not null) latest.PropertyChanged += MessageChanged;
+            Refresh();
+        }
+        timer.Tick += Refresh;
+        Activated += Refresh;
+        PropertyChanged += (_, e) =>
+        {
+            if (e.Property == IsVisibleProperty || e.Property == WindowStateProperty) Refresh();
+        };
+        _chat.PropertyChanged += ChatChanged;
+        _composer.RetryCommand.CanExecuteChanged += Refresh;
+        _composer.ContinueCommand.CanExecuteChanged += Refresh;
+        ChatChanged(null, new PropertyChangedEventArgs(nameof(ChatViewModel.LatestAssistant)));
+        Closed += (_, _) =>
+        {
+            timer.Stop();
+            if (latest is not null) latest.PropertyChanged -= MessageChanged;
+            _chat.PropertyChanged -= ChatChanged;
+            _composer.RetryCommand.CanExecuteChanged -= Refresh;
+            _composer.ContinueCommand.CanExecuteChanged -= Refresh;
+        };
+    }
+
     private void OnSettingsPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (e.PropertyName == nameof(SettingsViewModel.FontScale))
@@ -459,7 +519,6 @@ public partial class MainWindow : MolaWindow
             ApplyAccountFeatureVisibility();
         if (e.PropertyName == nameof(SettingsViewModel.HasSettingsNotice))
             PART_TitleBar.SetSettingsNoticeVisible(_settings.HasSettingsNotice);
-        PART_TitleBar.SetRemotePhoneConnected(_remoteWork.PhoneConnected);
         if (e.PropertyName == nameof(SettingsViewModel.AccountSessionGeneration))
             RefreshAccountState();
     }
@@ -507,8 +566,27 @@ public partial class MainWindow : MolaWindow
         PART_Header.SetModeLabel(_chat.ActiveModeLabel);
     }
 
-    private void SetSidebarCollapsed(bool collapsed)
+    private void SetSidebarCollapsed(bool collapsed, bool isAutomatic = false)
     {
+        if (!isAutomatic)
+        {
+            _userCollapsedSidebar = collapsed;
+            if (collapsed)
+            {
+                _autoCollapsedSidebar = false;
+                _userExpandedInNarrow = false;
+            }
+            else if (_autoCollapsedSidebar)
+            {
+                _autoCollapsedSidebar = false;
+                _userExpandedInNarrow = true;
+            }
+        }
+        else
+        {
+            _autoCollapsedSidebar = collapsed;
+        }
+
         if (_sidebarCollapsed == collapsed) return;
         _sidebarCollapsed = collapsed;
 
@@ -520,6 +598,7 @@ public partial class MainWindow : MolaWindow
     /// <summary>Compact list width. Canvas width is user-resizable.</summary>
     private const double ArtifactPanelWidth = 300;
     private const double ArtifactPanelGap = 16;
+    private const double SidebarOccupiedWidth = 280 + 16;
 
     private void OnMainPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
@@ -536,7 +615,15 @@ public partial class MainWindow : MolaWindow
         // would only catch up on the next unrelated chat change.
         if (e.PropertyName is nameof(MainViewModel.IsImageWorkbenchVisible))
         {
-            if (!_main.IsImageWorkbenchVisible) _imageWorkbench?.SetPresented(false);
+            if (_main.IsImageWorkbenchVisible)
+            {
+                PageEntranceMotion.Play(PART_ImageWorkbenchHost);
+            }
+            else
+            {
+                _imageWorkbench?.Suspend();
+                PageEntranceMotion.Play(PART_SlidesHome.IsVisible ? (Visual)PART_SlidesHome : PART_Transcript);
+            }
             SyncChrome();
         }
     }
@@ -552,6 +639,9 @@ public partial class MainWindow : MolaWindow
         var open = _main.ArtifactPanelVisible && _main.IsArtifactPanelAvailable;
         var canvas = open && _main.IsArtifactPanelSelected && _main.ArtifactCanvasVisible;
         var maximized = canvas && _main.ArtifactCanvasMaximized;
+
+        if (!open) _userExpandedInNarrow = false;
+        ApplyResponsiveSidebarCollapse(open, canvas, maximized);
 
         PART_MainCard.IsVisible = !maximized;
         Grid.SetColumn(PART_ArtifactCard, maximized ? 2 : 4);
@@ -596,8 +686,8 @@ public partial class MainWindow : MolaWindow
 
     private double ClampArtifactCanvasWidth(double width)
     {
-        var available = Math.Max(0, PART_BodyGrid.Bounds.Width
-            - PART_SidebarCard.Bounds.Width - PART_SidebarGap.Bounds.Width - ArtifactPanelGap);
+        var sidebar = _sidebarCollapsed ? 0 : SidebarOccupiedWidth;
+        var available = Math.Max(0, PART_BodyGrid.Bounds.Width - sidebar - ArtifactPanelGap);
         var maximum = Math.Max(0, Math.Min(available * 0.62, available - MinChatWidth));
         return Math.Clamp(width, Math.Min(MinCanvasWidth, maximum), maximum);
     }
@@ -605,9 +695,29 @@ public partial class MainWindow : MolaWindow
     private const double MinCanvasWidth = 360;
     private const double MinChatWidth = 420;
 
+    private void ApplyResponsiveSidebarCollapse(bool panelOpen, bool canvasOpen, bool maximized)
+    {
+        var bodyWidth = PART_BodyGrid.Bounds.Width;
+        if (bodyWidth <= 0) return;
+
+        var rightWidth = (canvasOpen ? MinCanvasWidth : ArtifactPanelWidth) + ArtifactPanelGap;
+        var needsCollapse = panelOpen && !maximized && (bodyWidth - SidebarOccupiedWidth - rightWidth) < MinChatWidth;
+
+        if (needsCollapse)
+        {
+            if (!_sidebarCollapsed && !_userExpandedInNarrow)
+                SetSidebarCollapsed(true, isAutomatic: true);
+        }
+        else if (_autoCollapsedSidebar && !_userCollapsedSidebar)
+        {
+            SetSidebarCollapsed(false, isAutomatic: true);
+        }
+    }
+
     private void OnArtifactLayoutSizeChanged(object? sender, SizeChangedEventArgs e)
     {
-        if (_main.ArtifactPanelVisible && _main.ArtifactCanvasVisible) SyncArtifactPanel();
+        if ((_main.ArtifactPanelVisible && _main.IsArtifactPanelAvailable) || _autoCollapsedSidebar)
+            SyncArtifactPanel();
     }
 
     private void OnArtifactResizePressed(object? sender, PointerPressedEventArgs e)
@@ -829,35 +939,25 @@ public partial class MainWindow : MolaWindow
 
     private void OpenImageWorkbench(string? conversationId)
     {
-        if (_imageWorkbench is { } existing
-            && string.Equals(existing.ConversationId, conversationId, StringComparison.Ordinal))
+        if (_imageWorkbench is { } existing)
         {
-            _main.IsImageWorkbenchVisible = true;
-            existing.SetPresented(true);
+            existing.Present(conversationId);
+            PART_Header.UpdateWorkbenchHeader(existing.GetHeaderState());
             PART_Header.RefreshSecondaryUi();
             return;
         }
 
-        _imageWorkbench?.SetPresented(false);
         var workbench = new ImageGenerationWorkbenchView(_settings, _imageTasks, conversationId, _notifications);
-        workbench.CloseRequested += (_, _) =>
-        {
-            _main.CloseImageWorkbench();
-            PART_Header.RefreshSecondaryUi();
-            _ = _conversations.ReloadAsync();
-        };
-        // Straight to 模型服务: the gear is pressed because the workbench has no
-        // image service, and dropping the user on whichever page settings was
-        // last left open leaves them to find it themselves.
         // Through the sidebar rather than straight to OpenImageWorkbench: the
         // list has to end up highlighting the task the workbench switched to,
         // and SelectById is the one path that does both.
         workbench.OpenTaskRequested += (_, id) => _conversations.SelectById(id);
         workbench.OpenSettingsRequested += (_, _) => OpenProviderSettings();
+        workbench.HeaderStateChanged += state => PART_Header.UpdateWorkbenchHeader(state);
         _imageWorkbench = workbench;
         PART_ImageWorkbenchHost.Content = workbench;
-        _main.IsImageWorkbenchVisible = true;
-        workbench.SetPresented(true);
+        workbench.Present(conversationId);
+        PART_Header.UpdateWorkbenchHeader(workbench.GetHeaderState());
         PART_Header.RefreshSecondaryUi();
     }
 
@@ -887,18 +987,40 @@ public partial class MainWindow : MolaWindow
     {
         if (_settingsWindow is { } existing)
         {
+            var wasHidden = !existing.IsVisible;
+            if (wasHidden) existing.PrepareReopen(refreshCurrentPage: navigate is null);
             navigate?.Invoke(existing);
+            if (wasHidden) existing.Show(this);
             existing.Activate();
             return;
         }
 
         var window = _createSettingsWindow();
+        window.KeepAliveOnClose = true;
         window.AccountRequested += async (_, _) => await OpenLoginAsync(window);
         window.SupportRequested += async (_, _) => await OpenMembershipAsync(window);
         window.Closed += (_, _) => _settingsWindow = null;
         _settingsWindow = window;
         navigate?.Invoke(window);
         window.Show(this);
+    }
+
+    internal void TrimCachedViewsForBackground()
+    {
+        if (_settingsWindow is { IsVisible: false } cachedSettings)
+            cachedSettings.ReleaseCachedWindow();
+
+        if (!_main.IsImageWorkbenchVisible && _imageWorkbench is { HasDraft: false })
+        {
+            PART_ImageWorkbenchHost.Content = null;
+            _imageWorkbench = null;
+        }
+    }
+
+    internal void ReleaseCachedViewsForShutdown()
+    {
+        if (_settingsWindow is { } cachedSettings)
+            cachedSettings.ReleaseCachedWindow();
     }
 
     internal void OpenAbout(bool checkUpdate = false)
@@ -1112,11 +1234,11 @@ public partial class MainWindow : MolaWindow
         }
     }
 
-    private void OnArtifactMenuOpened(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
+    private void OnArtifactMenuOpening(object? sender, EventArgs e)
     {
-        if (sender is not ContextMenu menu) return;
-        var artifact = menu.DataContext as ArtifactItemViewModel
-                       ?? menu.PlacementTarget?.DataContext as ArtifactItemViewModel;
+        if (sender is not MenuFlyout menu) return;
+        var artifact = menu.Target?.DataContext as ArtifactItemViewModel
+                       ?? menu.Target?.Tag as ArtifactItemViewModel;
         var actions = menu.Items.OfType<MenuItem>().ToArray();
         if (actions.Length != 2) return;
         actions[0].Tag = artifact;

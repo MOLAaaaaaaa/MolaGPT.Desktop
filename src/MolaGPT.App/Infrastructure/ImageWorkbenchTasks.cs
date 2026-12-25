@@ -149,7 +149,7 @@ internal sealed class ImageWorkbenchTasks(
         });
     }
 
-    public IReadOnlyList<ImageWorkbenchRun> ReadTaskRuns(string id)
+    public Task<ImageWorkbenchRun[]> ReadTaskRunsAsync(string id, CancellationToken ct)
     {
         // On re-entry retry local storage once. An already-billed request is never sent again.
         if (_unsaved.TryGetValue(id, out var retained))
@@ -169,22 +169,40 @@ internal sealed class ImageWorkbenchTasks(
             }
         }
 
-        var title = TitleOf(id);
-        var runs = messages.List(id)
-            .Select(row => ParseStored(row.Meta, row.Content, row.CreatedAt, title, id, true))
-            .OfType<ImageWorkbenchRun>().ToList();
-        if (_unsaved.TryGetValue(id, out retained)) runs.AddRange(retained);
-        if (_active.TryGetValue(id, out var active)) runs.Add(active.Pending);
-        return runs.OrderBy(run => run.CreatedAt).ToArray();
+        var extra = _unsaved.TryGetValue(id, out retained) ? retained.ToArray() : [];
+        var pending = _active.GetValueOrDefault(id)?.Pending;
+        return Task.Run(() =>
+        {
+            var title = TitleOf(id);
+            var runs = new List<ImageWorkbenchRun>();
+            foreach (var row in messages.List(id))
+            {
+                ct.ThrowIfCancellationRequested();
+                if (ParseStored(row.Meta, row.Content, row.CreatedAt, title, id, true) is { } run)
+                    runs.Add(run);
+            }
+            runs.AddRange(extra);
+            if (pending is not null) runs.Add(pending);
+            return runs.OrderBy(run => run.CreatedAt).ToArray();
+        }, ct);
     }
 
-    public IReadOnlyList<ImageWorkbenchResult> ReadGallery(int limit)
+    public Task<ImageWorkbenchResult[]> ReadGalleryAsync(int limit, CancellationToken ct)
     {
-        var stored = messages.ListImageWorkbenchMessages(ConversationListViewModel.ImageWorkbenchProviderId)
-            .Select(row => ParseStored(row.Meta, row.Content, row.CreatedAt, row.ConversationTitle, row.ConversationId, false))
-            .OfType<ImageWorkbenchRun>().SelectMany(run => run.Images).Take(limit);
-        return stored.Concat(_unsaved.Values.SelectMany(runs => runs).SelectMany(run => run.Images))
-            .OrderByDescending(image => image.CreatedAt).Take(limit).ToArray();
+        // _unsaved belongs to the UI thread. Only the database and image
+        // headers are read in the worker, using a snapshot of pending files.
+        var retained = _unsaved.Values.SelectMany(runs => runs).SelectMany(run => run.Images).ToArray();
+        return Task.Run(() =>
+        {
+            var stored = messages.EnumerateImageWorkbenchMessages(ConversationListViewModel.ImageWorkbenchProviderId)
+                .Select(row =>
+                {
+                    ct.ThrowIfCancellationRequested();
+                    return ParseStored(row.Meta, row.Content, row.CreatedAt, row.ConversationTitle, row.ConversationId, false);
+                })
+                .OfType<ImageWorkbenchRun>().SelectMany(run => run.Images).Take(limit);
+            return stored.Concat(retained).OrderByDescending(image => image.CreatedAt).Take(limit).ToArray();
+        }, ct);
     }
 
     private List<ImageWorkbenchResult> StoreResults(string id, ImageWorkbenchRun run, IReadOnlyList<GeneratedImage> images)

@@ -20,8 +20,10 @@ public sealed class WorkbenchThumbnail : Image
     private readonly List<Visual> _ancestors = [];
     private Rect _viewport;
     private Window? _window;
+    private ScrollLoadDeferral? _scrollDeferral;
     private CancellationTokenSource? _load;
     private Bitmap? _bitmap;
+    private int _decodedWidth;
 
     public string? ImagePath
     {
@@ -56,6 +58,8 @@ public sealed class WorkbenchThumbnail : Image
     {
         base.OnAttachedToVisualTree(e);
         _window = TopLevel.GetTopLevel(this) as Window;
+        if (_window is not null) _window.ScalingChanged += OnScalingChanged;
+        _scrollDeferral = ScrollLoadDeferral.For(this);
         foreach (var ancestor in this.GetVisualAncestors())
         {
             _ancestors.Add(ancestor);
@@ -68,9 +72,11 @@ public sealed class WorkbenchThumbnail : Image
     {
         foreach (var ancestor in _ancestors) ancestor.PropertyChanged -= OnAncestorChanged;
         _ancestors.Clear();
+        if (_window is not null) _window.ScalingChanged -= OnScalingChanged;
         _window = null;
         _viewport = default;
         ReleaseBitmap();
+        _scrollDeferral = null;
         base.OnDetachedFromVisualTree(e);
     }
 
@@ -79,13 +85,15 @@ public sealed class WorkbenchThumbnail : Image
         base.OnPropertyChanged(change);
         if (change.Property == ImagePathProperty || change.Property == FallbackBytesProperty) ReleaseBitmap();
         if (change.Property == ImagePathProperty || change.Property == FallbackBytesProperty || change.Property == BoundsProperty
-            || change.Property == IsVisibleProperty) UpdateLoading();
+            || change.Property == ImageSizeProperty || change.Property == IsVisibleProperty) UpdateLoading();
     }
 
     private void OnAncestorChanged(object? sender, AvaloniaPropertyChangedEventArgs e)
     {
         if (e.Property == IsVisibleProperty || e.Property == Window.WindowStateProperty) UpdateLoading();
     }
+
+    private void OnScalingChanged(object? sender, EventArgs e) => UpdateLoading();
 
     protected override Size MeasureOverride(Size availableSize)
     {
@@ -99,6 +107,11 @@ public sealed class WorkbenchThumbnail : Image
         return new Size(width * scale, height * scale);
     }
 
+    // With no Source, Image normally arranges to a point at the centre.
+    // A tall thumbnail must start loading as soon as its edge enters view.
+    protected override Size ArrangeOverride(Size finalSize) =>
+        Source is null ? finalSize : base.ArrangeOverride(finalSize);
+
     private void UpdateLoading()
     {
         var visible = _window is { IsVisible: true } window && window.WindowState != WindowState.Minimized
@@ -109,13 +122,19 @@ public sealed class WorkbenchThumbnail : Image
             ReleaseBitmap();
             return;
         }
-        var path = ImagePath;
-        var fallback = FallbackBytes;
-        if (_bitmap is null && _load is null && (path is { Length: > 0 } || fallback is not null))
-            _ = LoadAsync(path, fallback);
+        if (_load is not null || (string.IsNullOrEmpty(ImagePath) && FallbackBytes is null)) return;
+
+        // Grow in steps when the window moves to a higher DPI or a wider
+        // layout. Keep the existing bitmap on screen until its replacement is ready.
+        var width = Math.Min(640, (int)Math.Ceiling(Bounds.Width * _window!.RenderScaling / 128) * 128);
+        width = Math.Min(width, ImageSize.Width);
+        if (width <= _decodedWidth) return;
+        _scrollDeferral ??= ScrollLoadDeferral.For(this);
+        if (_scrollDeferral?.Defer(this, UpdateLoading) != true)
+            _ = LoadAsync(ImagePath, FallbackBytes, width);
     }
 
-    private async Task LoadAsync(string? path, Func<byte[]>? fallback)
+    private async Task LoadAsync(string? path, Func<byte[]>? fallback, int decodeWidth)
     {
         var load = new CancellationTokenSource();
         _load = load;
@@ -128,15 +147,21 @@ public sealed class WorkbenchThumbnail : Image
                 bitmap = await Task.Run(async () =>
                 {
                     var bytes = path is null ? fallback!() : await ImageSourceLoader.ReadFileAsync(path, load.Token);
-                    return ImageSourceLoader.Decode(bytes, 640);
+                    load.Token.ThrowIfCancellationRequested();
+                    return ImageSourceLoader.Decode(bytes, decodeWidth);
                 }, load.Token);
             }
             finally { DecodeGate.Release(); }
 
-            if (load.IsCancellationRequested) return;
+            if (load.IsCancellationRequested || bitmap is null) return;
+            var previous = _bitmap;
+            _decodedWidth = decodeWidth;
             _bitmap = bitmap;
             Source = bitmap;
             bitmap = null;
+            previous?.Dispose();
+            _load = null;
+            UpdateLoading();
         }
         catch (OperationCanceledException) { }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
@@ -153,8 +178,10 @@ public sealed class WorkbenchThumbnail : Image
 
     private void ReleaseBitmap()
     {
+        _scrollDeferral?.Cancel(this);
         _load?.Cancel();
         _load = null;
+        _decodedWidth = 0;
         Source = null;
         _bitmap?.Dispose();
         _bitmap = null;

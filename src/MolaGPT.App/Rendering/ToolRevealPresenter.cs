@@ -248,3 +248,51 @@ public sealed class ToolChevron : TextBlock
         base.OnDetachedFromVisualTree(e);
     }
 }
+
+/// <summary>
+/// Plays a subtle vertical slide-in (TranslateTransform.Y only, never Opacity)
+/// when switching major panes or settings pages so transitions read as
+/// continuous motion under the low-latency DXGI swap chain.
+/// </summary>
+internal static class PageEntranceMotion
+{
+    private static readonly AttachedProperty<MotionState?> StateProperty =
+        AvaloniaProperty.RegisterAttached<Visual, MotionState?>(
+            "State", typeof(PageEntranceMotion));
+
+    public static void Play(Visual target, double offsetY = 7, int durationMs = 130)
+    {
+        var state = target.GetValue(StateProperty);
+        if (state is null)
+        {
+            state = new MotionState(target);
+            target.SetValue(StateProperty, state);
+        }
+        state.Start(offsetY, TimeSpan.FromMilliseconds(durationMs));
+    }
+
+    private sealed class MotionState
+    {
+        private readonly Visual _target;
+        private readonly TranslateTransform _translate = new();
+        private readonly ToolMotion _motion;
+
+        public MotionState(Visual target)
+        {
+            _target = target;
+            _motion = new ToolMotion(target, value => _translate.Y = value);
+            target.DetachedFromVisualTree += (_, _) =>
+            {
+                _motion.Stop();
+                _translate.Y = 0;
+            };
+        }
+
+        public void Start(double offsetY, TimeSpan duration)
+        {
+            if (_target.RenderTransform is not TranslateTransform)
+                _target.RenderTransform = _translate;
+            _motion.Start(offsetY, 0, duration);
+        }
+    }
+}

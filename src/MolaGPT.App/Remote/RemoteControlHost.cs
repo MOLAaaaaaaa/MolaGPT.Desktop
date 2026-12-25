@@ -99,7 +99,7 @@ public sealed partial class RemoteControlHost : IRemoteApprovalChannel, IAsyncDi
     private readonly EventHandler<BackgroundStreamFailedEventArgs>? _onStreamFailed;
     private readonly Action<MolaGPT.Core.Chat.Tasks.AgentTask>? _onAgentTaskChanged;
     private volatile bool _composerSending;
-    private int _stateSyncDirty = 1;
+    private readonly Channel<bool> _stateChanges = Channel.CreateBounded<bool>(1);
     private bool _disposed;
 
     private readonly object _gate = new();
@@ -248,7 +248,8 @@ public sealed partial class RemoteControlHost : IRemoteApprovalChannel, IAsyncDi
         if (_userQuestions is not null) _userQuestions.Changed += OnUserQuestionChanged;
     }
 
-    private void MarkStateSyncNeeded() => Interlocked.Exchange(ref _stateSyncDirty, 1);
+    // One queued signal covers all changes until the next snapshot.
+    private void MarkStateSyncNeeded() => _stateChanges.Writer.TryWrite(true);
 
     /// <summary>The better of the two links: online if either is.</summary>
     public RemoteControlState State
@@ -1141,64 +1142,59 @@ public sealed partial class RemoteControlHost : IRemoteApprovalChannel, IAsyncDi
     }
 
     /// <summary>
-    /// Whether each watched or listed conversation is answering, checked once a
-    /// second: phones are told when it changes, and the list is republished. Read
-    /// from the composer rather than inferred from writes, which say nothing while
-    /// a tool runs.
+    /// Sleep until a change, then batch at the normal one-second cadence.
+    /// Keep ticking while transfers, pairing deadlines or live tasks need it.
     /// </summary>
     private async Task StateTickAsync(CancellationToken ct)
     {
+        var watched = new HashSet<string>(StringComparer.Ordinal);
+        var now = new Dictionary<string, bool>(StringComparer.Ordinal);
         while (!ct.IsCancellationRequested)
         {
-            try { await Task.Delay(TimeSpan.FromSeconds(1), ct).ConfigureAwait(false); }
+            bool pending;
+            lock (_gate)
+            {
+                pending = _uploads.Count != 0
+                    || _anonLink.Run is not null && (_anonRoom is { Active: not null } or { Confirm: not null }
+                        || _anonymousSessions.Values.Any(session => !session.Ready))
+                    || CombinedState() == RemoteControlState.Online
+                        && (_agentWatches.Count != 0 || _remoteTurns.Count != 0 || _watchingRunningTasks);
+            }
+            try
+            {
+                if (!pending) await _stateChanges.Reader.WaitToReadAsync(ct).ConfigureAwait(false);
+                await Task.Delay(TimeSpan.FromSeconds(1), ct).ConfigureAwait(false);
+            }
             catch (OperationCanceledException) { break; }
+            var dirty = _stateChanges.Reader.TryRead(out _);
             SweepUploads();
             if (AnonymousRunning) AnonSweep();
             if (State != RemoteControlState.Online) continue;
-            PushTaskChanges();
-            PushAgentActivity();
-
-            HashSet<string> watched;
-            bool hasSubscriptions;
-            bool anyTrackedBusy = false;
-            bool hasRemoteTurns;
+            var checkList = dirty || _composerSending || _backgroundStreams is null || _backgroundStreams.ActiveTaskCount > 0;
+            watched.Clear();
             lock (_gate)
             {
-                hasSubscriptions = _subscriptions.Values.Any(mine => mine.Count > 0);
-                hasRemoteTurns = _remoteTurns.Count > 0;
-                watched = _subscriptions.Values.SelectMany(mine => mine.Keys).Concat(_listed).ToHashSet(StringComparer.Ordinal);
-                if (_busy.Count > 0)
-                {
-                    List<string>? stale = null;
-                    foreach (var id in _busy.Keys)
-                    {
-                        if (!watched.Contains(id)) (stale ??= []).Add(id);
-                    }
-                    if (stale is not null)
-                        foreach (var id in stale) _busy.Remove(id);
-                }
-                foreach (var id in watched)
-                {
-                    if (_busy.TryGetValue(id, out var isBusy) && isBusy)
-                    {
-                        anyTrackedBusy = true;
-                        break;
-                    }
-                }
+                foreach (var mine in _subscriptions.Values) watched.UnionWith(mine.Keys);
+                foreach (var id in _busy.Keys)
+                    if (!_listed.Contains(id) && !watched.Contains(id)) _busy.Remove(id);
+                checkList |= _remoteTurns.Count > 0 || _busy.ContainsValue(true);
             }
+            PushTaskChanges(watched, dirty);
+            PushAgentActivity();
+
+            // Active turns, subscriptions and stream transitions signal changes.
+            // An idle phone viewing a conversation needs no UI-thread round trip.
+            if (!checkList) continue;
+            lock (_gate) watched.UnionWith(_listed);
             if (watched.Count == 0) continue;
 
-            var dirty = Interlocked.Exchange(ref _stateSyncDirty, 0) != 0;
-            var hasBackgroundStreams = _backgroundStreams is null || _backgroundStreams.ActiveTaskCount > 0;
-            if (!dirty && !hasSubscriptions && !anyTrackedBusy && !hasRemoteTurns && !_composerSending && !hasBackgroundStreams)
-                continue;
-
-            var now = new Dictionary<string, bool>(StringComparer.Ordinal);
+            now.Clear();
             try
             {
                 await _onUi(() =>
                 {
-                    foreach (var id in watched) now[id] = _composer.IsConversationBusy(id);
+                    foreach (var id in watched)
+                        now[id] = _composer.IsConversationBusy(id) || _userQuestions?.GetPending(id) is not null;
                     return Task.CompletedTask;
                 }).ConfigureAwait(false);
             }
@@ -1494,6 +1490,7 @@ public sealed partial class RemoteControlHost : IRemoteApprovalChannel, IAsyncDi
             }
             _uploads[id] = upload;
         }
+        MarkStateSyncNeeded();
         return new JsonObject { ["uploadId"] = id, ["chunkSize"] = UploadChunkBytes };
     }
 
@@ -1647,6 +1644,7 @@ public sealed partial class RemoteControlHost : IRemoteApprovalChannel, IAsyncDi
     /// <summary>Stalled uploads and attachments never sent are let go.</summary>
     private void SweepUploads()
     {
+        lock (_gate) if (_uploads.Count == 0) return;
         var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         DropUploads(upload => now - upload.TouchedAtMs >
             (upload.Staged is null ? UploadIdle : StagedLifetime).TotalMilliseconds);
@@ -2044,14 +2042,14 @@ public sealed partial class RemoteControlHost : IRemoteApprovalChannel, IAsyncDi
         if (!account && !anonymous) return;
         TaskCompletionSource? directoryReady;
         lock (_gate) directoryReady = _anonRoom?.DirectoryReady;
-        var rows = await Task.Run(() => _conversations.ListActive(), ct).ConfigureAwait(false);
+        var providerIds = _providers.Providers.OfType<PiWorkProvider>().Select(p => p.Id).ToArray();
+        var rows = await Task.Run(() => _conversations.ListRecentForProviders(providerIds, ListLimit), ct).ConfigureAwait(false);
         var conversations = new JsonArray();
         var listed = new HashSet<string>(StringComparer.Ordinal);
         await _onUi(() =>
         {
-            foreach (var row in rows.OrderByDescending(r => r.UpdatedAt))
+            foreach (var row in rows)
             {
-                if (conversations.Count >= ListLimit) break;
                 if (_providers.GetById(row.ProviderId ?? string.Empty) is not PiWorkProvider provider) continue;
                 var pendingQuestion = _userQuestions?.GetPending(row.Id);
                 var busy = _composer.IsConversationBusy(row.Id) || pendingQuestion is not null;

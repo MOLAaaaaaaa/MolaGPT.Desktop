@@ -15,37 +15,38 @@ public partial class SettingsWindow
     private readonly StorageService _storage;
     private StorageSnapshot? _storageSnapshot;
     private bool _showAllWorkspaces;
-    private int _storageGeneration;
 
     private async Task RefreshStorageAsync()
     {
-        var generation = ++_storageGeneration;
-        PART_StorageStatus.Text = "正在计算…";
-        PART_StorageProgress.IsVisible = true;
-        PART_StorageLoading.IsVisible = true;
-        PART_StorageContent.IsVisible = false;
+        // Revisiting the page while its disk walk is still running reuses
+        // that scan. A refresh keeps the previous layout and scroll position.
+        if (!PART_RefreshStorage.IsEnabled) return;
+        var first = _storageSnapshot is null;
+        PART_StorageStatus.IsVisible = false;
+        PART_StorageSkeleton.IsVisible = first;
+        PART_StorageLoading.IsVisible = first;
+        PART_StorageContent.IsEnabled = false;
         PART_RefreshStorage.IsEnabled = false;
         try
         {
             var snapshot = await Task.Run(_storage.Scan);
-            if (generation != _storageGeneration) return;
             _storageSnapshot = snapshot;
             _storageScan = Task.FromResult(snapshot.PythonUsage);
             RenderStorage(snapshot);
             PART_StorageLoading.IsVisible = false;
             PART_StorageContent.IsVisible = true;
-            if (PAGE_Sandbox.IsVisible) _ = RefreshRuntimeStatusAsync();
+            if (IsPageActive(PAGE_Sandbox)) _ = RefreshRuntimeStatusAsync();
         }
         catch (Exception ex)
         {
-            if (generation != _storageGeneration) return;
-            PART_StorageStatus.Text = "无法计算存储空间";
-            PART_StorageProgress.IsVisible = false;
+            PART_StorageSkeleton.IsVisible = false;
+            PART_StorageStatus.IsVisible = first;
             _notifications?.Error("存储空间读取失败", ex.Message, StorageNotificationKey);
         }
         finally
         {
-            if (generation == _storageGeneration) PART_RefreshStorage.IsEnabled = true;
+            PART_StorageContent.IsEnabled = true;
+            PART_RefreshStorage.IsEnabled = true;
         }
     }
 

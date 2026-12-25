@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using System.ComponentModel;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Data.Converters;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Media.Imaging;
@@ -14,7 +15,6 @@ using MolaGPT.Core.Models;
 using MolaGPT.Core.Net;
 using MolaGPT.Desktop.Services;
 using MolaGPT.ViewModels;
-using SkiaSharp;
 
 namespace MolaGPT.App.Views;
 
@@ -23,21 +23,46 @@ public partial class ImageGenerationWorkbenchView : UserControl
     /// <summary>How many recent gallery entries are shown.</summary>
     private const int GalleryLimit = 200;
 
+    public static readonly DirectProperty<ImageGenerationWorkbenchView, bool> CanEditImageProperty =
+        AvaloniaProperty.RegisterDirect<ImageGenerationWorkbenchView, bool>(
+            nameof(CanEditImage), o => o.CanEditImage);
+
+    public static readonly DirectProperty<ImageGenerationWorkbenchView, ImageWorkbenchResult?> AutoChainTargetProperty =
+        AvaloniaProperty.RegisterDirect<ImageGenerationWorkbenchView, ImageWorkbenchResult?>(
+            nameof(AutoChainTarget), o => o.AutoChainTarget);
+
+    public static readonly IMultiValueConverter ShowImageEditActionConverter =
+        new FuncMultiValueConverter<object?, bool>(values =>
+        {
+            using var enumerator = values.GetEnumerator();
+            if (!enumerator.MoveNext() || enumerator.Current is not true) return false;
+            if (!enumerator.MoveNext()) return true;
+            var chainTarget = enumerator.Current as ImageWorkbenchResult;
+            if (!enumerator.MoveNext() || enumerator.Current is not ImageWorkbenchResult item) return true;
+            return !ReferenceEquals(chainTarget, item);
+        });
+
+    private const string ResultNotificationKey = "image-result";
+
     private readonly SettingsViewModel _settings;
     private readonly ImageWorkbenchTasks _tasks;
     private readonly NotificationCenter _notifications;
     private readonly ObservableCollection<ImageWorkbenchRun> _runs = new();
-    private readonly ObservableCollection<ImageWorkbenchResult> _gallery = new();
+    private ObservableCollection<ImageWorkbenchResult> _gallery = new();
+    private CancellationTokenSource? _taskLoad;
+    private CancellationTokenSource? _galleryLoad;
+    private readonly SlidingSegmentThumb _modeThumb;
     private string? _conversationId;
     private bool _presented;
-    private DateTimeOffset? _resultsClearedAt;
     private bool _loading;
+    private bool _canEditImage;
+    private ImageWorkbenchResult? _autoChainTarget;
     private string _size = "1024x1024";
     private WorkbenchMode _mode = WorkbenchMode.Conversation;
     private byte[]? _baseBytes;
+    private int _sourceRequest;
     private string? _baseMime;
     private string? _baseName;
-    private Bitmap? _baseThumbnail;
 
     /// <summary>
     /// True while the base image is newer than every result in the task, which
@@ -78,18 +103,34 @@ public partial class ImageGenerationWorkbenchView : UserControl
         _notifications = notifications;
 
         InitializeComponent();
+        _modeThumb = new SlidingSegmentThumb(
+            PART_ModeThumb,
+            () => PART_ConversationMode.Classes.Contains("active") ? PART_ConversationMode
+                : PART_SingleMode.Classes.Contains("active") ? PART_SingleMode : null,
+            PART_ConversationMode, PART_SingleMode);
         PART_Results.ItemsSource = _runs;
-        PART_Gallery.ItemsSource = _gallery;
-        PART_CurrentTab.Click += (_, _) => ShowCurrent();
-        PART_GalleryTab.Click += (_, _) => ShowGallery();
-        PART_ClearResults.Click += (_, _) => ClearResults();
-        PART_NewTask.Click += (_, _) => NewTask();
-        PART_Close.Click += (_, _) => CloseRequested?.Invoke(this, EventArgs.Empty);
-        PART_OpenSettings.Click += (_, _) => OpenSettingsRequested?.Invoke(this, EventArgs.Empty);
+        PART_EmptyOpenSettings.Click += (_, _) => OpenSettingsRequested?.Invoke(this, EventArgs.Empty);
+        PART_GallerySearch.TextChanged += (_, _) => ApplyGalleryFilter();
+        PART_ClearGallerySearch.Click += (_, _) =>
+        {
+            PART_GallerySearch.Text = string.Empty;
+            PART_GallerySearch.Focus();
+        };
         PART_Generate.Click += OnGenerate;
         PART_Stop.Click += (_, _) => _tasks.Cancel(_conversationId);
         PART_SingleMode.Click += (_, _) => SetMode(WorkbenchMode.Single);
         PART_ConversationMode.Click += (_, _) => SetMode(WorkbenchMode.Conversation);
+        PART_ContextToNew.Click += (_, _) =>
+        {
+            ClearBaseImage();
+            SetMode(WorkbenchMode.Single);
+            PART_Prompt.Focus();
+        };
+        PART_SwitchToEdit.Click += (_, _) =>
+        {
+            SetMode(WorkbenchMode.Conversation);
+            PART_Prompt.Focus();
+        };
         PART_UploadSource.Click += OnUploadSourceClick;
         PART_ReplaceSource.Click += OnUploadSourceClick;
         PART_ClearSource.Click += (_, _) => ClearBaseImage();
@@ -108,28 +149,52 @@ public partial class ImageGenerationWorkbenchView : UserControl
 
         _runs.CollectionChanged += (_, _) =>
         {
+            if (_loading) return;
             UpdateEmptyState();
             UpdateSourceUi();
         };
-        _gallery.CollectionChanged += (_, _) => UpdateEmptyState();
-        DetachedFromVisualTree += (_, _) =>
-        {
-            SetPresented(false);
-            DisposeBaseThumbnail();
-        };
+        DetachedFromVisualTree += (_, _) => Suspend();
 
         InitializeUi();
     }
 
-    public event EventHandler? CloseRequested;
     public event EventHandler? OpenSettingsRequested;
+
+    public event Action<WorkbenchHeaderState>? HeaderStateChanged;
 
     /// <summary>A gallery cell asking to open the task it came from. Carries the
     /// conversation id, not the result: the host routes it through the sidebar
     /// so the list highlights the same task the workbench switches to.</summary>
     public event EventHandler<string>? OpenTaskRequested;
+
+    public void SetGalleryVisible(bool showGallery)
+    {
+        if (showGallery) ShowGallery();
+        else ShowCurrent();
+    }
+
+    public void StartNewTask() => NewTask();
+
+    public WorkbenchHeaderState GetHeaderState() => new(
+        IsGallery: PART_GalleryPane.IsVisible,
+        CurrentCount: _runs.Sum(run => run.Images.Count),
+        GalleryCount: _gallery.Count,
+        ShowNewTask: !IsGenerating && (_runs.Count > 0 || PART_GalleryPane.IsVisible || _baseBytes is { Length: > 0 }));
     public bool IsGenerating => _tasks.IsGenerating(_conversationId);
+    internal bool HasDraft => _baseBytes is not null || !string.IsNullOrWhiteSpace(PART_Prompt.Text);
     public string? ConversationId => _conversationId;
+
+    public bool CanEditImage
+    {
+        get => _canEditImage;
+        private set => SetAndRaise(CanEditImageProperty, ref _canEditImage, value);
+    }
+
+    public ImageWorkbenchResult? AutoChainTarget
+    {
+        get => _autoChainTarget;
+        private set => SetAndRaise(AutoChainTargetProperty, ref _autoChainTarget, value);
+    }
 
     private bool SupportsEdit => _settings.SelectedWorkbenchImageGenerationModel?.SupportsEdit == true;
 
@@ -172,7 +237,7 @@ public partial class ImageGenerationWorkbenchView : UserControl
 
     private void OnGenerate(object? sender, RoutedEventArgs e)
     {
-        if (IsGenerating || !_settings.IsWorkbenchImageGenerationConfigured) return;
+        if (_taskLoad is not null || IsGenerating || !_settings.IsWorkbenchImageGenerationConfigured) return;
         var prompt = PART_Prompt.Text?.Trim() ?? string.Empty;
         if (prompt.Length == 0)
         {
@@ -192,6 +257,7 @@ public partial class ImageGenerationWorkbenchView : UserControl
         try
         {
             _conversationId ??= _tasks.CreateTask(prompt, options.Model);
+            _sourceRequest++;
             StatusText = source is null && HasEditSource ? "底图已失效，本次直接生成" : string.Empty;
             _ = _tasks.Start(_conversationId, prompt, options, EffectiveCount, source,
                 selected?.Label ?? options.Model, selected?.ProviderId ?? _settings.WorkbenchImageGenerationProviderId);
@@ -202,34 +268,56 @@ public partial class ImageGenerationWorkbenchView : UserControl
         }
     }
 
-    internal void SetPresented(bool presented)
+    internal void Suspend()
     {
-        if (_presented == presented) return;
-        _presented = presented;
-        if (presented)
+        if (!_presented) return;
+        _presented = false;
+        _taskLoad?.Cancel();
+        _galleryLoad?.Cancel();
+        _sourceRequest++;
+        _tasks.RunChanged -= OnRunChanged;
+        _settings.PropertyChanged -= OnSettingsChanged;
+        _tasks.NotifyHidden(_conversationId);
+    }
+
+    internal void Present(string? conversationId)
+    {
+        var switching = !string.Equals(_conversationId, conversationId, StringComparison.Ordinal);
+        if (_presented && !switching) return;
+        var pending = !switching && _runs.Any(run => run.IsPending);
+        if (switching)
         {
+            if (_presented) _tasks.NotifyHidden(_conversationId);
+            _conversationId = conversationId;
+            _mode = WorkbenchMode.Conversation;
+            _runs.Clear();
+            PART_Prompt.Clear();
+            ClearBaseImage();
+            ShowCurrent();
+        }
+        if (!_presented)
+        {
+            _presented = true;
             _tasks.RunChanged += OnRunChanged;
             _settings.PropertyChanged += OnSettingsChanged;
-            var pending = _runs.LastOrDefault(run => run.IsPending);
-            LoadStoredImages();
-            if (pending is not null && _runs.LastOrDefault() is { IsPending: false } finished)
-                ApplyFinishedRun(finished);
-            UpdateStatus();
-            RefreshGenerating();
         }
-        else
-        {
-            _tasks.RunChanged -= OnRunChanged;
-            _settings.PropertyChanged -= OnSettingsChanged;
-            _tasks.NotifyHidden(_conversationId);
-        }
+        _ = LoadTaskAsync(pending);
+        _ = LoadGalleryAsync();
+        UpdateOptionChips();
+        UpdateStatus();
+        RefreshGenerating();
     }
 
     private void OnRunChanged(string id, ImageWorkbenchRun run)
     {
         if (id == _conversationId)
         {
-            if (run.IsPending)
+            if (_taskLoad is not null)
+            {
+                // Persisted while the reader held an older SQLite snapshot.
+                _ = LoadTaskAsync(!run.IsPending);
+            }
+            else if (run.IsPending)
             {
                 _runs.Add(run);
                 PART_Prompt.Clear();
@@ -243,19 +331,30 @@ public partial class ImageGenerationWorkbenchView : UserControl
                 ApplyFinishedRun(run);
             }
             RefreshGenerating();
-            ScrollResultsToEnd();
+            if (_taskLoad is null) ScrollResultsToEnd();
         }
 
         if (!run.HasImages) return;
+        if (_galleryLoad is not null)
+        {
+            // The save may have raced the reader's SQLite snapshot.
+            _ = LoadGalleryAsync();
+            return;
+        }
         foreach (var image in run.Images) _gallery.Insert(0, image);
-        if (_gallery.Count <= GalleryLimit) return;
-        PART_GalleryLimitNote.IsVisible = true;
+        if (_gallery.Count > GalleryLimit) PART_GalleryLimitNote.IsVisible = true;
         while (_gallery.Count > GalleryLimit) _gallery.RemoveAt(_gallery.Count - 1);
+        ApplyGalleryFilter();
+        UpdateEmptyState();
     }
 
     private void ApplyFinishedRun(ImageWorkbenchRun run)
     {
-        if (run.HasImages) _baseIsChainHead = false;
+        if (run.HasImages)
+        {
+            _baseIsChainHead = false;
+            UpdateSourceUi();
+        }
         else if (run.IsError && string.IsNullOrWhiteSpace(PART_Prompt.Text))
         {
             PART_Prompt.Text = run.Prompt;
@@ -272,7 +371,7 @@ public partial class ImageGenerationWorkbenchView : UserControl
     }
 
     private void UpdateGenerateButton() =>
-        PART_Generate.IsEnabled = !IsGenerating && _settings.IsWorkbenchImageGenerationConfigured
+        PART_Generate.IsEnabled = _taskLoad is null && !IsGenerating && _settings.IsWorkbenchImageGenerationConfigured
             && !string.IsNullOrWhiteSpace(PART_Prompt.Text);
 
     private void OnPromptKeyDown(object? sender, KeyEventArgs e)
@@ -299,6 +398,7 @@ public partial class ImageGenerationWorkbenchView : UserControl
     {
         if (e.PropertyName is nameof(SettingsViewModel.WorkbenchImageGenerationProviderId)
             or nameof(SettingsViewModel.WorkbenchImageGenerationModelId)
+            or nameof(SettingsViewModel.IsWorkbenchImageGenerationConfigured)
             or nameof(SettingsViewModel.EnterToSend))
         {
             Dispatcher.UIThread.Post(() =>
@@ -312,74 +412,122 @@ public partial class ImageGenerationWorkbenchView : UserControl
     private void UpdateStatus()
     {
         UpdateSourceUi();
+        UpdateEmptyState();
 
-        // Only problems get a line. 「已就绪」 is a state, not an event: the
-        // header's model chip carries it, and whether the mode strip is there
-        // at all says whether the model can edit.
-        StatusText = _settings.GetWorkbenchImageGenerationProvider() is null
-            ? "尚未配置图像服务"
-            : _settings.IsWorkbenchImageGenerationConfigured
-                ? string.Empty
-                : "图像服务配置不完整";
+        var hasProvider = _settings.GetWorkbenchImageGenerationProvider() is not null;
+        var configured = _settings.IsWorkbenchImageGenerationConfigured;
+        PART_UnconfiguredTitle.Text = hasProvider ? "图像服务配置不完整" : "尚未配置图像服务";
+
+        // When the task is empty, PART_UnconfiguredState already explains the
+        // missing service with a direct action button.
+        StatusText = configured || _runs.Count == 0
+            ? string.Empty
+            : hasProvider
+                ? "图像服务配置不完整"
+                : "尚未配置图像服务";
     }
 
     /// <summary>
-    /// The mode strip, the base-image chip and the 「本次：…」 label all read the
-    /// same resolved state, so the label can never promise an edit the run would
+    /// The mode strip, context strip and action badge all read the same
+    /// resolved state, so the composer never promises an edit the run would
     /// silently downgrade to a fresh generation.
     /// </summary>
     private void UpdateSourceUi()
     {
-        // Without edit support there is exactly one possible behaviour and no
-        // base image can be sent, so the whole strip is noise.
-        PART_EditModes.IsVisible = SupportsEdit;
-        PART_SingleMode.Classes.Set("active", SupportsEdit && _mode == WorkbenchMode.Single);
-        PART_ConversationMode.Classes.Set("active", SupportsEdit && _mode == WorkbenchMode.Conversation);
+        var configured = _settings.IsWorkbenchImageGenerationConfigured;
+        var supportsEdit = configured && SupportsEdit;
 
-        // Hidden rather than pinned to 1 and greyed out: a chain has nowhere to
-        // put a second picture, and the chip's label carries its own value, so
-        // folding it away in 对话模式 hides no state.
+        PART_EditModes.IsVisible = supportsEdit;
+        PART_SingleMode.Classes.Set("active", supportsEdit && _mode == WorkbenchMode.Single);
+        PART_ConversationMode.Classes.Set("active", supportsEdit && _mode == WorkbenchMode.Conversation);
+        _modeThumb.Sync();
+
         PART_CountChip.IsVisible = BatchAvailable;
 
+        var latestImage = LatestResultImage();
         var hasBase = _baseBytes is { Length: > 0 };
-        var chained = _mode == WorkbenchMode.Conversation && !_baseIsChainHead && HasResultImage;
+        var chained = supportsEdit && _mode == WorkbenchMode.Conversation && !_baseIsChainHead && latestImage is not null;
+        var editingBase = supportsEdit && !chained && hasBase;
+        var isEdit = chained || editingBase;
 
-        PART_SourceChip.IsVisible = SupportsEdit && hasBase;
-        PART_SourceThumb.Source = _baseThumbnail;
-        PART_SourceName.Text = _baseName ?? string.Empty;
-        PART_SourceHint.Text = !hasBase
-            ? string.Empty
-            // Says what the next run starts from, which is the only question the
-            // chip answers — and in the chained case that is honestly not this.
-            : $"起点：{(chained ? "最新结果" : "这张")} · {FormatSize(_baseBytes!.Length)}";
+        CanEditImage = supportsEdit;
+        AutoChainTarget = chained ? latestImage : null;
 
-        // Drag-and-drop and paste have no button of their own; the placeholder
-        // is the only place they are discoverable.
-        PART_Prompt.PlaceholderText = SupportsEdit
-            ? "描述你想要的画面，或拖入图片作为底图…"
-            : "描述你想要的画面…";
+        PART_ContextStrip.IsVisible = isEdit;
+        PART_ContextStrip.Classes.Set("manual", editingBase);
+        if (chained)
+        {
+            PART_ContextLatestThumb.IsVisible = true;
+            PART_ContextLatestThumb.ImagePath = latestImage!.ImagePath;
+            PART_ContextLatestThumb.FallbackBytes = latestImage.FallbackBytes;
+            PART_ContextLatestThumb.ImageSize = new PixelSize(64, 64);
+            PART_ContextBaseThumb.IsVisible = false;
+            PART_ContextBaseThumb.Bytes = null;
 
-        // Reads the same preference OnPromptKeyDown does, so the hint cannot
-        // describe a key that no longer sends.
-        PART_Hint.Text = _settings.EnterToSend
-            ? "Enter 发送 · Shift+Enter 换行"
-            : "Enter 换行 · Ctrl+Enter 发送";
+            PART_ContextTitle.Text = "基于上一张继续编辑";
+            PART_ContextSub.Text = "最近生成结果";
+            PART_ContextToNew.IsVisible = true;
+            PART_ReplaceSource.IsVisible = false;
+            PART_ClearSource.IsVisible = false;
+        }
+        else if (editingBase)
+        {
+            PART_ContextBaseThumb.IsVisible = true;
+            PART_ContextBaseThumb.Bytes = _baseBytes;
+            PART_ContextLatestThumb.IsVisible = false;
+            PART_ContextLatestThumb.ImagePath = null;
+            PART_ContextLatestThumb.FallbackBytes = null;
+            PART_ContextLatestThumb.ImageSize = default;
 
-        // What one press of 生成 will actually do, in the same words the mode and
-        // the source chip use. The count is appended rather than replacing the
-        // verb: 「编辑底图」 and 「4 张」 are both true of the same run.
-        var action = chained
-            ? "续改上一张"
-            : SupportsEdit && hasBase
-                ? "编辑底图"
-                : "生成新图";
-        PART_ModeLabel.Text = EffectiveCount > 1
-            ? $"本次：{action} · {EffectiveCount} 张"
-            : $"本次：{action}";
+            PART_ContextTitle.Text = string.IsNullOrWhiteSpace(_baseName) ? "当前底图" : $"当前底图 · {_baseName}";
+            var sizeText = FormatSize(_baseBytes!.Length);
+            PART_ContextSub.Text = EffectiveCount > 1 ? $"将生成 {EffectiveCount} 张 · {sizeText}" : sizeText;
+            PART_ContextToNew.IsVisible = false;
+            PART_ReplaceSource.IsVisible = true;
+            PART_ClearSource.IsVisible = true;
+        }
+        else
+        {
+            PART_ContextLatestThumb.IsVisible = false;
+            PART_ContextLatestThumb.ImagePath = null;
+            PART_ContextLatestThumb.FallbackBytes = null;
+            PART_ContextLatestThumb.ImageSize = default;
+            PART_ContextBaseThumb.IsVisible = false;
+            PART_ContextBaseThumb.Bytes = null;
+            PART_ContextToNew.IsVisible = false;
+            PART_ReplaceSource.IsVisible = false;
+            PART_ClearSource.IsVisible = false;
+        }
+
+        PART_Prompt.PlaceholderText = !configured
+            ? "请先配置图像模型服务…"
+            : !supportsEdit
+                ? "描述你想要的画面…"
+                : chained
+                    ? "输入对上一张图的修改说明…"
+                    : editingBase
+                        ? "输入对当前底图的修改说明…"
+                        : "描述你想要的画面，或拖入图片作为底图…";
+
+        ToolTip.SetTip(PART_Generate, _settings.EnterToSend ? "生成 (Enter)" : "生成 (Ctrl+Enter)");
+
+        var showNewBadge = supportsEdit && !isEdit && latestImage is not null;
+        PART_ModeBadge.IsVisible = showNewBadge;
+        if (showNewBadge)
+        {
+            PART_ModeLabel.Text = EffectiveCount > 1
+                ? $"本次：生成新图 · {EffectiveCount} 张"
+                : "本次：生成新图";
+        }
+
+        NotifyHeaderState();
     }
 
+    private ImageWorkbenchResult? LatestResultImage() =>
+        _runs.LastOrDefault(run => run.HasImages)?.Images[^1];
+
     /// <summary>Whether the task holds anything a chain could continue from.</summary>
-    private bool HasResultImage => _runs.Any(run => run.HasImages);
+    private bool HasResultImage => LatestResultImage() is not null;
 
     /// <summary>
     /// Whether a batch means anything right now. 对话模式 is always one picture:
@@ -421,7 +569,7 @@ public partial class ImageGenerationWorkbenchView : UserControl
         // it. Continuing from a different one of the four is what the 底图
         // button on each picture is for.
         if (_mode == WorkbenchMode.Conversation && !_baseIsChainHead
-            && _runs.LastOrDefault(run => run.HasImages)?.Images[^1] is { } latest
+            && LatestResultImage() is { } latest
             && latest.LoadBytes() is { Length: > 0 } previous)
         {
             return (previous, latest.MimeType);
@@ -451,22 +599,24 @@ public partial class ImageGenerationWorkbenchView : UserControl
     {
         if (TopLevel.GetTopLevel(this)?.StorageProvider is not { } storage) return false;
 
+        var request = ++_sourceRequest;
         var files = await storage.OpenFilePickerAsync(new FilePickerOpenOptions
         {
             Title = "选择要编辑的图片",
             AllowMultiple = false,
             FileTypeFilter = [FilePickerFileTypes.ImageAll]
         });
-        if (files.Count == 0) return false;
+        if (files.Count == 0 || request != _sourceRequest) return false;
 
         try
         {
             await using var stream = await files[0].OpenReadAsync();
-            return ApplyBaseImage(await BoundedRead.ReadAsync(stream, ImageSourceLoader.MaxEncodedBytes, default), files[0].Name);
+            var bytes = await BoundedRead.ReadAsync(stream, ImageSourceLoader.MaxEncodedBytes, default);
+            return request == _sourceRequest && ApplyBaseImage(bytes, files[0].Name);
         }
         catch (Exception ex)
         {
-            StatusText = "无法读取图片 · " + ex.Message;
+            if (request == _sourceRequest) StatusText = "无法读取图片 · " + ex.Message;
             return false;
         }
     }
@@ -478,6 +628,7 @@ public partial class ImageGenerationWorkbenchView : UserControl
     /// </summary>
     private bool ApplyBaseImage(byte[] bytes, string fileName)
     {
+        _sourceRequest++;
         if (!SupportsEdit)
         {
             StatusText = "当前模型不支持图像编辑";
@@ -491,11 +642,9 @@ public partial class ImageGenerationWorkbenchView : UserControl
             return false;
         }
 
-        DisposeBaseThumbnail();
         _baseBytes = image.Bytes;
         _baseMime = image.MimeType;
         _baseName = fileName;
-        _baseThumbnail = DecodeThumbnail(image.Bytes);
 
         // Newer than anything already in the task, so 对话模式 continues from it
         // rather than from a result the user has just moved past.
@@ -508,18 +657,9 @@ public partial class ImageGenerationWorkbenchView : UserControl
         return true;
     }
 
-    /// <summary>Unbinds before disposing: an Image still pointing at a disposed
-    /// bitmap is a crash waiting for the next render pass.</summary>
-    private void DisposeBaseThumbnail()
-    {
-        PART_SourceThumb.Source = null;
-        _baseThumbnail?.Dispose();
-        _baseThumbnail = null;
-    }
-
     private void ClearBaseImage()
     {
-        DisposeBaseThumbnail();
+        _sourceRequest++;
         _baseBytes = null;
         _baseMime = null;
         _baseName = null;
@@ -528,16 +668,25 @@ public partial class ImageGenerationWorkbenchView : UserControl
         StatusText = string.Empty;
     }
 
-    private void OnUseAsSource(object? sender, RoutedEventArgs e)
+    private async void OnUseAsSource(object? sender, RoutedEventArgs e)
     {
         if (sender is not Control { DataContext: ImageWorkbenchResult { HasImage: true } result }) return;
-        if (result.LoadBytes() is not { Length: > 0 } bytes)
+        var request = ++_sourceRequest;
+        var bytes = await Task.Run(result.LoadBytes);
+        if (request != _sourceRequest) return;
+        if (bytes.Length == 0)
         {
-            StatusText = "原图已丢失";
+            NotifyOriginalMissing();
             return;
         }
 
-        if (ApplyBaseImage(bytes, result.FileName)) ShowCurrent();
+        // The composer, where a rejected image is explained, is hidden in the gallery.
+        ShowCurrent();
+        if (ApplyBaseImage(bytes, result.FileName))
+        {
+            PART_Prompt.Focus();
+            PART_Prompt.CaretIndex = PART_Prompt.Text?.Length ?? 0;
+        }
     }
 
     private void OnSourceDragOver(object? sender, DragEventArgs e)
@@ -564,13 +713,15 @@ public partial class ImageGenerationWorkbenchView : UserControl
             return;
         }
 
+        var request = ++_sourceRequest;
         try
         {
-            ApplyBaseImage(await ImageSourceLoader.ReadFileAsync(path), Path.GetFileName(path));
+            var bytes = await ImageSourceLoader.ReadFileAsync(path);
+            if (request == _sourceRequest) ApplyBaseImage(bytes, Path.GetFileName(path));
         }
         catch (Exception ex)
         {
-            StatusText = "无法读取图片 · " + ex.Message;
+            if (request == _sourceRequest) StatusText = "无法读取图片 · " + ex.Message;
         }
     }
 
@@ -584,6 +735,7 @@ public partial class ImageGenerationWorkbenchView : UserControl
         if (!SupportsEdit) return;
         if (TopLevel.GetTopLevel(this)?.Clipboard is not { } clipboard) return;
 
+        var request = ++_sourceRequest;
         try
         {
             using var data = await clipboard.TryGetDataAsync();
@@ -593,7 +745,8 @@ public partial class ImageGenerationWorkbenchView : UserControl
                 && await data.TryGetFilesAsync() is { Length: > 0 } files
                 && files[0].TryGetLocalPath() is { Length: > 0 } path)
             {
-                ApplyBaseImage(await ImageSourceLoader.ReadFileAsync(path), Path.GetFileName(path));
+                var bytes = await ImageSourceLoader.ReadFileAsync(path);
+                if (request == _sourceRequest) ApplyBaseImage(bytes, Path.GetFileName(path));
                 return;
             }
 
@@ -602,6 +755,7 @@ public partial class ImageGenerationWorkbenchView : UserControl
             {
                 using (bitmap)
                 {
+                    if (request != _sourceRequest) return;
                     using var buffer = new MemoryStream();
                     bitmap.Save(buffer, PngBitmapEncoderOptions.Default);
                     ApplyBaseImage(buffer.ToArray(), $"粘贴图片_{DateTime.Now:HHmmss}.png");
@@ -708,74 +862,150 @@ public partial class ImageGenerationWorkbenchView : UserControl
     private void NewTask()
     {
         if (IsGenerating) return;
+        _taskLoad?.Cancel();
+        _taskLoad = null;
         _conversationId = null;
-        _resultsClearedAt = null;
         _runs.Clear();
+        _mode = WorkbenchMode.Conversation;
         PART_Prompt.Clear();
         ClearBaseImage();
         ShowCurrent();
-
-        // The empty state is now the whole pane. Announcing it too would be a
-        // banner describing the screen behind it.
+        UpdateStatus();
         StatusText = string.Empty;
-    }
-
-    private void ClearResults()
-    {
-        if (IsGenerating) return;
-        _resultsClearedAt = DateTimeOffset.Now;
-        _runs.Clear();
-        StatusText = "已收起，作品仍在画廊";
     }
 
     private void ShowCurrent()
     {
+        var switched = !PART_CurrentPane.IsVisible;
         PART_CurrentPane.IsVisible = true;
         PART_GalleryPane.IsVisible = false;
-        PART_CurrentTab.Classes.Set("active", true);
-        PART_GalleryTab.Classes.Set("active", false);
+        PART_ComposerShell.IsVisible = true;
+        NotifyHeaderState();
+        if (switched) PageEntranceMotion.Play(PART_CurrentPane, offsetY: 6, durationMs: 120);
     }
 
     private void ShowGallery()
     {
+        var switched = !PART_GalleryPane.IsVisible;
         PART_CurrentPane.IsVisible = false;
         PART_GalleryPane.IsVisible = true;
-        PART_CurrentTab.Classes.Set("active", false);
-        PART_GalleryTab.Classes.Set("active", true);
+        PART_ComposerShell.IsVisible = false;
+        ApplyGalleryFilter();
+        NotifyHeaderState();
+        if (switched) PageEntranceMotion.Play(PART_GalleryPane, offsetY: 6, durationMs: 120);
     }
+
+    private void ApplyGalleryFilter()
+    {
+        var query = PART_GallerySearch.Text?.Trim() ?? string.Empty;
+        PART_ClearGallerySearch.IsVisible = query.Length > 0;
+        var filtered = query.Length == 0
+            ? _gallery
+            : new ObservableCollection<ImageWorkbenchResult>(_gallery.Where(img =>
+                img.Prompt.Contains(query, StringComparison.OrdinalIgnoreCase)
+                || (img.ModelLabel?.Contains(query, StringComparison.OrdinalIgnoreCase) == true)));
+
+        if (PART_GalleryPane.IsVisible) PART_Gallery.ItemsSource = filtered;
+        PART_EmptyGallery.Text = query.Length > 0 ? "没有匹配的作品" : "作品会汇集在这里";
+        PART_EmptyGallery.IsVisible = filtered.Count == 0 && _galleryLoad is null;
+        PART_GallerySummary.Text = _gallery.Count == 0
+            ? string.Empty
+            : query.Length > 0
+                ? $"匹配 {filtered.Count} / {_gallery.Count} 张"
+                : $"共 {_gallery.Count} 张作品";
+    }
+
+    private void NotifyHeaderState() => HeaderStateChanged?.Invoke(GetHeaderState());
 
     private void UpdateEmptyState()
     {
-        PART_EmptyResults.IsVisible = _runs.Count == 0;
+        var isEmpty = _runs.Count == 0 && _taskLoad is null;
+        var configured = _settings.IsWorkbenchImageGenerationConfigured;
+        PART_EmptyResults.IsVisible = isEmpty && configured;
+        PART_UnconfiguredState.IsVisible = isEmpty && !configured;
         // The scroller and the starters share a cell; an empty scroller left
         // visible would sit on top of the chips and swallow their clicks.
         PART_ResultsScroll.IsVisible = _runs.Count > 0;
-        PART_EmptyGallery.IsVisible = _gallery.Count == 0;
-        // Pictures, not runs: 「当前任务 4」 next to 「画廊 16」 has to count the
-        // same thing in both places.
-        PART_CurrentCount.Text = _runs.Sum(run => run.Images.Count).ToString();
-        PART_GalleryCount.Text = _gallery.Count.ToString();
-        PART_ClearResults.IsVisible = _runs.Count > 0 && !IsGenerating;
+        ApplyGalleryFilter();
+        NotifyHeaderState();
     }
 
     private void ScrollResultsToEnd() =>
         Dispatcher.UIThread.Post(() => PART_ResultsScroll.ScrollToEnd(), DispatcherPriority.Loaded);
 
-    private void LoadStoredImages()
+    private async Task LoadTaskAsync(bool wasPending)
     {
-        _runs.Clear();
-        _gallery.Clear();
-        if (_conversationId is { } id)
-            foreach (var run in _tasks.ReadTaskRuns(id))
-                if (_resultsClearedAt is null || run.CreatedAt > _resultsClearedAt)
-                    _runs.Add(run);
+        _taskLoad?.Cancel();
+        _taskLoad = null;
+        if (_conversationId is not { } id) return;
 
-        var images = _tasks.ReadGallery(GalleryLimit + 1);
-        foreach (var image in images.Take(GalleryLimit))
-            _gallery.Add(image);
+        using var load = new CancellationTokenSource();
+        _taskLoad = load;
+        try
+        {
+            var runs = await _tasks.ReadTaskRunsAsync(id, load.Token);
+            if (load.IsCancellationRequested) return;
+            _loading = true;
+            try
+            {
+                PART_Results.ItemsSource = null;
+                _runs.Clear();
+                foreach (var run in runs) _runs.Add(run);
+            }
+            finally
+            {
+                PART_Results.ItemsSource = _runs;
+                _loading = false;
+            }
+            if (wasPending && _runs.LastOrDefault() is { IsPending: false } finished)
+            {
+                ApplyFinishedRun(finished);
+                ScrollResultsToEnd();
+            }
+            UpdateSourceUi();
+        }
+        catch (OperationCanceledException) when (load.IsCancellationRequested) { }
+        catch (Exception ex)
+        {
+            if (!load.IsCancellationRequested) _notifications.Error("读取图像任务失败", ex.Message);
+        }
+        finally
+        {
+            if (ReferenceEquals(_taskLoad, load))
+            {
+                _taskLoad = null;
+                if (_presented) RefreshGenerating();
+            }
+        }
+    }
 
-        PART_GalleryLimitNote.IsVisible = images.Count > GalleryLimit;
-        PART_GalleryLimitNote.Text = $"只显示最近 {GalleryLimit} 张";
+    private async Task LoadGalleryAsync()
+    {
+        _galleryLoad?.Cancel();
+        using var load = new CancellationTokenSource();
+        _galleryLoad = load;
+        try
+        {
+            var images = await _tasks.ReadGalleryAsync(GalleryLimit + 1, load.Token);
+            if (load.IsCancellationRequested) return;
+            _gallery = new(images.Take(GalleryLimit));
+            ApplyGalleryFilter();
+            PART_GalleryLimitNote.IsVisible = images.Length > GalleryLimit;
+            PART_GalleryLimitNote.Text = $"只显示最近 {GalleryLimit} 张";
+        }
+        catch (OperationCanceledException) when (load.IsCancellationRequested) { }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Write("images", "读取画廊失败：" + ex.Message);
+        }
+        finally
+        {
+            if (ReferenceEquals(_galleryLoad, load))
+            {
+                _galleryLoad = null;
+                if (_presented) UpdateEmptyState();
+            }
+        }
     }
 
     private async void OnSaveResult(object? sender, RoutedEventArgs e)
@@ -785,9 +1015,11 @@ public partial class ImageGenerationWorkbenchView : UserControl
 
         // The card is drawn from a thumbnail, so a card on screen is no longer
         // proof the original is still on disk.
-        if (result.LoadBytes() is not { Length: > 0 } bytes)
+        var bytes = await Task.Run(result.LoadBytes);
+        if (!_presented) return;
+        if (bytes.Length == 0)
         {
-            StatusText = "原图已丢失";
+            NotifyOriginalMissing();
             return;
         }
 
@@ -803,13 +1035,16 @@ public partial class ImageGenerationWorkbenchView : UserControl
         {
             await using var stream = await file.OpenWriteAsync();
             await stream.WriteAsync(bytes);
-            StatusText = "已保存到 " + (file.TryGetLocalPath() ?? file.Name);
+            _notifications.Success("图片已保存", file.TryGetLocalPath() ?? file.Name, ResultNotificationKey);
         }
         catch (Exception ex)
         {
-            StatusText = "保存失败 · " + ex.Message;
+            _notifications.Error("图片保存失败", ex.Message, ResultNotificationKey);
         }
     }
+
+    private void NotifyOriginalMissing() =>
+        _notifications.Warning("原图已丢失", key: ResultNotificationKey);
 
     /// <summary>
     /// Opens the task a gallery picture came from, which is where the untrimmed
@@ -822,7 +1057,7 @@ public partial class ImageGenerationWorkbenchView : UserControl
         if (sender is not Control { DataContext: ImageWorkbenchResult result }) return;
         if (result.ConversationId is not { Length: > 0 } id)
         {
-            StatusText = "这张图没有关联的任务";
+            _notifications.Warning("这张图没有关联的任务", key: ResultNotificationKey);
             return;
         }
 
@@ -835,41 +1070,24 @@ public partial class ImageGenerationWorkbenchView : UserControl
         OpenTaskRequested?.Invoke(this, id);
     }
 
-    private void OnPreviewResult(object? sender, RoutedEventArgs e)
+    private async void OnPreviewResult(object? sender, RoutedEventArgs e)
     {
         if (sender is not Control { DataContext: ImageWorkbenchResult { HasImage: true } result }) return;
         if (TopLevel.GetTopLevel(this) is not Window owner) return;
 
         // The full bytes, not the list's thumbnail: this is the only place the
         // generated image is shown at the size it was actually produced at.
-        if (result.LoadBytes() is not { Length: > 0 } bytes)
+        var bytes = await Task.Run(result.LoadBytes);
+        if (!_presented) return;
+        if (bytes.Length == 0)
         {
-            StatusText = "原图已丢失";
+            NotifyOriginalMissing();
             return;
         }
 
         _ = ImagePreviewWindow.ShowAsync(owner, bytes, result.FileName);
     }
 
-    // Cards and the gallery decode only what their viewport needs.
-    private const int ThumbnailWidth = 640;
-
-    private static Bitmap? DecodeThumbnail(byte[] bytes)
-    {
-        try
-        {
-            return ImageSourceLoader.Decode(bytes, ThumbnailWidth);
-        }
-        catch
-        {
-            return null;
-        }
-    }
-
-    /// <summary>
-    /// Prefers the store, so nothing is retained but the file name. Only when a
-    /// save failed does the closure keep the bytes alive.
-    /// </summary>
     private static string FormatSize(long bytes) => bytes >= 1024 * 1024
         ? $"{bytes / 1024d / 1024d:0.#} MB"
         : $"{bytes / 1024d:0.#} KB";

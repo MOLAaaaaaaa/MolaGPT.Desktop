@@ -616,22 +616,18 @@ public static class ImageApiFormat
     public static string DefaultImagesPath(string? baseUrl) =>
         OpenRouterAttribution.IsOpenRouterHost(baseUrl) ? "v1/images" : "v1/images/generations";
 
-    public static string DefaultChatPath(string? providerType) =>
-        providerType == "gemini" ? "models/{model}:generateContent" : "v1/chat/completions";
-
-    /// <summary>Models that only return images through the chat API. Keep in sync with
-    /// the mobile client's <c>looksLikeChatImageModel</c>.</summary>
-    public static bool LooksLikeChatImageModel(string id)
+    public static string DefaultChatPath(string? providerType, string? baseUrl = null)
     {
-        var value = id[(id.LastIndexOf('/') + 1)..].ToLowerInvariant();
-        return value.Contains("nano-banana")
-            || System.Text.RegularExpressions.Regex.IsMatch(value, @"gemini-.*image")
-            || System.Text.RegularExpressions.Regex.IsMatch(value, @"^gpt-\d+(?:\.\d+)?-image")
-            || System.Text.RegularExpressions.Regex.IsMatch(value, @"^(?:sora[-_]image|grok-\d+(?:\.\d+)?-image|gpt-4o-image)");
+        if (providerType != "gemini") return "v1/chat/completions";
+        var hasVersion = Uri.TryCreate(baseUrl, UriKind.Absolute, out var uri)
+            && uri.AbsolutePath.Contains("/v1", StringComparison.OrdinalIgnoreCase);
+        return hasVersion || string.IsNullOrWhiteSpace(baseUrl)
+            ? "models/{model}:generateContent"
+            : "v1beta/models/{model}:generateContent";
     }
 
     public static string Infer(string id) =>
-        LooksLikeChatImageModel(id) ? OpenAiChatImage : OpenAiImages;
+        ImageModelNames.UsesChatApi(id) ? OpenAiChatImage : OpenAiImages;
 }
 
 public sealed record PythonExecutionOptions(

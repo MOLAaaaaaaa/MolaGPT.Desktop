@@ -148,10 +148,11 @@ public sealed class MessageRepository
             new { conversationId, parentId, role }).ToList();
     }
 
-    public IReadOnlyList<ImageWorkbenchMessageRow> ListImageWorkbenchMessages(string providerId)
+    // Stop reading once the gallery has enough valid images, including multi-image runs.
+    public IEnumerable<ImageWorkbenchMessageRow> EnumerateImageWorkbenchMessages(string providerId)
     {
         using var conn = _db.Open();
-        return conn.Query<ImageWorkbenchMessageRow>(
+        foreach (var row in conn.Query<ImageWorkbenchMessageRow>(
             "SELECT m.id AS Id, m.conversation_id AS ConversationId, m.role AS Role, " +
             "m.content AS Content, m.meta AS Meta, m.created_at AS CreatedAt, " +
             "c.title AS ConversationTitle FROM messages m " +
@@ -159,7 +160,8 @@ public sealed class MessageRepository
             "WHERE c.provider_id = @p AND c.deleted_at IS NULL " +
             "AND m.meta LIKE '%\"image_workbench\"%' " +
             "ORDER BY m.created_at DESC",
-            new { p = providerId }).ToList();
+            new { p = providerId }, buffered: false))
+            yield return row;
     }
 
     /// <summary>

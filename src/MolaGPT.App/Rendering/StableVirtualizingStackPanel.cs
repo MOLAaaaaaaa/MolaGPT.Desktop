@@ -3,11 +3,33 @@ using System.Runtime.CompilerServices;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
+using Avalonia.Controls.Templates;
 using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.VisualTree;
 
 namespace MolaGPT.App.Rendering;
+
+// Clearing a ContentPresenter discards its template. Recycle the actual controls
+// for frequent, data-bound rows. Stateful tool and document views keep the
+// normal presenter lifecycle.
+public sealed class TranscriptItemsControl : ItemsControl
+{
+    protected override Type StyleKeyOverride => typeof(ItemsControl);
+
+    protected override bool NeedsContainerOverride(object? item, int index, out object? recycleKey)
+    {
+        if (item is not (UserMessageRow or HeaderRow or ActionRow))
+            return base.NeedsContainerOverride(item, index, out recycleKey);
+        recycleKey = item.GetType();
+        return true;
+    }
+
+    protected override Control CreateContainerForItemOverride(object? item, int index, object? recycleKey) =>
+        recycleKey is Type
+            ? new Border { Child = this.FindDataTemplate(item)!.Build(item) }
+            : base.CreateContainerForItemOverride(item, index, recycleKey);
+}
 
 /// <summary>
 /// A vertical virtualizing panel whose unknown rows keep independent height
@@ -24,7 +46,7 @@ public sealed class StableVirtualizingStackPanel : VirtualizingPanel
 
     private readonly Dictionary<object, double> _heights = new(ItemIdentityComparer.Instance);
     private readonly Dictionary<object, RealizedItem> _realized = new(ItemIdentityComparer.Instance);
-    private const int RecyclePoolCapacity = 12;
+    private const int RecyclePoolCapacity = 4;
     private readonly Dictionary<object, Stack<Control>> _recyclePool = new();
     private readonly HashSet<Control> _registeredAnchors = [];
 
@@ -62,6 +84,15 @@ public sealed class StableVirtualizingStackPanel : VirtualizingPanel
         return _positions[Math.Clamp(index, 0, _positions.Length - 1)];
     }
 
+    // The scroll extent does not include the prepended rows until layout.
+    // Measure around the reader's existing rows instead of recycling them
+    // for the new top of the list, which can be several screens away.
+    internal void PreparePrepend(int addedRows)
+    {
+        if (_viewport.Height > 0)
+            _viewport = _viewport.WithY(_viewport.Y + TopOf(addedRows));
+    }
+
     public StableVirtualizingStackPanel()
     {
         EffectiveViewportChanged += OnEffectiveViewportChanged;
@@ -82,60 +113,55 @@ public sealed class StableVirtualizingStackPanel : VirtualizingPanel
         BuildPositions();
         var viewport = MeasureViewport(availableSize);
         var maxWidth = 0d;
+        var width = double.IsInfinity(availableSize.Width)
+            ? Math.Max(Bounds.Width, 1)
+            : availableSize.Width;
+        var constraint = new Size(width, double.PositiveInfinity);
+
+        void MeasureRow(int index)
+        {
+            var realized = GetOrCreate(index);
+            realized.Control.Measure(constraint);
+            maxWidth = Math.Max(maxWidth, realized.Control.DesiredSize.Width);
+
+            var measured = Math.Max(1, realized.Control.DesiredSize.Height);
+            if (!_heights.TryGetValue(realized.Item, out var previous)
+                || Math.Abs(previous - measured) > 0.25)
+            {
+                _heights[realized.Item] = measured;
+                _positionsDirty = true;
+            }
+        }
+
+        // BringIntoView needs the destination arranged, even when it is
+        // hundreds of rows away. Leave the intervening rows virtualized.
+        if (_scrollToIndex >= 0 && _scrollToIndex < Items.Count) MeasureRow(_scrollToIndex);
 
         // A measured height can change the end of the realization range. A
         // second pass is needed only when the first pass actually moves that
         // boundary; running it unconditionally doubled expansion layout work.
+        var range = RangeFor(viewport);
         for (var pass = 0; pass < 2; pass++)
         {
-            var (first, last) = RangeFor(viewport);
-            if (_scrollToIndex >= 0)
-            {
-                first = Math.Min(first, _scrollToIndex);
-                last = Math.Max(last, _scrollToIndex);
-            }
-
-            var width = double.IsInfinity(availableSize.Width)
-                ? Math.Max(Bounds.Width, 1)
-                : availableSize.Width;
-            var constraint = new Size(width, double.PositiveInfinity);
-
+            var (first, last) = range;
+            // Make outgoing rows available to this layout pass, including a
+            // scrollbar jump where the new viewport is entirely different.
+            RecycleOutside(first, last);
             for (var index = first; index <= last; index++)
-            {
-                var realized = GetOrCreate(index);
-                realized.Control.Measure(constraint);
-                maxWidth = Math.Max(maxWidth, realized.Control.DesiredSize.Width);
-
-                var measured = Math.Max(1, realized.Control.DesiredSize.Height);
-                if (!_heights.TryGetValue(realized.Item, out var previous)
-                    || Math.Abs(previous - measured) > 0.25)
-                {
-                    _heights[realized.Item] = measured;
-                    _positionsDirty = true;
-                }
-            }
+                if (index != _scrollToIndex) MeasureRow(index);
 
             BuildPositions();
-            var nextRange = RangeFor(viewport);
-            if (_scrollToIndex >= 0)
-            {
-                nextRange.First = Math.Min(nextRange.First, _scrollToIndex);
-                nextRange.Last = Math.Max(nextRange.Last, _scrollToIndex);
-            }
-
-            if (nextRange == (first, last)) break;
+            range = RangeFor(viewport);
+            if (range == (first, last)) break;
         }
-
-        var finalRange = RangeFor(viewport);
-        RecycleOutside(finalRange.First, finalRange.Last);
 
         var desiredWidth = double.IsInfinity(availableSize.Width) ? maxWidth : availableSize.Width;
         AnimationPerformanceTrace.PanelMeasureFinished(
             traceStarted,
             Items.Count,
             _realized.Count,
-            finalRange.First,
-            finalRange.Last);
+            range.First,
+            range.Last);
         return new Size(desiredWidth, _positions[^1]);
     }
 
@@ -198,34 +224,36 @@ public sealed class StableVirtualizingStackPanel : VirtualizingPanel
         NotifyCollectionChangedEventArgs e)
     {
         _positionsDirty = true;
-        if (e.Action == NotifyCollectionChangedAction.Reset)
+        // Streaming normally replaces the very same row to signal a height
+        // change. Neither that nor an append needs a copy of the whole history.
+        switch (e.Action)
         {
-            RecycleAll();
-            _heights.Clear();
+            case NotifyCollectionChangedAction.Reset:
+                RecycleAll();
+                _heights.Clear();
+                break;
+            case NotifyCollectionChangedAction.Add:
+                ShiftIndices(e.NewStartingIndex, e.NewItems!.Count);
+                break;
+            case NotifyCollectionChangedAction.Remove:
+                foreach (var item in e.OldItems!) Forget(item);
+                ShiftIndices(e.OldStartingIndex + e.OldItems.Count, -e.OldItems.Count);
+                break;
+            case NotifyCollectionChangedAction.Replace:
+                for (var i = 0; i < e.OldItems!.Count; i++)
+                {
+                    var previous = e.OldItems[i];
+                    var next = e.NewItems![i];
+                    if (!ItemIdentityComparer.Instance.Equals(previous, next)) Forget(previous);
+                    if (next is not null && !_realized.ContainsKey(next)) _heights.Remove(next);
+                }
+                break;
+            case NotifyCollectionChangedAction.Move:
+                for (var i = 0; i < items.Count; i++)
+                    if (items[i] is { } moved && _realized.TryGetValue(moved, out var realized))
+                        SetIndex(realized, i);
+                break;
         }
-        else
-        {
-            if (e.Action == NotifyCollectionChangedAction.Replace && e.NewItems is not null)
-            {
-                foreach (var item in e.NewItems)
-                    if (item is not null && !_realized.ContainsKey(item)) _heights.Remove(item);
-            }
-            var current = new HashSet<object>(
-                items.Where(x => x is not null).Cast<object>(),
-                ItemIdentityComparer.Instance);
-
-            foreach (var realized in _realized.Values
-                         .Where(x => !current.Contains(x.Item))
-                         .ToList())
-            {
-                Recycle(realized);
-            }
-
-            foreach (var item in _heights.Keys.Where(x => !current.Contains(x)).ToList())
-                _heights.Remove(item);
-        }
-
-        UpdateRealizedIndices();
         InvalidateMeasure();
     }
 
@@ -239,9 +267,12 @@ public sealed class StableVirtualizingStackPanel : VirtualizingPanel
         }
 
         _scrollToIndex = index;
-        InvalidateMeasure();
-        UpdateLayout();
-        _scrollToIndex = -1;
+        try
+        {
+            InvalidateMeasure();
+            UpdateLayout();
+        }
+        finally { _scrollToIndex = -1; }
 
         var control = ContainerFromIndex(index);
         control?.BringIntoView();
@@ -302,7 +333,7 @@ public sealed class StableVirtualizingStackPanel : VirtualizingPanel
         var nextAnchor = VisibleIndex(next);
         _viewport = next;
 
-        if (previousRange != nextRange || !IsRangeRealized(nextRange))
+        if (previousRange != nextRange || nextRange.Item1 >= 0 && !IsRangeRealized(nextRange))
             InvalidateMeasure();
         else if (previousAnchor != nextAnchor)
             InvalidateArrange();
@@ -409,13 +440,7 @@ public sealed class StableVirtualizingStackPanel : VirtualizingPanel
         var item = Items[index] ?? throw new InvalidOperationException("Transcript rows cannot be null.");
         if (_realized.TryGetValue(item, out var existing))
         {
-            if (existing.Index != index)
-            {
-                ItemContainerGenerator!.ItemContainerIndexChanged(
-                    existing.Control, existing.Index, index);
-                existing.Index = index;
-            }
-
+            SetIndex(existing, index);
             return existing;
         }
 
@@ -442,7 +467,7 @@ public sealed class StableVirtualizingStackPanel : VirtualizingPanel
         }
 
         generator.PrepareItemContainer(control, item, index);
-        AddInternalChild(control);
+        if (control.GetVisualParent() != this) AddInternalChild(control);
         generator.ItemContainerPrepared(control, item, index);
 
         var realized = new RealizedItem(item, index, control, recycleKey);
@@ -450,37 +475,37 @@ public sealed class StableVirtualizingStackPanel : VirtualizingPanel
         return realized;
     }
 
-    private void UpdateRealizedIndices()
+    private void Forget(object? item)
     {
-        var indexByItem = new Dictionary<object, int>(ItemIdentityComparer.Instance);
-        for (var i = 0; i < Items.Count; i++)
-        {
-            if (Items[i] is { } item) indexByItem[item] = i;
-        }
+        if (item is null) return;
+        if (_realized.TryGetValue(item, out var realized)) Recycle(realized);
+        _heights.Remove(item);
+    }
 
+    private void ShiftIndices(int start, int delta)
+    {
         foreach (var realized in _realized.Values)
-        {
-            if (!indexByItem.TryGetValue(realized.Item, out var index)) continue;
-            if (realized.Index == index) continue;
+            if (realized.Index >= start) SetIndex(realized, realized.Index + delta);
+    }
 
-            ItemContainerGenerator!.ItemContainerIndexChanged(
-                realized.Control, realized.Index, index);
-            realized.Index = index;
-        }
+    private void SetIndex(RealizedItem realized, int index)
+    {
+        if (realized.Index == index) return;
+        ItemContainerGenerator!.ItemContainerIndexChanged(realized.Control, realized.Index, index);
+        realized.Index = index;
     }
 
     private void RecycleOutside(int first, int last)
     {
         var currentAnchor = _anchorProvider?.CurrentAnchor;
         var (keepFirst, keepLast) = KeptRange();
-        foreach (var realized in _realized.Values
-                     .Where(x => (x.Index < first || x.Index > last)
-                                  && (x.Index < keepFirst || x.Index > keepLast)
-                                  && !x.Control.IsKeyboardFocusWithin
-                                  && !x.Control.IsPointerOver
-                                  && !ReferenceEquals(x.Control, currentAnchor))
-                     .ToList())
+        foreach (var realized in _realized.Values)
         {
+            var index = realized.Index;
+            if (index == _scrollToIndex || index >= first && index <= last
+                || index >= keepFirst && index <= keepLast
+                || realized.Control.IsKeyboardFocusWithin || realized.Control.IsPointerOver
+                || ReferenceEquals(realized.Control, currentAnchor)) continue;
             Recycle(realized);
         }
     }
@@ -512,8 +537,6 @@ public sealed class StableVirtualizingStackPanel : VirtualizingPanel
         if (generator is null) return;
 
         generator.ClearItemContainer(realized.Control);
-        RemoveInternalChild(realized.Control);
-
         if (realized.RecycleKey is not null
             && !ReferenceEquals(realized.RecycleKey, OwnContainerKey))
         {
@@ -523,9 +546,16 @@ public sealed class StableVirtualizingStackPanel : VirtualizingPanel
                 _recyclePool.Add(realized.RecycleKey, pool);
             }
 
-            realized.Control.IsVisible = false;
-            if (pool.Count < RecyclePoolCapacity) pool.Push(realized.Control);
+            if (pool.Count < RecyclePoolCapacity)
+            {
+                // Keep the styled tree attached, without retaining the previous message.
+                realized.Control.IsVisible = false;
+                realized.Control.DataContext = null;
+                pool.Push(realized.Control);
+                return;
+            }
         }
+        RemoveInternalChild(realized.Control);
     }
 
     private sealed class RealizedItem(

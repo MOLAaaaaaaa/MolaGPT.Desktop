@@ -42,7 +42,6 @@ public sealed partial class ConversationListViewModel : ObservableObject
     private readonly Dictionary<string, SidebarProject> _sidebarProjects = new(StringComparer.Ordinal);
     private readonly HashSet<string> _openProjects = new(StringComparer.Ordinal);
     private readonly HashSet<string> _fullProjects = new(StringComparer.Ordinal);
-    private bool _hasBothSources;
     private DateTime _today = DateTime.Today;
 
     public void RefreshDate()
@@ -72,6 +71,8 @@ public sealed partial class ConversationListViewModel : ObservableObject
     /// sidebar's undo toast. Set false when the window expires or is consumed.</summary>
     [ObservableProperty] private bool _hasPendingUndo;
     [ObservableProperty] private string _pendingUndoMessage = string.Empty;
+    [ObservableProperty] private bool _pendingUndoDeletesMemories;
+    [ObservableProperty] private string _pendingUndoMemoryNote = string.Empty;
     /// <summary>
     /// False when 显示 MolaGPT 账号入口 is off. The account chats (Chat and Work)
     /// go with the rest of the account surface. Hidden, not filtered: the rows
@@ -131,6 +132,8 @@ public sealed partial class ConversationListViewModel : ObservableObject
 
     public Func<string, CancellationToken, Task<IReadOnlyDictionary<string, string>>>? SearchCloudAsync { get; set; }
     public event EventHandler<string>? SearchFailed;
+    /// <summary>删除这批对话时，服务端是否会一并删除仅来源于它们的自动记忆。</summary>
+    public Func<IReadOnlyList<string>, bool>? DeletesMemories { get; set; }
 
     // --- Undo of the most recent soft-delete ---
     // 10s, not 6: the toast is the only safety net for a mis-clicked delete, and
@@ -193,7 +196,8 @@ public sealed partial class ConversationListViewModel : ObservableObject
         ConversationRepository? repository,
         PersonaListViewModel? personas,
         SettingsRepository? settingsRepo,
-        ProjectListViewModel? projects = null)
+        ProjectListViewModel? projects = null,
+        bool loadOnConstruct = true)
     {
         _repository = repository;
         _personas = personas;
@@ -221,7 +225,7 @@ public sealed partial class ConversationListViewModel : ObservableObject
         if (_projects is not null)
             _projects.Projects.CollectionChanged += (_, _) => RefreshRows();
 
-        Reload();
+        if (loadOnConstruct) Reload();
     }
 
     private bool InProject(ConversationListItem item) => _projects?.Find(item.ProjectId) is { IsRemoved: false };
@@ -264,12 +268,20 @@ public sealed partial class ConversationListViewModel : ObservableObject
         RefreshRows();
     }
 
-    /// <summary>How many conversations outside projects come from <paramref name="source"/>.</summary>
+    /// <summary>How many conversations outside projects match <paramref name="source"/>.</summary>
     public int CountOf(ConversationSource source) =>
-        Items.Count(item => !InProject(item) && IsFrom(item, source));
+        Items.Count(item =>
+            (ShowAccountConversations || item.IsByok)
+            && !InProject(item)
+            && IsFrom(item, source));
 
-    private static bool IsFrom(ConversationListItem item, ConversationSource source) =>
-        source == ConversationSource.All || item.IsByok == (source == ConversationSource.Byok);
+    private static bool IsFrom(ConversationListItem item, ConversationSource source) => source switch
+    {
+        ConversationSource.Cloud => item.IsCloudChat,
+        ConversationSource.Local => !item.IsCloudChat && !item.IsImageTask,
+        ConversationSource.Image => item.IsImageTask,
+        _ => true,
+    };
 
     /// <summary>Opens or clears whatever keeps the conversation off the list.</summary>
     private void Uncover(ConversationListItem item)
@@ -287,21 +299,30 @@ public sealed partial class ConversationListViewModel : ObservableObject
     private void RefreshRows()
     {
         if (_bulkUpdatingItems) return;
-        var visible = Items.Where(item => ShowAccountConversations || item.IsByok).ToList();
-        visible.Sort(CompareSidebarItems);
+        var visible = new List<ConversationListItem>(Items.Count);
+        var sorted = true;
+        foreach (var item in Items)
+        {
+            if (!ShowAccountConversations && !item.IsByok) continue;
+            if (sorted && visible.Count > 0 && CompareSidebarItems(visible[^1], item) > 0) sorted = false;
+            visible.Add(item);
+        }
+        // SQLite and local upserts normally supply this order already.
+        if (!sorted) visible.Sort(CompareSidebarItems);
 
         var rows = new List<object>(visible.Count + 16);
         if (_appliedSearchQuery.Trim().Length > 0) AddMatches(rows, visible);
         else
         {
-            _hasBothSources = visible.Any(item => item.IsByok) && visible.Any(item => !item.IsByok);
-            AddProjects(rows, visible.Where(InProject).ToLookup(item => item.ProjectId!));
-            AddConversations(rows, visible.Where(item => !InProject(item)).ToList());
+            if (_projects is { Projects.Count: > 0 })
+            {
+                AddProjects(rows, visible.Where(InProject).ToLookup(item => item.ProjectId!));
+                visible.RemoveAll(InProject);
+            }
+            AddConversations(rows, visible);
         }
         SetRows(rows);
     }
-
-    private string SourceTag(ConversationListItem item) => _hasBothSources && item.IsByok ? "BYOK" : string.Empty;
 
     private void AddMatches(List<object> rows, List<ConversationListItem> matches)
     {
@@ -310,7 +331,7 @@ public sealed partial class ConversationListViewModel : ObservableObject
         rows.Add(_resultsSection);
         foreach (var item in matches)
         {
-            item.Place(InProject(item) ? _projects!.Find(item.ProjectId)!.Name : SourceTag(item));
+            item.Place(InProject(item) ? _projects!.Find(item.ProjectId)!.Name : string.Empty);
             rows.Add(item);
         }
     }
@@ -331,7 +352,7 @@ public sealed partial class ConversationListViewModel : ObservableObject
             rows.Add(row);
             if (!row.IsOpen) continue;
 
-            foreach (var item in own) item.Place(SourceTag(item), inProject: true);
+            foreach (var item in own) item.Place(string.Empty, inProject: true);
             // A row saying one more is left would take the place of that one.
             var isShort = own.Count > ProjectPreviewCount + 1 && !_fullProjects.Contains(project.Id)
                 && !own.Skip(ProjectPreviewCount).Any(item => item.Id == SelectedId);
@@ -344,59 +365,106 @@ public sealed partial class ConversationListViewModel : ObservableObject
 
     private void AddConversations(List<object> rows, List<ConversationListItem> conversations)
     {
-        var hasChoice = conversations.Any(item => item.IsByok) && conversations.Any(item => !item.IsByok);
-        if (!hasChoice) Source = ConversationSource.All;
+        var kinds = (conversations.Any(item => item.IsCloudChat) ? 1 : 0)
+            + (conversations.Any(item => !item.IsCloudChat && !item.IsImageTask) ? 1 : 0)
+            + (conversations.Any(item => item.IsImageTask) ? 1 : 0);
+        var hasChoice = kinds >= 2;
+        if (!hasChoice || (Source != ConversationSource.All && !conversations.Any(item => IsFrom(item, Source))))
+            Source = ConversationSource.All;
         _conversationsSection.SetSource(hasChoice ? Source : null);
         // On its own the heading would say nothing 对话历史 above does not.
         if (conversations.Count > 0 && (hasChoice || rows.Count > 0)) rows.Add(_conversationsSection);
 
-        var today = DateTime.Today;
+        var today = _today;
         string? current = null;
+        DateTime? previousDate = null;
         foreach (var item in conversations.Where(item => IsFrom(item, Source)))
         {
-            var day = item.Pinned ? "置顶" : SidebarDay.TitleFor(item.UpdatedAt.LocalDateTime.Date, today);
+            var date = item.Pinned ? (DateTime?)null : item.UpdatedAt.LocalDateTime.Date;
+            var day = date is null ? "置顶"
+                : date == previousDate ? current! : SidebarDay.TitleFor(date.Value, today);
+            previousDate = date;
             if (day != current)
             {
                 if (!_days.TryGetValue(day, out var heading)) _days[day] = heading = new SidebarDay(day);
                 rows.Add(heading);
                 current = day;
             }
-            item.Place(Source == ConversationSource.All ? SourceTag(item) : string.Empty, underDay: !item.Pinned);
+            item.Place(string.Empty, underDay: !item.Pinned);
             rows.Add(item);
         }
     }
 
     private void SetRows(List<object> rows)
     {
-        if (rows.SequenceEqual(Rows)) return;
-
-        // A conversation no longer listed leaves the selection for good, so a bulk
-        // delete never takes a row nobody can see. One that only moved gets it back.
+        // Skip unchanged rows at both ends before allocating any diff sets.
+        var prefix = 0;
+        var minLen = Math.Min(Rows.Count, rows.Count);
+        while (prefix < minLen && ReferenceEquals(Rows[prefix], rows[prefix]))
+            prefix++;
+        if (prefix == minLen && Rows.Count == rows.Count) return;
         var selected = _selectedIds.ToHashSet(StringComparer.Ordinal);
-        var before = Rows.ToHashSet();
-        var after = rows.ToHashSet();
-        if (before.Count(row => !after.Contains(row)) + after.Count(row => !before.Contains(row)) > MaxRowEdits)
-            _rows.ReplaceAll(rows);
+
+        var suffix = 0;
+        while (suffix < minLen - prefix
+               && ReferenceEquals(Rows[Rows.Count - 1 - suffix], rows[rows.Count - 1 - suffix]))
+            suffix++;
+
+        if (prefix + suffix == minLen && rows.Count == Rows.Count + 1)
+        {
+            Rows.Insert(prefix, rows[prefix]);
+        }
+        else if (prefix + suffix == minLen && rows.Count == Rows.Count - 1)
+        {
+            Rows.RemoveAt(prefix);
+        }
+        else if (Rows.Count == rows.Count && prefix + suffix == Rows.Count - 1)
+        {
+            Rows[prefix] = rows[prefix];
+        }
+        else if (Math.Max(Rows.Count, rows.Count) - prefix - suffix > MaxRowEdits)
+        {
+            // One conversation moving to the top can span thousands of unchanged rows.
+            var last = rows.Count - suffix - 1;
+            if (Rows.Count == rows.Count && ReferenceEquals(Rows[last], rows[prefix])
+                && MatchesShift(prefix, prefix + 1, last - prefix))
+                Rows.Move(last, prefix);
+            else if (Rows.Count == rows.Count && ReferenceEquals(Rows[prefix], rows[last])
+                && MatchesShift(prefix + 1, prefix, last - prefix))
+                Rows.Move(prefix, last);
+            else
+                _rows.ReplaceAll(rows);
+        }
         else
         {
-            // Row by row keeps the scroll position, and a reset leaves the hover
-            // highlight on whichever row inherits the item under the pointer.
-            for (var i = Rows.Count - 1; i >= 0; i--)
+            var end = rows.Count - suffix;
+            var after = rows.GetRange(prefix, end - prefix).ToHashSet();
+            for (var i = Rows.Count - 1 - suffix; i >= prefix; i--)
                 if (!after.Contains(Rows[i])) Rows.RemoveAt(i);
-            for (var i = 0; i < rows.Count; i++)
+            for (var i = prefix; i < end; i++)
             {
                 if (i < Rows.Count && ReferenceEquals(Rows[i], rows[i])) continue;
-                Rows.Remove(rows[i]);
-                Rows.Insert(i, rows[i]);
+                var existing = Rows.IndexOf(rows[i]);
+                if (existing >= 0) Rows.Move(existing, i);
+                else Rows.Insert(i, rows[i]);
             }
         }
 
-        var listed = rows.OfType<ConversationListItem>().Select(item => item.Id).ToHashSet(StringComparer.Ordinal);
-        selected.IntersectWith(listed);
-        if (selected.Count == 0 && SelectedId is not null && listed.Contains(SelectedId)) selected.Add(SelectedId);
+        // Usually only one row is selected. Avoid indexing the entire history for that case.
+        selected.IntersectWith(rows.OfType<ConversationListItem>().Select(item => item.Id));
+        if (selected.Count == 0 && SelectedId is not null
+            && rows.Any(row => row is ConversationListItem item && item.Id == SelectedId))
+            selected.Add(SelectedId);
         SetSelectedIds(selected);
         SelectionRestoreRequested?.Invoke(this, selected.ToArray());
         RaiseEmptyStateChanged();
+
+        bool MatchesShift(int oldStart, int newStart, int count)
+        {
+            for (var i = 0; i < count; i++)
+                if (!ReferenceEquals(Rows[oldStart + i], rows[newStart + i])) return false;
+            return true;
+        }
     }
 
     private void RefreshAllPersonaLabels()
@@ -424,7 +492,7 @@ public sealed partial class ConversationListViewModel : ObservableObject
             StartSearch(SearchQuery, debounce: false);
             return;
         }
-        ApplyRows(_repository.ListActive());
+        ApplyRows(_repository.ListSidebar());
     }
 
     /// <summary>
@@ -446,7 +514,7 @@ public sealed partial class ConversationListViewModel : ObservableObject
             return;
         }
 
-        var rows = await Task.Run(() => _repository.ListActive(), cancellationToken)
+        var rows = await Task.Run(() => _repository.ListSidebar(), cancellationToken)
             .ConfigureAwait(true);
         if (cancellationToken.IsCancellationRequested) return;
         ApplyRows(rows);
@@ -512,7 +580,7 @@ public sealed partial class ConversationListViewModel : ObservableObject
         }
 
         nextItems.Sort(CompareSidebarItems);
-        ReplaceAllItems(nextItems);
+        ReplaceAllItems(nextItems, existingById);
 
         if (SelectedId is not null && !nextItems.Any(item => item.Id == SelectedId))
             SelectedId = null;
@@ -523,38 +591,64 @@ public sealed partial class ConversationListViewModel : ObservableObject
 
     private ConversationListItem BuildItem(ConversationRow row, ConversationListItem? existing = null)
     {
+        var title = string.IsNullOrWhiteSpace(row.Title) ? "新对话" : row.Title;
+        var updated = DateTimeOffset.FromUnixTimeMilliseconds(row.UpdatedAt);
+        var group = ClassifyGroup(row.ProviderId);
+        var image = IsImageWorkbenchProvider(row.ProviderId);
+        var personaLabel = _personas is null ? existing?.PersonaLabel : _personas.Find(row.PersonaId)?.Name;
+        var query = _appliedSearchQuery.Trim();
+        var snippet = query.Length == 0 ? string.Empty : _messageMatches.GetValueOrDefault(row.Id) ?? string.Empty;
+        if (existing is not null && existing.Title == title && existing.UpdatedAt == updated
+            && existing.Group == group && existing.IsImageTask == image && existing.Pinned == row.Pinned
+            && existing.ProjectId == row.ProjectId)
+        {
+            existing.PersonaLabel = personaLabel;
+            if (query.Length != 0 || existing.SearchQuery.Length != 0) existing.UpdateSearchMatch(query, snippet);
+            return existing;
+        }
+
         var item = new ConversationListItem(
-            row.Id,
-            string.IsNullOrWhiteSpace(row.Title) ? "新对话" : row.Title,
-            DateTimeOffset.FromUnixTimeMilliseconds(row.UpdatedAt),
-            ClassifyGroup(row.ProviderId),
-            _personas?.Find(row.PersonaId)?.Name ?? existing?.PersonaLabel,
-            IsImageWorkbenchProvider(row.ProviderId),
+            row.Id, title, updated, group,
+            personaLabel, image,
             row.Pinned) { ProjectId = row.ProjectId };
 
         if (_generatingIds.Contains(row.Id) || existing?.IsGenerating == true)
             item.IsGenerating = true;
         if (_awaitingQuestionIds.Contains(row.Id))
             item.IsAwaitingQuestion = true;
-        item.UpdateSearchMatch(_appliedSearchQuery.Trim(), _messageMatches.GetValueOrDefault(row.Id) ?? string.Empty);
+        item.UpdateSearchMatch(query, snippet);
 
         return item;
     }
 
-    private void ApplyRowsForQuery(IReadOnlyList<ConversationRow> rows, string query, Dictionary<string, string>? messageMatches = null)
+    private void ApplyRowsForQuery(
+        IReadOnlyList<ConversationRow> rows,
+        string query,
+        Dictionary<string, string>? messageMatches = null,
+        bool alreadyFiltered = false)
     {
         _messageMatches = messageMatches ?? new Dictionary<string, string>(StringComparer.Ordinal);
-        var visibleRows = rows.Where(row => RowMatchesQuery(row, query)).ToList();
+        var visibleRows = alreadyFiltered
+            ? rows
+            : FilterRows(rows, query, _messageMatches);
         var isNewQuery = _appliedSearchQuery.Trim() != query.Trim();
         _appliedSearchQuery = query;
         // An empty list can stay empty while the reason changes (no rows at all →
         // no rows matching), and the early return below would skip the repaint.
         RaiseEmptyStateChanged();
-        if (RowsMatchCurrentItems(visibleRows))
+        if (SameItemOrder(visibleRows))
         {
-            foreach (var item in Items)
-                item.UpdateSearchMatch(query.Trim(), _messageMatches.GetValueOrDefault(item.Id) ?? string.Empty);
-            RefreshRows();
+            // A new title or a changed snippet needs no collection reset.
+            var regroup = isNewQuery;
+            for (var i = 0; i < visibleRows.Count; i++)
+            {
+                var current = Items[i];
+                var next = BuildItem(visibleRows[i], current);
+                if (ReferenceEquals(current, next)) continue;
+                regroup |= !SameGroup(current, next);
+                current.UpdateFrom(next);
+            }
+            if (regroup) RefreshRows();
             if (isNewQuery) QueryApplied?.Invoke(this, EventArgs.Empty);
             return;
         }
@@ -566,37 +660,53 @@ public sealed partial class ConversationListViewModel : ObservableObject
             existingById.TryGetValue(row.Id, out var existing);
             items.Add(BuildItem(row, existing));
         }
-        ReplaceAllItems(items);
+        ReplaceAllItems(items, existingById);
         if (isNewQuery) QueryApplied?.Invoke(this, EventArgs.Empty);
     }
 
-    private bool RowMatchesQuery(ConversationRow row, string query)
+    private static List<ConversationRow> FilterRows(
+        IReadOnlyList<ConversationRow> rows,
+        string query,
+        IReadOnlyDictionary<string, string> messageMatches)
     {
         var needle = query.Trim();
+        if (needle.Length == 0)
+            return rows as List<ConversationRow> ?? [.. rows];
+
+        var result = new List<ConversationRow>();
+        foreach (var row in rows)
+        {
+            if (RowMatchesQuery(row, needle, messageMatches))
+                result.Add(row);
+        }
+        return result;
+    }
+
+    private bool RowMatchesQuery(ConversationRow row, string query) =>
+        RowMatchesQuery(row, query.Trim(), _messageMatches);
+
+    private static bool RowMatchesQuery(
+        ConversationRow row,
+        string needle,
+        IReadOnlyDictionary<string, string> messageMatches)
+    {
         if (needle.Length == 0) return true;
         var title = string.IsNullOrWhiteSpace(row.Title) ? "新对话" : row.Title;
         return title.IndexOf(needle, StringComparison.OrdinalIgnoreCase) >= 0
-            || _messageMatches.ContainsKey(row.Id);
+            || messageMatches.ContainsKey(row.Id);
     }
 
-    private void ReplaceAllItems(IReadOnlyList<ConversationListItem> items)
+    private void ReplaceAllItems(List<ConversationListItem> items, Dictionary<string, ConversationListItem> existingById)
     {
-        var existingById = Items.ToDictionary(item => item.Id, StringComparer.Ordinal);
-        var reconciled = new List<ConversationListItem>(items.Count);
-        foreach (var candidate in items)
+        for (var i = 0; i < items.Count; i++)
         {
-            if (existingById.TryGetValue(candidate.Id, out var existing))
-            {
-                existing.UpdateFrom(candidate);
-                reconciled.Add(existing);
-            }
-            else
-            {
-                reconciled.Add(candidate);
-            }
+            var candidate = items[i];
+            if (!existingById.TryGetValue(candidate.Id, out var existing) || ReferenceEquals(candidate, existing)) continue;
+            existing.UpdateFrom(candidate);
+            items[i] = existing;
         }
 
-        UpdateItems(() => _items.ReplaceAll(reconciled));
+        UpdateItems(() => _items.ReplaceAll(items));
     }
 
     /// <summary>Several changes to <see cref="Items"/>, drawn once.</summary>
@@ -619,26 +729,15 @@ public sealed partial class ConversationListViewModel : ObservableObject
         return string.CompareOrdinal(left.Id, right.Id);
     }
 
-    private bool RowsMatchCurrentItems(IReadOnlyList<ConversationRow> rows)
+    private static bool SameGroup(ConversationListItem left, ConversationListItem right) =>
+        left.Pinned == right.Pinned && left.Group == right.Group && left.ProjectId == right.ProjectId
+        && (left.Pinned || left.UpdatedAt.LocalDateTime.Date == right.UpdatedAt.LocalDateTime.Date);
+
+    private bool SameItemOrder(IReadOnlyList<ConversationRow> rows)
     {
         if (Items.Count != rows.Count) return false;
-
-        for (int i = 0; i < rows.Count; i++)
-        {
-            var row = rows[i];
-            var item = Items[i];
-            var title = string.IsNullOrWhiteSpace(row.Title) ? "新对话" : row.Title;
-            if (item.Id != row.Id
-                || item.Title != title
-                || item.UpdatedAt != DateTimeOffset.FromUnixTimeMilliseconds(row.UpdatedAt)
-                || item.Group != ClassifyGroup(row.ProviderId)
-                || item.IsImageTask != IsImageWorkbenchProvider(row.ProviderId)
-                || item.Pinned != row.Pinned)
-            {
-                return false;
-            }
-        }
-
+        for (var i = 0; i < rows.Count; i++)
+            if (Items[i].Id != rows[i].Id) return false;
         return true;
     }
 
@@ -647,7 +746,7 @@ public sealed partial class ConversationListViewModel : ObservableObject
     /// Called from <see cref="ChatViewModel"/> when it auto-creates a
     /// conversation on first message, or when a streaming answer finalizes
     /// and the title / updated_at move. If the id is already present we
-    /// update the title and move it to the top on message commit.
+    /// update it in place and keep pinned rows first.
     /// </summary>
     public void UpsertItem(
         string id,
@@ -696,16 +795,26 @@ public sealed partial class ConversationListViewModel : ObservableObject
         if (wasGenerating) next.IsGenerating = true;
         if (wasAwaiting) next.IsAwaitingQuestion = true;
 
+        // Preserve the same ordering as the database, including pinned rows.
+        var position = 0;
+        while (position < Items.Count && (position == existingIdx || CompareSidebarItems(Items[position], next) < 0))
+            position++;
+        if (existingIdx >= 0 && existingIdx < position) position--;
+        if (existingIdx == position && SameGroup(Items[existingIdx], next))
+        {
+            Items[existingIdx].UpdateFrom(next);
+            return;
+        }
         UpdateItems(() =>
         {
             if (existingIdx < 0)
             {
-                Items.Insert(0, next);
+                Items.Insert(position, next);
                 return;
             }
             // The row object stays, and with it the ListBox selection.
             Items[existingIdx].UpdateFrom(next);
-            if (existingIdx > 0) Items.Move(existingIdx, 0);
+            if (existingIdx != position) Items.Move(existingIdx, position);
         });
         if (existingIdx < 0 && id == SelectedId) Uncover(next);
     }
@@ -846,7 +955,13 @@ public sealed partial class ConversationListViewModel : ObservableObject
                 }, null, UndoWindowMs, System.Threading.Timeout.Infinite);
         }
 
+        var deletesMemories = DeletesMemories?.Invoke(ids) == true;
         PendingUndoMessage = ids.Count == 1 ? "已删除 1 个对话" : $"已删除 {ids.Count} 个对话";
+        PendingUndoDeletesMemories = deletesMemories;
+        PendingUndoMemoryNote = !deletesMemories ? string.Empty
+            : ids.Count == 1
+                ? "仅来源于该对话的自动记忆将一并删除（已确认除外）"
+                : "仅来源于所选对话的自动记忆将一并删除（已确认除外）";
         HasPendingUndo = true;
         if (superseded is not null)
             ConversationsDeletionConfirmed?.Invoke(this, superseded);
@@ -863,6 +978,8 @@ public sealed partial class ConversationListViewModel : ObservableObject
         }
         HasPendingUndo = false;
         PendingUndoMessage = string.Empty;
+        PendingUndoDeletesMemories = false;
+        PendingUndoMemoryNote = string.Empty;
         ConversationsDeletionConfirmed?.Invoke(this, ids);
     }
 
@@ -886,9 +1003,11 @@ public sealed partial class ConversationListViewModel : ObservableObject
 
         HasPendingUndo = false;
         PendingUndoMessage = string.Empty;
+        PendingUndoDeletesMemories = false;
+        PendingUndoMemoryNote = string.Empty;
 
         var keepSelected = SelectedId;
-        ApplyRows(_repository.ListActive());
+        ApplyRows(_repository.ListSidebar());
         if (!string.IsNullOrEmpty(keepSelected) && FindItem(keepSelected) is not null)
             SelectedId = keepSelected;
     }
@@ -953,13 +1072,19 @@ public sealed partial class ConversationListViewModel : ObservableObject
                 await Task.Delay(SearchDebounceMilliseconds, token).ConfigureAwait(true);
             if (token.IsCancellationRequested) return;
 
-            var (rows, matches) = await Task.Run(() =>
-                (repository.ListActive(), repository.FindByMessageContent(value, token)), token).ConfigureAwait(true);
+            var cloudSnapshot = _cloudMatches;
+            var (filteredRows, visibleMatches, localMatches) = await Task.Run(() =>
+            {
+                var allRows = repository.ListSidebar();
+                var matches = repository.FindByMessageContent(value, token);
+                token.ThrowIfCancellationRequested();
+                // Keep cloud hits visible during a reload of the same query.
+                var combined = new Dictionary<string, string>(matches, StringComparer.Ordinal);
+                foreach (var match in cloudSnapshot) combined.TryAdd(match.Key, match.Value);
+                return (FilterRows(allRows, value, combined), combined, matches);
+            }, token).ConfigureAwait(true);
             token.ThrowIfCancellationRequested();
-            // Keep cloud hits visible during a reload of the same query.
-            var visibleMatches = new Dictionary<string, string>(matches, StringComparer.Ordinal);
-            foreach (var match in _cloudMatches) visibleMatches.TryAdd(match.Key, match.Value);
-            ApplyRowsForQuery(rows, value, visibleMatches);
+            ApplyRowsForQuery(filteredRows, value, visibleMatches, alreadyFiltered: true);
 
             // Local results appear first. Only short excerpts survive the response;
             // downloading full cloud histories is still deferred until opening one.
@@ -972,10 +1097,15 @@ public sealed partial class ConversationListViewModel : ObservableObject
             var cloudMatches = await cloudSearch(value.Trim(), token).ConfigureAwait(true);
             token.ThrowIfCancellationRequested();
             _cloudMatches = cloudMatches;
-            foreach (var match in cloudMatches) matches.TryAdd(match.Key, match.Value);
-            rows = await Task.Run(() => repository.ListActive(), token).ConfigureAwait(true);
+            var (cloudFiltered, mergedMatches) = await Task.Run(() =>
+            {
+                foreach (var match in cloudMatches) localMatches.TryAdd(match.Key, match.Value);
+                var allRows = repository.ListSidebar();
+                token.ThrowIfCancellationRequested();
+                return (FilterRows(allRows, value, localMatches), localMatches);
+            }, token).ConfigureAwait(true);
             token.ThrowIfCancellationRequested();
-            ApplyRowsForQuery(rows, value, matches);
+            ApplyRowsForQuery(cloudFiltered, value, mergedMatches, alreadyFiltered: true);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
@@ -1074,7 +1204,8 @@ public sealed partial class ConversationListViewModel : ObservableObject
 public sealed class ConversationListItem : CommunityToolkit.Mvvm.ComponentModel.ObservableObject
 {
     public string Id { get; }
-    public string? ProjectId { get; init; }
+    private string? _projectId;
+    public string? ProjectId { get => _projectId; init => _projectId = value; }
     private string _title;
     public string Title => _title;
     private string _searchQuery = string.Empty;
@@ -1091,11 +1222,12 @@ public sealed class ConversationListItem : CommunityToolkit.Mvvm.ComponentModel.
     public bool IsByok => Group == AppMode.Byok;
     public bool IsWork => Group == AppMode.Work;
     public bool IsMolaGptAccountConversation => Group is AppMode.Chat or AppMode.Work;
+    public bool IsCloudChat => !IsImageTask && Group == AppMode.Chat;
     private bool _isImageTask;
     public bool IsImageTask => _isImageTask;
     private bool _pinned;
     public bool Pinned => _pinned;
-    public string IconGlyph => IsImageTask ? "\uE91B" : IsWork ? "\uE756" : "\uE8BD";
+    public string IconGlyph => IsImageTask ? "\uE91B" : "\uE8BD";
 
     private string _tag = string.Empty;
     /// <summary>Where the conversation belongs, when the rows around it leave that open.</summary>
@@ -1183,11 +1315,16 @@ public sealed class ConversationListItem : CommunityToolkit.Mvvm.ComponentModel.
             OnPropertyChanged(nameof(IsByok));
             OnPropertyChanged(nameof(IsWork));
             OnPropertyChanged(nameof(IsMolaGptAccountConversation));
+            OnPropertyChanged(nameof(IsCloudChat));
             OnPropertyChanged(nameof(IconGlyph));
         }
         if (SetProperty(ref _isImageTask, source.IsImageTask, nameof(IsImageTask)))
+        {
+            OnPropertyChanged(nameof(IsCloudChat));
             OnPropertyChanged(nameof(IconGlyph));
+        }
         SetProperty(ref _pinned, source.Pinned, nameof(Pinned));
+        SetProperty(ref _projectId, source.ProjectId, nameof(ProjectId));
         PersonaLabel = source.PersonaLabel;
         IsGenerating = source.IsGenerating;
         IsAwaitingQuestion = source.IsAwaitingQuestion;
@@ -1236,6 +1373,16 @@ public sealed class ConversationListItem : CommunityToolkit.Mvvm.ComponentModel.
 
 internal sealed class BulkObservableCollection<T> : ObservableCollection<T>
 {
+    public void PrependRange(T[] items)
+    {
+        if (items.Length == 0) return;
+        CheckReentrancy();
+        ((List<T>)Items).InsertRange(0, items);
+        OnPropertyChanged(new PropertyChangedEventArgs(nameof(Count)));
+        OnPropertyChanged(new PropertyChangedEventArgs("Item[]"));
+        OnCollectionChanged(new NotifyCollectionChangedEventArgs(NotifyCollectionChangedAction.Add, items, 0));
+    }
+
     public void ReplaceAll(IEnumerable<T> items)
     {
         CheckReentrancy();

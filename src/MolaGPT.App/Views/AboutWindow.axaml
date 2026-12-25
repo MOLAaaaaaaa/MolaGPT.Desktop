@@ -138,7 +138,7 @@
       <Setter Property="Background" Value="{DynamicResource Brush.Primary}" />
       <Setter Property="Foreground" Value="{DynamicResource Brush.Text.OnPrimary}" />
       <Setter Property="CornerRadius" Value="{DynamicResource Radius.Md}" />
-      <Setter Property="FontWeight" Value="SemiBold" />
+      <Setter Property="FontWeight" Value="Medium" />
     </Style>
     <Style Selector="Button.primary:pointerover /template/ Border#PART_Root">
       <Setter Property="Background" Value="{DynamicResource Brush.Primary.Hover}" />

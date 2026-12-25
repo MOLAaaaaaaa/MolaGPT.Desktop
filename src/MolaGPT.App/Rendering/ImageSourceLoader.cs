@@ -4,6 +4,8 @@ using MolaGPT.Core.Chat.Tools.PythonExecution;
 using MolaGPT.Core.Net;
 using SkiaSharp;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 
 namespace MolaGPT.App.Rendering;
 
@@ -32,12 +34,26 @@ public static class ImageSourceLoader
     private const long RemoteSourceBudget = 32L * 1024 * 1024;
     private const int RemoteSourceCapacity = 32;
     private static readonly Dictionary<(string Url, int Width), Bitmap> s_cache = new();
+    private static readonly Dictionary<(string Url, int Width), PendingLoad> s_pending = new();
     private static readonly List<(string Url, int Width)> s_order = [];
     private static readonly ConditionalWeakTable<Bitmap, BitmapMemoryPressure> s_pressure = new();
     private static readonly LinkedList<(string Url, byte[] Bytes)> s_remoteSources = new();
     private static long s_cacheBytes;
     private static long s_remoteSourceBytes;
     private static readonly SemaphoreSlim s_gate = new(1, 1);
+
+    private sealed class PendingLoad
+    {
+        public readonly CancellationTokenSource Stop = new();
+        public readonly Task<Bitmap?> Result;
+        public int Readers;
+
+        public PendingLoad((string Url, int Width) key, string url, bool local)
+        {
+            var token = Stop.Token;
+            Result = Task.Run(() => LoadAndCacheAsync(key, url, local, token), token);
+        }
+    }
 
     internal static void TrimForBackground()
     {
@@ -66,13 +82,23 @@ public static class ImageSourceLoader
         ct.ThrowIfCancellationRequested();
         // Resolve local paths in the caller's scope before consulting the shared cache.
         url = url.Trim().Trim('"', '\'');
-        var local = !IsRemote(url) && !url.StartsWith("data:", StringComparison.OrdinalIgnoreCase);
+        var inline = url.StartsWith("data:", StringComparison.OrdinalIgnoreCase);
+        var local = !inline && !IsRemote(url);
         if (local)
         {
-            if (!TryResolveLocalPath(url, out var path, projectFolders)) return null;
+            var path = await Task.Run(() =>
+                TryResolveLocalPath(url, out var full, projectFolders) ? full : null, ct).ConfigureAwait(false);
+            if (path is null) return null;
             url = path;
         }
-        var key = (url, decodeWidth);
+        // A base64 URL can dwarf the decoded thumbnail. Don't pin it as a
+        // cache key or repeatedly hash the full payload under the cache lock.
+        var keyUrl = inline
+            ? await Task.Run(() => "data:" + Convert.ToHexString(SHA256.HashData(MemoryMarshal.AsBytes(url.AsSpan()))), ct)
+                .ConfigureAwait(false)
+            : url;
+        var key = (keyUrl, decodeWidth);
+        PendingLoad pending;
         lock (s_cache)
         {
             if (s_cache.TryGetValue(key, out var hit))
@@ -82,14 +108,44 @@ public static class ImageSourceLoader
                 s_order.Add(key);
                 return hit;
             }
+            if (!s_pending.TryGetValue(key, out pending!))
+            {
+                pending = new PendingLoad(key, url, local);
+                s_pending.Add(key, pending);
+            }
+            pending.Readers++;
         }
 
+        try
+        {
+            return await pending.Result.WaitAsync(ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            bool last;
+            lock (s_cache)
+            {
+                last = --pending.Readers == 0;
+                if (last) s_pending.Remove(key);
+            }
+            if (last)
+            {
+                if (!pending.Result.IsCompleted) pending.Stop.Cancel();
+                pending.Stop.Dispose();
+            }
+        }
+    }
+
+    private static async Task<Bitmap?> LoadAndCacheAsync(
+        (string Url, int Width) key, string url, bool local, CancellationToken ct)
+    {
         Bitmap? bitmap = null;
         try
         {
+            ct.ThrowIfCancellationRequested();
             bitmap = local
-                ? Decode(await ReadFileAsync(url, ct).ConfigureAwait(false), decodeWidth)
-                : await DecodeAsync(url, decodeWidth, ct).ConfigureAwait(false);
+                ? Decode(await ReadFileAsync(url, ct).ConfigureAwait(false), key.Width)
+                : await DecodeAsync(url, key.Width, ct).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
@@ -105,6 +161,11 @@ public static class ImageSourceLoader
 
         lock (s_cache)
         {
+            if (ct.IsCancellationRequested)
+            {
+                bitmap.Dispose();
+                return null;
+            }
             if (s_cache.TryGetValue(key, out var raced))
             {
                 bitmap.Dispose();
@@ -204,9 +265,7 @@ public static class ImageSourceLoader
             }
         }
 
-        // A cache hit bypasses the asynchronous download, so decode off the UI thread.
-        return await Task.Run(() => Decode(source, decodeWidth), ct)
-            .ConfigureAwait(false);
+        return Decode(source, decodeWidth);
     }
 
     private static byte[]? FindRemoteSource(string url)
@@ -254,6 +313,7 @@ public static class ImageSourceLoader
         using (var codec = SKCodec.Create(probe))
         {
             if (codec is null || !ValidSize(codec.Info.Width, codec.Info.Height)) return null;
+            if (decodeWidth >= codec.Info.Width) decodeWidth = 0;
             if (decodeWidth > 0 && !ValidSize(decodeWidth,
                 Math.Max(1, ((long)decodeWidth * codec.Info.Height + codec.Info.Width - 1) / codec.Info.Width))) return null;
         }
@@ -303,7 +363,7 @@ public static class ImageSourceLoader
         return false;
     }
 
-    private static bool IsRemote(string url) =>
+    internal static bool IsRemote(string url) =>
         url.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
         || url.StartsWith("http://", StringComparison.OrdinalIgnoreCase);
 

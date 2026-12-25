@@ -18,6 +18,30 @@ public sealed partial class ChatViewModel
     internal bool HasUnsavedMessages(string conversationId) =>
         _unsavedMessages.Values.Any(message => message.ConversationId == conversationId);
 
+    private static string? AppendToolResultToRetryMeta(string? metaJson, string html)
+    {
+        if (string.IsNullOrWhiteSpace(metaJson)) return metaJson;
+        try
+        {
+            if (JsonNode.Parse(metaJson) is not JsonObject meta
+                || meta["retry"] is not JsonObject retry
+                || retry["attempts"] is not JsonArray attempts
+                || attempts.Count == 0)
+            {
+                return metaJson;
+            }
+            var current = retry["current"]?.GetValue<int>() ?? (attempts.Count - 1);
+            if (current < 0 || current >= attempts.Count) current = attempts.Count - 1;
+            if (attempts[current] is JsonObject attempt && attempt["content"]?.GetValue<string>() is { } content)
+            {
+                attempt["content"] = content + "\n\n" + html;
+                return meta.ToJsonString(MessageMetaJson);
+            }
+        }
+        catch (JsonException) { }
+        return metaJson;
+    }
+
     private void WriteMessage(string messageId, MessagePersistenceSnapshot snapshot)
     {
         var initial = snapshot.InitialRow ?? _unsavedMessages.GetValueOrDefault(messageId)?.InitialRow;

@@ -21,6 +21,9 @@ public partial class SidebarView : UserControl
 
     private ConversationListViewModel? _vm;
     private bool _syncing;
+    private readonly List<int> _headingIndices = [];
+    private bool _headingsDirty = true;
+    private bool _pinQueued;
 
     public event EventHandler? SlidesLibraryRequested;
 
@@ -70,8 +73,17 @@ public partial class SidebarView : UserControl
     private void OnProjectMore(object? sender, RoutedEventArgs e)
     {
         e.Handled = true;
-        var row = (sender as Control)?.GetVisualAncestors().OfType<Button>().First();
-        row?.ContextMenu?.Open(row);
+        if (sender is not Control trigger) return;
+        var row = trigger.GetVisualAncestors().OfType<Button>().FirstOrDefault();
+        row?.ContextFlyout?.ShowAt(trigger);
+    }
+
+    private void OnProjectMenuOpening(object? sender, EventArgs e)
+    {
+        if (sender is not MenuFlyout menu) return;
+        var project = (menu.Target?.DataContext as SidebarProject)?.Project;
+        foreach (var item in menu.Items.OfType<MenuItem>())
+            item.Tag = project;
     }
 
     private void OnPickSource(object? sender, RoutedEventArgs e)
@@ -80,9 +92,11 @@ public partial class SidebarView : UserControl
         var menu = new MenuFlyout { Placement = PlacementMode.BottomEdgeAlignedRight };
         foreach (var source in Enum.GetValues<ConversationSource>())
         {
+            var count = vm.CountOf(source);
+            if (source != ConversationSource.All && count == 0 && source != vm.Source) continue;
             var item = new MenuItem
             {
-                Header = $"{SidebarSection.LabelOf(source)}（{vm.CountOf(source)}）",
+                Header = $"{SidebarSection.LabelOf(source)}（{count}）",
                 ToggleType = MenuItemToggleType.Radio,
                 IsChecked = source == vm.Source,
             };
@@ -115,7 +129,8 @@ public partial class SidebarView : UserControl
     }
 
     private static ProjectItemViewModel? ProjectOf(object? sender) =>
-        ((sender as Control)?.DataContext as SidebarProject)?.Project;
+        (sender as Control)?.Tag as ProjectItemViewModel
+        ?? ((sender as Control)?.DataContext as SidebarProject)?.Project;
 
     // ---- rows --------------------------------------------------------------
 
@@ -167,33 +182,55 @@ public partial class SidebarView : UserControl
     private void PinHeadings()
     {
         var rows = PART_List.Items;
-        var tops = PART_List.GetRealizedContainers()
-            .Select(container => (Index: PART_List.IndexFromContainer(container),
-                Top: container.TranslatePoint(default, PART_List)?.Y ?? 0))
-            .Where(row => row.Index >= 0 && row.Index < rows.Count)
-            .OrderBy(row => row.Index)
-            .ToArray();
+        if (_headingsDirty)
+        {
+            _headingsDirty = false;
+            _headingIndices.Clear();
+            for (var i = 0; i < rows.Count; i++)
+                if (rows[i] is SidebarSection or SidebarDay) _headingIndices.Add(i);
+        }
 
-        var section = Pin<SidebarSection>(PART_StickySection, 0, SectionHeight);
-        Pin<SidebarDay>(PART_StickyDay, section is null ? 0 : SectionHeight, DayHeight);
+        // The realized containers need not be ordered. Find the first row
+        // below each sticky line without sorting or walking the entire history.
+        var belowSection = int.MaxValue;
+        var belowDay = int.MaxValue;
+        var end = 0;
+        foreach (var container in PART_List.GetRealizedContainers())
+        {
+            var index = PART_List.IndexFromContainer(container);
+            if (index < 0 || index >= rows.Count) continue;
+            var top = container.TranslatePoint(default, PART_List)?.Y ?? 0;
+            if (top > 0.5) belowSection = Math.Min(belowSection, index);
+            if (top > SectionHeight + 0.5) belowDay = Math.Min(belowDay, index);
+            end = Math.Max(end, index + 1);
+        }
 
-        T? Pin<T>(Border host, double line, double height) where T : class
+        var section = Pin<SidebarSection>(PART_StickySection, belowSection, 0, SectionHeight);
+        Pin<SidebarDay>(PART_StickyDay, section ? belowDay : belowSection, section ? SectionHeight : 0, DayHeight);
+
+        bool Pin<T>(Border host, int below, double line, double height) where T : class
         {
             T? current = null;
-            var below = Array.FindIndex(tops, row => row.Top > line + 0.5);
-            var last = tops.Length == 0 ? -1 : below < 0 ? tops[^1].Index : tops[below].Index - 1;
-            for (var i = last; i >= 0 && current is null; i--)
+            var shift = 0d;
+            foreach (var index in _headingIndices)
             {
-                current = rows[i] as T;
-                if (rows[i] is SidebarSection) break;
+                if (index >= end) break;
+                if (index < below)
+                {
+                    if (rows[index] is SidebarSection or T) current = rows[index] as T;
+                }
+                else if (rows[index] is T && TopOf(index) is { } next)
+                {
+                    shift = Math.Min(0, next - line - height);
+                    break;
+                }
             }
-
-            var next = below < 0 ? 0 : tops.Skip(below).FirstOrDefault(row => rows[row.Index] is T).Top;
-            var shift = next > 0 ? Math.Min(0, next - line - height) : 0;
             host.IsVisible = current is not null;
             ((ContentControl)host.Child!).Content = current;
-            host.RenderTransform = shift < 0 ? new TranslateTransform(0, shift) : null;
-            return current;
+            if (shift == 0) host.RenderTransform = null;
+            else if (host.RenderTransform is TranslateTransform move) move.Y = shift;
+            else host.RenderTransform = new TranslateTransform(0, shift);
+            return current is not null;
         }
     }
 
@@ -242,6 +279,7 @@ public partial class SidebarView : UserControl
             _vm.Rows.CollectionChanged -= OnRowsChanged;
         }
         _vm = vm;
+        _headingsDirty = true;
         if (_vm is null) return;
 
         _vm.PropertyChanged += OnVmPropertyChanged;
@@ -257,8 +295,17 @@ public partial class SidebarView : UserControl
     }
 
     // Rows can change places without the list growing or scrolling.
-    private void OnRowsChanged(object? sender, EventArgs e) =>
-        Dispatcher.UIThread.Post(PinHeadings, DispatcherPriority.Loaded);
+    private void OnRowsChanged(object? sender, EventArgs e)
+    {
+        _headingsDirty = true;
+        if (_pinQueued) return;
+        _pinQueued = true;
+        Dispatcher.UIThread.Post(() =>
+        {
+            _pinQueued = false;
+            PinHeadings();
+        }, DispatcherPriority.Loaded);
+    }
 
     private void OnQueryApplied(object? sender, EventArgs e)
     {
@@ -304,15 +351,14 @@ public partial class SidebarView : UserControl
             _vm.DeleteConversationCommand.Execute(id);
     }
 
-    private void OnConversationMenuOpened(object? sender, RoutedEventArgs e)
+    private void OnConversationMenuOpening(object? sender, EventArgs e)
     {
-        if (sender is not ContextMenu menu) return;
+        if (sender is not MenuFlyout menu) return;
 
         var actions = menu.Items.OfType<MenuItem>().ToArray();
         if (actions.Length != 2) return;
 
-        var item = menu.DataContext as ConversationListItem
-                   ?? menu.PlacementTarget?.DataContext as ConversationListItem;
+        var item = menu.Target?.DataContext as ConversationListItem;
         actions[0].Tag = item?.Id;
         actions[0].IsEnabled = item is not null && FolderOf(item) is not null;
         actions[1].Tag = item?.Id;

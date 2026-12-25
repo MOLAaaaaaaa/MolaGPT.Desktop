@@ -69,6 +69,7 @@ public partial class SettingsWindow : MolaContentWindow
     /// <summary>Nav item → page, read from each item's <c>Tag</c> (the page's
     /// name). Group headings carry no tag and so never resolve to a page.</summary>
     private readonly Dictionary<ListBoxItem, StackPanel> _navPages = [];
+    private StackPanel? _activePage;
     private readonly List<Border> _newBadges = [];
     private readonly ObservableCollection<ModelRow> _providerModels = [];
     private readonly ObservableCollection<HeaderRow> _providerHeaders = [];
@@ -239,13 +240,31 @@ public partial class SettingsWindow : MolaContentWindow
 
         PART_Nav.SelectedItem = _settings.ShowAccountFeatures ? PART_AccountNav : PART_AppearanceNav;
         PART_Nav.SelectionChanged += (_, _) => ShowSelectedPage();
+        PropertyChanged += (_, e) =>
+        {
+            if (e.Property == IsVisibleProperty || e.Property == WindowStateProperty)
+                SyncPageActivity();
+        };
+        _browserBridge.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(BrowserBridgeStatusViewModel.IsWarn))
+                _browserRefreshTimer.IsEnabled = IsPageActive(PAGE_Browser) && _browserBridge.IsWarn;
+        };
         RefreshAccountUi();
 
-        Closing += (_, _) =>
+        Closing += (_, e) =>
         {
             PersistEditingPersona();
             // Edits wait a moment before they apply; closing must not drop the last one.
             _settings.NetworkProxy?.Flush();
+
+            if (KeepAliveOnClose
+                && e.CloseReason is WindowCloseReason.WindowClosing or WindowCloseReason.Undefined)
+            {
+                _settings.AbandonVoiceKeyVerification();
+                e.Cancel = true;
+                Hide();
+            }
         };
 
         Opened += (_, _) =>
@@ -255,7 +274,7 @@ public partial class SettingsWindow : MolaContentWindow
         };
         Activated += (_, _) =>
         {
-            _ = RefreshRuntimeStatusAsync();
+            if (IsPageActive(PAGE_Sandbox)) _ = RefreshRuntimeStatusAsync();
         };
 
         PropertyChangedEventHandler settingsChanged = (_, args) =>
@@ -288,8 +307,10 @@ public partial class SettingsWindow : MolaContentWindow
         };
         EventHandler<ComputerUseActivityEntry> computerUseActivityRecorded = (_, _) =>
         {
-            if (HasPageContent(PAGE_ComputerUse) && PAGE_ComputerUse.IsVisible)
-                Avalonia.Threading.Dispatcher.UIThread.Post(RefreshComputerUseActivity);
+            Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+            {
+                if (IsPageActive(PAGE_ComputerUse)) RefreshComputerUseActivity();
+            });
         };
         EventHandler searchChanged = (_, _) => UpdateSearchStatusHint();
         EventHandler providersChanged = (_, _) =>
@@ -305,6 +326,7 @@ public partial class SettingsWindow : MolaContentWindow
         Closed += (_, _) =>
         {
             _settings.AbandonVoiceKeyVerification();
+            _agentStatus?.SetPageVisible(false);
             _browserRefreshTimer.Stop();
             _settings.PropertyChanged -= settingsChanged;
             if (_computerUseStatus is not null) _computerUseStatus.PropertyChanged -= computerUseStatusChanged;
@@ -356,8 +378,23 @@ public partial class SettingsWindow : MolaContentWindow
     public event EventHandler? AccountRequested;
     public event EventHandler? SupportRequested;
 
-    // Search builds hidden pages too. Keep the badge for this window, but clear
-    // the navigation dot only when the entry is actually in view.
+    internal bool KeepAliveOnClose { get; set; }
+
+    internal void PrepareReopen(bool refreshCurrentPage)
+    {
+        _storageScan = null;
+        if (!string.IsNullOrEmpty(PART_SettingsSearch.Text))
+            PART_SettingsSearch.Text = string.Empty;
+        if (refreshCurrentPage) ShowSelectedPage();
+    }
+
+    internal void ReleaseCachedWindow()
+    {
+        KeepAliveOnClose = false;
+        Close();
+    }
+
+    // Building a page before Show does not mean its entries have been seen.
     private void TrackNewFeature(StackPanel page, string badgeName, Action markSeen, Control? entry = null)
     {
         var badge = PagePart<Border>(page, badgeName);
@@ -609,8 +646,11 @@ public partial class SettingsWindow : MolaContentWindow
         // A group heading has no page; leave the current one up.
         if (PART_Nav.SelectedItem is not ListBoxItem item || !_navPages.TryGetValue(item, out var page)) return;
 
+        var switched = _activePage is not null && !ReferenceEquals(_activePage, page);
+        _activePage = page;
         EnsurePageContent(page);
         foreach (var other in _navPages.Values) other.IsVisible = other == page;
+        if (switched) PageEntranceMotion.Play(page);
         // The rail scrolls at the default height. A page opened from elsewhere —
         // a search hit, 「去设置」, the Agent entry — should show where it sits.
         Avalonia.Threading.Dispatcher.UIThread.Post(
@@ -620,9 +660,9 @@ public partial class SettingsWindow : MolaContentWindow
         if (page == PAGE_Providers) RefreshProviders();
         if (page == PAGE_Search) UpdateSearchStatusHint();
         if (page == PAGE_Account) RefreshAccountUi();
-        if (page == PAGE_Storage) _ = RefreshStorageAsync();
+        if (page == PAGE_Storage && page.IsEnabled) _ = RefreshStorageAsync();
         if (page == PAGE_Sandbox) _ = RefreshRuntimeStatusAsync();
-        if (page == PAGE_Agent && _agentStatus is not null) _ = _agentStatus.LoadAsync();
+        SyncPageActivity();
         if (page == PAGE_Memory)
         {
             _memoryPage?.Refresh();
@@ -632,7 +672,6 @@ public partial class SettingsWindow : MolaContentWindow
         }
         // Opening the page is the question "does this work" — answer it without
         // making the user press 检测 first.
-        _browserRefreshTimer.IsEnabled = page == PAGE_Browser;
         if (page == PAGE_Browser)
         {
             _ = _browserBridge.CheckAsync();
@@ -644,6 +683,17 @@ public partial class SettingsWindow : MolaContentWindow
             PART_ComputerUseToggleCard.IsEnabled = _computerUseStatus?.CanToggleEnabled ?? false;
             RefreshComputerUseActivity();
         }
+    }
+
+    private bool IsPageActive(StackPanel page) =>
+        IsVisible && WindowState != WindowState.Minimized && _activePage == page;
+
+    private void SyncPageActivity()
+    {
+        _agentStatus?.SetPageVisible(IsPageActive(PAGE_Agent));
+        _browserRefreshTimer.IsEnabled = IsPageActive(PAGE_Browser) && _browserBridge.IsWarn;
+        if (IsPageActive(PAGE_Account) && _displayedCredits is not null) UpdateCreditsRefresh();
+        else _creditsRefreshTimer.Stop();
     }
 
     /// <summary>Scrolls the rail just far enough to show <paramref name="item"/>.
@@ -1157,7 +1207,7 @@ public partial class SettingsWindow : MolaContentWindow
                 PART_ProviderImageEditPath.Text = string.IsNullOrWhiteSpace(existing.ImageEditPath)
                     ? "v1/images/edits"
                     : existing.ImageEditPath;
-                PART_ProviderImageChatPath.Text = existing.ImageChatPath ?? ImageApiFormat.DefaultChatPath(existing.Type);
+                PART_ProviderImageChatPath.Text = existing.ImageChatPath ?? ImageApiFormat.DefaultChatPath(existing.Type, existing.BaseUrl);
 
                 foreach (var model in existing.Models) _providerModels.Add(CreateModelRow(model));
                 foreach (var header in existing.CustomHeaders ?? [])
@@ -1705,7 +1755,7 @@ public partial class SettingsWindow : MolaContentWindow
         PART_ProviderImageEditPath.Text = string.IsNullOrWhiteSpace(preset.ImageEditPath)
             ? "v1/images/edits"
             : preset.ImageEditPath;
-        PART_ProviderImageChatPath.Text = preset.ImageChatPath ?? ImageApiFormat.DefaultChatPath(preset.Type);
+        PART_ProviderImageChatPath.Text = preset.ImageChatPath ?? ImageApiFormat.DefaultChatPath(preset.Type, preset.BaseUrl);
     }
 
     private static int ProviderTypeIndex(string? type)
@@ -1852,11 +1902,16 @@ public partial class SettingsWindow : MolaContentWindow
         var current = PART_ProviderApiPath.Text?.Trim() ?? string.Empty;
         if (current.Length == 0 || known.Contains(current, StringComparer.OrdinalIgnoreCase))
             PART_ProviderApiPath.Text = ProviderConnection.DefaultApiPath(_editingProviderPurpose, EditingProviderType, PART_ProviderBaseUrl.Text);
-        var chatPath = PART_ProviderImageChatPath.Text?.Trim() ?? string.Empty;
-        if (chatPath.Length == 0 || chatPath is "v1/chat/completions" or "models/{model}:generateContent")
-            PART_ProviderImageChatPath.Text = ImageApiFormat.DefaultChatPath(EditingProviderType);
+        UpdateDefaultImageChatPath();
         UpdateProviderPurposeUi();
         UpdateProviderEndpointPreview();
+    }
+
+    private void UpdateDefaultImageChatPath()
+    {
+        var chatPath = PART_ProviderImageChatPath.Text?.Trim() ?? string.Empty;
+        if (chatPath.Length == 0 || chatPath is "v1/chat/completions" or "models/{model}:generateContent" or "v1beta/models/{model}:generateContent")
+            PART_ProviderImageChatPath.Text = ImageApiFormat.DefaultChatPath(EditingProviderType, PART_ProviderBaseUrl.Text);
     }
 
     private void OnProviderImageFormatChanged(object? sender, SelectionChangedEventArgs e)
@@ -1913,7 +1968,7 @@ public partial class SettingsWindow : MolaContentWindow
             return;
         }
 
-        var chat = Join(PART_ProviderImageChatPath.Text, ImageApiFormat.DefaultChatPath(EditingProviderType));
+        var chat = Join(PART_ProviderImageChatPath.Text, ImageApiFormat.DefaultChatPath(EditingProviderType, baseUrl));
         if (EditingProviderType == "gemini") PART_ProviderEndpointPreview.Text = "请求地址：" + chat;
         else PART_ProviderEndpointPreview.Text = "图像地址：" + Join(PART_ProviderApiPath.Text, ImageApiFormat.DefaultImagesPath(baseUrl))
             + "\n对话地址：" + chat;

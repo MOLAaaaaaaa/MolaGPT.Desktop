@@ -577,6 +577,19 @@
     <Setter Property="BorderBrush" Value="{DynamicResource Brush.Primary.Border}" />
   </Style>
 
+  <Style Selector="Button.hintchip:not(.liftable)">
+    <Setter Property="RenderTransform" Value="scale(1)" />
+    <Setter Property="Transitions">
+      <Transitions>
+        <TransformOperationsTransition Property="RenderTransform" Duration="0:0:0.09" Easing="CubicEaseOut" />
+        <BrushTransition Property="Foreground" Duration="0:0:0.13" Easing="CubicEaseOut" />
+      </Transitions>
+    </Setter>
+  </Style>
+  <Style Selector="Button.hintchip:not(.liftable):pressed">
+    <Setter Property="RenderTransform" Value="scale(0.975)" />
+  </Style>
+
   <!-- ============================== ToolChip ============================ -->
   <!-- ToolToggleButton / ToolPlainButton: 30 high, radius 10, Font.Cjk 12
        Medium, brand tint when checked.
@@ -597,6 +610,16 @@
     <Setter Property="FontFamily" Value="{DynamicResource Font.Cjk}" />
     <Setter Property="FontSize" Value="12" />
     <Setter Property="FontWeight" Value="Medium" />
+    <Setter Property="RenderTransform" Value="scale(1)" />
+    <Setter Property="Transitions">
+      <Transitions>
+        <TransformOperationsTransition Property="RenderTransform" Duration="0:0:0.09" Easing="CubicEaseOut" />
+        <BrushTransition Property="Foreground" Duration="0:0:0.13" Easing="CubicEaseOut" />
+      </Transitions>
+    </Setter>
+  </Style>
+  <Style Selector=":is(Button).toolchip:pressed">
+    <Setter Property="RenderTransform" Value="scale(0.975)" />
   </Style>
   <Style Selector=":is(Button).toolchip:pointerover /template/ Border#PART_Root">
     <Setter Property="Background" Value="{DynamicResource Brush.Bg.HoverOverlay}" />
@@ -716,6 +739,13 @@
     <Setter Property="MinHeight" Value="34" />
     <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Primary}" />
     <Setter Property="FontSize" Value="{DynamicResource Font.Size.Body}" />
+    <Setter Property="RenderTransform" Value="scale(1)" />
+    <Setter Property="Transitions">
+      <Transitions>
+        <TransformOperationsTransition Property="RenderTransform" Duration="0:0:0.09" Easing="CubicEaseOut" />
+        <BrushTransition Property="Foreground" Duration="0:0:0.13" Easing="CubicEaseOut" />
+      </Transitions>
+    </Setter>
   </Style>
 
   <Style Selector="Button.pillprimary, Button.primary">
@@ -724,14 +754,31 @@
     <Setter Property="Background" Value="{DynamicResource Brush.Primary}" />
     <Setter Property="Foreground" Value="{DynamicResource Brush.Text.OnPrimary}" />
     <Setter Property="CornerRadius" Value="{DynamicResource Radius.Sm}" />
-    <Setter Property="FontWeight" Value="SemiBold" />
+    <Setter Property="FontWeight" Value="Medium" />
+    <Setter Property="RenderTransform" Value="scale(1)" />
+    <Setter Property="Transitions">
+      <Transitions>
+        <TransformOperationsTransition Property="RenderTransform" Duration="0:0:0.09" Easing="CubicEaseOut" />
+        <BrushTransition Property="Foreground" Duration="0:0:0.13" Easing="CubicEaseOut" />
+      </Transitions>
+    </Setter>
   </Style>
   <Style Selector="Button.pillprimary:pointerover /template/ Border#PART_Root,
                    Button.primary:pointerover /template/ Border#PART_Root">
     <Setter Property="Background" Value="{DynamicResource Brush.Primary.Hover}" />
   </Style>
+  <Style Selector="Button.pillprimary:pressed /template/ Border#PART_Root,
+                   Button.primary:pressed /template/ Border#PART_Root">
+    <Setter Property="Background" Value="{DynamicResource Brush.Primary.Active}" />
+  </Style>
+  <Style Selector="Button.pillprimary:pressed, Button.primary:pressed, Button.outline:pressed">
+    <Setter Property="RenderTransform" Value="scale(0.975)" />
+  </Style>
   <Style Selector="Button.outline:pointerover /template/ Border#PART_Root">
     <Setter Property="Background" Value="{DynamicResource Brush.Bg.Tertiary}" />
+  </Style>
+  <Style Selector="Button.outline:pressed /template/ Border#PART_Root">
+    <Setter Property="Background" Value="{DynamicResource Brush.Bg.Secondary}" />
   </Style>
 
   <!-- ============================= form field =========================== -->
@@ -794,6 +841,46 @@
   </Style>
   <Style Selector="Border.searchbox:focus-within">
     <Setter Property="BorderBrush" Value="{DynamicResource Brush.Primary.Border}" />
+  </Style>
+
+  <!-- Text segments that switch what a window shows below them. -->
+  <Style Selector="Border.segtrack">
+    <Setter Property="Background" Value="{DynamicResource Brush.Bg.Tertiary}" />
+    <Setter Property="CornerRadius" Value="{DynamicResource Radius.Sm}" />
+    <Setter Property="Padding" Value="3" />
+  </Style>
+  <Style Selector="Button.segtab">
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="BorderBrush" Value="Transparent" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Secondary}" />
+    <Setter Property="CornerRadius" Value="{DynamicResource Radius.Xs}" />
+    <Setter Property="Padding" Value="12,0" />
+    <Setter Property="Height" Value="28" />
+    <Setter Property="MinHeight" Value="28" />
+    <Setter Property="FontSize" Value="12.5" />
+    <Setter Property="FontWeight" Value="Medium" />
+  </Style>
+  <Style Selector="Button.segtab:pointerover">
+    <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Primary}" />
+  </Style>
+  <Style Selector="Button.segtab.active">
+    <Setter Property="Background" Value="{DynamicResource Brush.Bg.Primary}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border.Subtle}" />
+    <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Primary}" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+  </Style>
+  <Style Selector="Button.segtab TextBlock">
+    <Setter Property="FontSize" Value="12.5" />
+    <Setter Property="TextWrapping" Value="NoWrap" />
+    <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Secondary}" />
+  </Style>
+  <Style Selector="Button.segtab:pointerover TextBlock">
+    <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Primary}" />
+  </Style>
+  <Style Selector="Button.segtab.active TextBlock">
+    <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Primary}" />
+    <Setter Property="FontWeight" Value="SemiBold" />
   </Style>
 
   <!-- ======================== dialog tabs / lists ======================= -->
@@ -883,6 +970,13 @@
     <Setter Property="HorizontalAlignment" Value="Center" />
     <Setter Property="VerticalAlignment" Value="Center" />
     <Setter Property="MaxWidth" Value="340" />
+  </Style>
+
+  <!-- The group owns one shimmer clock and mask for all its bars. -->
+  <Style Selector="Border.skeleton">
+    <Setter Property="Background" Value="{DynamicResource Brush.Bg.Tertiary}" />
+    <Setter Property="CornerRadius" Value="{DynamicResource Radius.Sm}" />
+    <Setter Property="IsHitTestVisible" Value="False" />
   </Style>
 
   <!-- ======================= mode switcher segment ====================== -->

@@ -108,7 +108,29 @@ public sealed class TranscriptSource : ObservableCollection<TranscriptRow>, IDis
             foreach (MessageViewModel message in e.OldItems) RemoveMessage(message);
         }
 
-        if (e.NewItems is { Count: > 0 })
+        if (e.NewItems is { Count: > 1 } batch && e.NewStartingIndex == 0)
+        {
+            // Prepending history must preserve existing containers and the
+            // scroll anchor. Shift their positions only once for the page.
+            CheckReentrancy();
+            var rows = new List<TranscriptRow>();
+            var messages = batch.Cast<MessageViewModel>().ToArray();
+            _order.InsertRange(0, messages);
+            foreach (var message in messages)
+            {
+                var segment = new Segment { Start = rows.Count };
+                _segments.Add(message, segment);
+                Subscribe(message);
+                segment.Rows = Build(message, segment);
+                rows.AddRange(segment.Rows);
+            }
+            ShiftFrom(messages.Length, rows.Count);
+            ((List<TranscriptRow>)Items).InsertRange(0, rows);
+            OnPropertyChanged(new PropertyChangedEventArgs(nameof(Count)));
+            OnPropertyChanged(new PropertyChangedEventArgs("Item[]"));
+            OnCollectionChanged(new NotifyCollectionChangedEventArgs(NotifyCollectionChangedAction.Add, rows, 0));
+        }
+        else if (e.NewItems is { Count: > 0 })
         {
             var index = e.NewStartingIndex;
             foreach (MessageViewModel message in e.NewItems)

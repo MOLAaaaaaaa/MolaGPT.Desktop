@@ -176,4 +176,17 @@
   <ItemGroup>
     <EmbeddedResource Include="Rendering/Visuals/mola-icons.txt" LogicalName="mola-icons.txt" />
   </ItemGroup>
+
+  <!-- Index the labels at build time so a search doesn't construct every settings page. -->
+  <Target Name="BuildSettingsSearchIndex" BeforeTargets="PrepareResources;AssignTargetPaths"
+          DependsOnTargets="PrepareForBuild"
+          Inputs="Views/SettingsWindow.axaml;Views/SettingsSearch.xslt"
+          Outputs="$(IntermediateOutputPath)SettingsSearch.xml">
+    <XslTransformation XmlInputPaths="Views/SettingsWindow.axaml" XslInputPath="Views/SettingsSearch.xslt"
+                       OutputPaths="$(IntermediateOutputPath)SettingsSearch.xml" />
+    <ItemGroup>
+      <EmbeddedResource Include="$(IntermediateOutputPath)SettingsSearch.xml" LogicalName="SettingsSearch.xml" />
+      <FileWrites Include="$(IntermediateOutputPath)SettingsSearch.xml" />
+    </ItemGroup>
+  </Target>
 </Project>

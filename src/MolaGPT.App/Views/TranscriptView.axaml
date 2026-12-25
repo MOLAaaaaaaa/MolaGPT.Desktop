@@ -325,9 +325,7 @@
     <DataTemplate DataType="r:PendingRow">
       <Border Classes="pendingpill">
         <StackPanel Classes="inlinerow compact" Orientation="Horizontal" VerticalAlignment="Center">
-          <Ellipse Name="PART_Dot1" Classes="pendingdot" />
-          <Ellipse Name="PART_Dot2" Classes="pendingdot" />
-          <Ellipse Name="PART_Dot3" Classes="pendingdot" />
+          <r:PendingDots Width="30" Height="6" VerticalAlignment="Center" Fill="{DynamicResource Brush.Primary}" />
           <TextBlock Text="{Binding Message.PendingLabel}"
                      Margin="6,0,0,0"
                      FontSize="{DynamicResource Font.Size.Small}"
@@ -757,13 +755,13 @@
                   BringIntoViewOnFocusChange="False"
                   HorizontalScrollBarVisibility="Disabled"
                   VerticalScrollBarVisibility="Auto">
-      <ItemsControl Name="PART_Rows" MaxWidth="{DynamicResource Size.Chat.MaxWidth}" Background="Transparent">
+      <r:TranscriptItemsControl Name="PART_Rows" MaxWidth="{DynamicResource Size.Chat.MaxWidth}" Background="Transparent">
         <ItemsControl.ItemsPanel>
           <ItemsPanelTemplate>
             <r:StableVirtualizingStackPanel />
           </ItemsPanelTemplate>
         </ItemsControl.ItemsPanel>
-      </ItemsControl>
+      </r:TranscriptItemsControl>
     </ScrollViewer>
 
     <!-- Welcome overlay, kept outside the scroller so its presence never
@@ -896,24 +894,18 @@
       </Border>
     </Canvas>
 
-    <!-- Conversation-load indicator. A large conversation takes a moment to
-         materialize, and without this the card is simply blank — which reads as
-         a hang. No dimming backdrop: it caused a flash on fast loads. -->
-    <Border Name="PART_LoadingPill"
-            ZIndex="60"
-            IsVisible="False"
-            HorizontalAlignment="Center" VerticalAlignment="Center"
-            Background="{DynamicResource Brush.Bg.Elevated}"
-            BorderBrush="{DynamicResource Brush.Border}"
-            BorderThickness="1"
-            CornerRadius="{DynamicResource Radius.Pill}"
-            Padding="22,13"
-            BoxShadow="0 3 22 0 #3D000000">
-      <StackPanel Classes="inlinerow" Orientation="Horizontal" Spacing="11">
-        <r:RingSpinner Width="18" Height="18" Thickness="2.5" VerticalAlignment="Center" />
-        <TextBlock Text="正在打开对话…" FontSize="{DynamicResource Font.Size.Small}"
-                   TextWrapping="NoWrap"
-                   Foreground="{DynamicResource Brush.Text.Secondary}" />
+    <Border Name="PART_LoadingSkeleton" IsVisible="False" IsHitTestVisible="False"
+            Margin="{Binding #PART_Scroll.Margin}" Padding="{Binding #PART_Scroll.Padding}"
+            ClipToBounds="True" AutomationProperties.Name="正在打开对话">
+      <StackPanel MaxWidth="{DynamicResource Size.Chat.MaxWidth}" VerticalAlignment="Top" Spacing="24"
+                  r:Shimmer.IsActive="True">
+        <Border Classes="skeleton" Width="220" Height="36" HorizontalAlignment="Right"
+                CornerRadius="{DynamicResource Radius.Md}" />
+        <Grid ColumnDefinitions="3*,2*" RowDefinitions="Auto,Auto,Auto" RowSpacing="12">
+          <Border Classes="skeleton" Grid.ColumnSpan="2" Height="14" />
+          <Border Classes="skeleton" Grid.Row="1" Grid.ColumnSpan="2" Margin="0,0,48,0" Height="14" />
+          <Border Classes="skeleton" Grid.Row="2" Height="14" />
+        </Grid>
       </StackPanel>
     </Border>
   </Panel>
@@ -1485,40 +1477,6 @@
       <Setter Property="CornerRadius" Value="{DynamicResource Radius.Pill}" />
       <Setter Property="Padding" Value="12,8" />
       <Setter Property="Margin" Value="0,0,0,8" />
-    </Style>
-    <Style Selector="Ellipse.pendingdot">
-      <Setter Property="Width" Value="6" />
-      <Setter Property="Height" Value="6" />
-      <Setter Property="Margin" Value="0,0,4,0" />
-      <Setter Property="Fill" Value="{DynamicResource Brush.Primary}" />
-      <Setter Property="Opacity" Value="0.28" />
-    </Style>
-    <Style Selector="Ellipse#PART_Dot1">
-      <Style.Animations>
-        <Animation Duration="0:0:1.2" IterationCount="Infinite" Easing="SineEaseInOut">
-          <KeyFrame Cue="0%"><Setter Property="Opacity" Value="0.28" /></KeyFrame>
-          <KeyFrame Cue="50%"><Setter Property="Opacity" Value="1" /></KeyFrame>
-          <KeyFrame Cue="100%"><Setter Property="Opacity" Value="0.28" /></KeyFrame>
-        </Animation>
-      </Style.Animations>
-    </Style>
-    <Style Selector="Ellipse#PART_Dot2">
-      <Style.Animations>
-        <Animation Duration="0:0:1.2" IterationCount="Infinite" Delay="0:0:0.15" Easing="SineEaseInOut">
-          <KeyFrame Cue="0%"><Setter Property="Opacity" Value="0.28" /></KeyFrame>
-          <KeyFrame Cue="50%"><Setter Property="Opacity" Value="1" /></KeyFrame>
-          <KeyFrame Cue="100%"><Setter Property="Opacity" Value="0.28" /></KeyFrame>
-        </Animation>
-      </Style.Animations>
-    </Style>
-    <Style Selector="Ellipse#PART_Dot3">
-      <Style.Animations>
-        <Animation Duration="0:0:1.2" IterationCount="Infinite" Delay="0:0:0.3" Easing="SineEaseInOut">
-          <KeyFrame Cue="0%"><Setter Property="Opacity" Value="0.28" /></KeyFrame>
-          <KeyFrame Cue="50%"><Setter Property="Opacity" Value="1" /></KeyFrame>
-          <KeyFrame Cue="100%"><Setter Property="Opacity" Value="0.28" /></KeyFrame>
-        </Animation>
-      </Style.Animations>
     </Style>
 
     <!-- HintChip: Bg.Tertiary, Radius.Md, Padding 14,6, Margin 0,0,8,8 -->

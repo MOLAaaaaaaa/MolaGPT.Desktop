@@ -115,7 +115,7 @@ public sealed class BackgroundStreamService
     public event EventHandler<string>? TaskEnded;
 
     public bool HasTask(string conversationId) => GetTask(conversationId) is not null;
-    public int ActiveTaskCount => _tasks.Values.Count(task => task.IsInFlight);
+    public int ActiveTaskCount => _tasks.IsEmpty ? 0 : _tasks.Values.Count(task => task.IsInFlight);
 
     public BackgroundStreamTask? GetTask(string conversationId) =>
         _tasks.TryGetValue(conversationId, out var task) && task.IsInFlight ? task : null;

@@ -56,7 +56,9 @@ public partial class App : Application
     private NotificationCenter? _notifications;
     private AppPowerModeCoordinator? _powerMode;
     private readonly List<IDisposable> _windowPowerSubscriptions = [];
-    private long _lastBackgroundTrimTicks;
+    private long? _lastBackgroundTrim;
+    private long? _lastBackgroundCollection;
+    private long _allocatedAtLastCollection;
     private long _lastForegroundReconcileTicks;
     private bool _refreshingCloudDetail;
     private bool _backgroundMode;
@@ -69,6 +71,7 @@ public partial class App : Application
     /// own; a real restore just waits this long before leaving background mode.</summary>
     private static readonly TimeSpan BackgroundSettleDelay = TimeSpan.FromSeconds(3);
     private static readonly TimeSpan BackgroundTrimCooldown = TimeSpan.FromMinutes(5);
+    private static readonly TimeSpan BackgroundCollectionCooldown = TimeSpan.FromMinutes(15);
 
     public override void Initialize() => AvaloniaXamlLoader.Load(this);
 
@@ -579,6 +582,7 @@ public partial class App : Application
                 remoteLifetime.Cancel();
                 maintenanceLifetime.Cancel();
                 window.PropertyChanged -= OnMainWindowPropertyChanged;
+                window.ReleaseCachedViewsForShutdown();
                 if (_powerMode is { } pm) pm.EnteredBackgroundIdle -= OnPowerModeEnteredBackgroundIdle;
                 foreach (var sub in _windowPowerSubscriptions) sub.Dispose();
                 _windowPowerSubscriptions.Clear();
@@ -628,9 +632,24 @@ public partial class App : Application
             // Off the dispatcher: the sidebar read is the first thing that
             // touches SQLite, and doing it inline delays the first frame.
             _ = main.ConversationList.ReloadAsync();
+            _ = RunIdleJitWarmupAsync(maintenanceToken);
         }
 
         base.OnFrameworkInitializationCompleted();
+    }
+
+    private static async Task RunIdleJitWarmupAsync(CancellationToken ct)
+    {
+        try
+        {
+            await Task.Delay(TimeSpan.FromMilliseconds(900), ct).ConfigureAwait(false);
+            // Warm the cheap, synchronous render paths. Language grammars
+            // load on a worker only when a real code block asks for them.
+            _ = MolaGPT.Presentation.MessageDocumentParser.Parse("# t\n\n- a\n\n```csharp\nvar x = 1;\n```\n\n$x^2$", ct);
+            _ = Rendering.Tex.LatexNormalizer.Prepare("x^2 + y^2");
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        catch (Exception ex) { DiagnosticLog.Write("startup", "预热文本渲染失败：" + ex.Message); }
     }
 
     private static async Task RunAgentRuntimeUpdateAfterStorageAsync(
@@ -1252,18 +1271,33 @@ public partial class App : Application
 
         _pendingBackgroundTrim = false;
 
-        var now = DateTime.UtcNow.Ticks;
-        if (now - Interlocked.Read(ref _lastBackgroundTrimTicks) < BackgroundTrimCooldown.Ticks) return;
-        Interlocked.Exchange(ref _lastBackgroundTrimTicks, now);
+        var now = Stopwatch.GetTimestamp();
+        if (_lastBackgroundTrim is not { } lastTrim || Stopwatch.GetElapsedTime(lastTrim, now) >= BackgroundTrimCooldown)
+        {
+            _lastBackgroundTrim = now;
+            CodeHighlighter.TrimForBackground();
+            ImageSourceLoader.TrimForBackground();
+            if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime { MainWindow: MainWindow mainWindow })
+                mainWindow.TrimCachedViewsForBackground();
+            _ = TrimGraphicsForBackgroundAsync();
+        }
 
-        CodeHighlighter.TrimForBackground();
-        ImageSourceLoader.TrimForBackground();
-        _ = TrimGraphicsForBackgroundAsync();
+        // 每次进入后台只检查一次。分配量从上次主动回收开始累计，
+        // 闲置空间取最近一次 GC 的快照，普通缓存清理交给自然 GC。
+        if (_lastBackgroundCollection is { } last && Stopwatch.GetElapsedTime(last, now) < BackgroundCollectionCooldown)
+            return;
+        const long MiB = 1024 * 1024;
+        var allocated = GC.GetTotalAllocatedBytes();
+        if (allocated - _allocatedAtLastCollection < 64 * MiB) return;
+        var info = GC.GetGCMemoryInfo();
+        if (info.TotalCommittedBytes - (info.HeapSizeBytes - info.FragmentedBytes) < 24 * MiB) return;
 
-        // 每次切入后台最多执行一次，驻留后台期间不再重复，跨周期至少间隔 5 分钟。
+        _lastBackgroundCollection = now;
+        _allocatedAtLastCollection = allocated;
         var powerMode = _powerMode;
         _ = Task.Run(() =>
         {
+            if (_shuttingDown || System.Runtime.GCSettings.LatencyMode == System.Runtime.GCLatencyMode.NoGCRegion) return;
             if (powerMode is not null)
             {
                 if (expectedIdleGeneration is { } idleGen)

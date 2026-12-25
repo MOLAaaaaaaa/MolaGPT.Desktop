@@ -119,8 +119,8 @@ public sealed class ImageGenerationTool
         content.Add(new StringContent(options.Model!.Trim()), "model");
         content.Add(new StringContent(effectivePrompt), "prompt");
         content.Add(new StringContent("1"), "n");
-        if (!string.IsNullOrWhiteSpace(options.Size) && !string.Equals(options.Size, "auto", StringComparison.OrdinalIgnoreCase))
-            content.Add(new StringContent(options.Size.Trim()), "size");
+        if (NormalizeOpenAiSize(options.Model, options.Size) is { } editSize)
+            content.Add(new StringContent(editSize), "size");
 
         var imageContent = new ByteArrayContent(imageBytes);
         imageContent.Headers.ContentType = new MediaTypeHeaderValue(string.IsNullOrWhiteSpace(imageMime) ? "image/png" : imageMime);
@@ -282,46 +282,50 @@ public sealed class ImageGenerationTool
             ["prompt"] = prompt.Trim()
         };
         var size = options.Size.Trim();
+        var autoSize = IsAutoSize(size);
         var reference = inputImage is { Length: > 0 }
             ? $"data:{inputMime ?? "image/png"};base64,{Convert.ToBase64String(inputImage)}" : null;
         switch (ImagesDialectFor(options))
         {
             case ImagesDialect.OpenRouter:
                 body["n"] = 1;
-                if (ImagePromptComposer.AspectRatio(size) is { } ratio) body["aspect_ratio"] = ratio;
-                body["resolution"] = Resolution(size);
+                if (!autoSize)
+                {
+                    if (ImagePromptComposer.AspectRatio(size) is { } ratio) body["aspect_ratio"] = ratio;
+                    body["resolution"] = Resolution(size);
+                }
                 if (reference is not null) body["input_references"] = new[] { new { type = "image_url", image_url = new { url = reference } } };
                 break;
             case ImagesDialect.Xai:
                 body["n"] = 1;
-                if (ImagePromptComposer.AspectRatio(size) is { } xaiRatio) body["aspect_ratio"] = xaiRatio;
-                body["resolution"] = MaxEdge(size) >= 1600 ? "2k" : "1k";
+                if (!autoSize)
+                {
+                    if (ImagePromptComposer.AspectRatio(size) is { } xaiRatio) body["aspect_ratio"] = xaiRatio;
+                    body["resolution"] = MaxEdge(size) >= 1600 ? "2k" : "1k";
+                }
                 body["response_format"] = "b64_json";
                 if (reference is not null) body["image"] = new { type = "image_url", url = reference };
                 break;
             case ImagesDialect.Seedream:
-                body["size"] = SeedreamSize(size);
+                if (!autoSize) body["size"] = SeedreamSize(options.Model, size);
                 body["response_format"] = "b64_json";
                 body["watermark"] = false;
                 if (reference is not null) body["image"] = reference;
                 break;
             case ImagesDialect.SiliconFlow:
+                // Qwen-Image-Edit rejects image_size; every other model requires it.
                 if (options.Model?.Contains("qwen-image-edit", StringComparison.OrdinalIgnoreCase) != true)
-                    body["image_size"] = size;
-                if (reference is not null) body["image"] = reference;
-                break;
-            case ImagesDialect.RefsInBody:
-                body["n"] = 1;
-                body["size"] = size;
+                    body["image_size"] = autoSize ? "1024x1024" : size;
                 if (reference is not null) body["image"] = reference;
                 break;
             case ImagesDialect.Zhipu:
-                body["size"] = size;
+                if (!autoSize) body["size"] = size;
                 break;
             default:
                 body["n"] = 1;
-                body["size"] = size;
-                if (options.Model?.Contains("gpt-image", StringComparison.OrdinalIgnoreCase) != true)
+                if (NormalizeOpenAiSize(options.Model, size) is { } openAiSize)
+                    body["size"] = openAiSize;
+                if (!ImageModelNames.IsGptImage(options.Model))
                     body["response_format"] = "b64_json";
                 break;
         }
@@ -334,20 +338,51 @@ public sealed class ImageGenerationTool
         return body;
     }
 
-    private enum ImagesDialect { OpenAi, OpenRouter, Xai, Seedream, SiliconFlow, RefsInBody, Zhipu }
+    private enum ImagesDialect { OpenAi, OpenRouter, Xai, Seedream, SiliconFlow, Zhipu }
 
+    /// <summary>Official hosts use their vendor's dialect; relays get the standard OpenAI
+    /// /v1/images/{generations,edits}. Seedream is the exception: it has no edits endpoint and
+    /// takes reference images in the generation body's <c>image</c> field. New API drops files
+    /// uploaded to /images/edits and returns a plain text-to-image result.</summary>
     private static ImagesDialect ImagesDialectFor(ImageGenerationOptions options)
     {
         var host = Uri.TryCreate(options.BaseUrl, UriKind.Absolute, out var uri) ? uri.Host.ToLowerInvariant() : string.Empty;
-        var model = options.Model ?? string.Empty;
-        var id = model[(model.LastIndexOf('/') + 1)..].ToLowerInvariant();
         if (OpenRouterAttribution.IsOpenRouterHost(options.BaseUrl)) return ImagesDialect.OpenRouter;
         if (host.EndsWith("siliconflow.cn") || host.EndsWith("siliconflow.com")) return ImagesDialect.SiliconFlow;
-        if (host == "api.x.ai" || id.StartsWith("grok-imagine") || id.StartsWith("grok-2-image")) return ImagesDialect.Xai;
-        if (host.EndsWith("bigmodel.cn") || id.StartsWith("cogview") || id.StartsWith("glm-image")) return ImagesDialect.Zhipu;
-        if (host.EndsWith("volces.com") || id.Contains("seedream")) return ImagesDialect.Seedream;
-        return id.StartsWith("qwen-image") || id.StartsWith("wan2") || id.StartsWith("wanx")
-            ? ImagesDialect.RefsInBody : ImagesDialect.OpenAi;
+        if (host is "api.x.ai" or "api.grok.com") return ImagesDialect.Xai;
+        if (host.EndsWith("volces.com") || host.EndsWith("bytepluses.com") || ImageModelNames.IsSeedream(options.Model))
+            return ImagesDialect.Seedream;
+        if (host.EndsWith("bigmodel.cn") || host == "api.z.ai") return ImagesDialect.Zhipu;
+        return ImagesDialect.OpenAi;
+    }
+
+    private static bool IsAutoSize(string? size) =>
+        string.IsNullOrWhiteSpace(size) || string.Equals(size.Trim(), "auto", StringComparison.OrdinalIgnoreCase);
+
+    private static string? NormalizeOpenAiSize(string? model, string? size)
+    {
+        if (IsAutoSize(size)) return null;
+        var trimmed = size!.Trim();
+        // gpt-image-1.x only takes fixed sizes; gpt-image-2 and later accept any ratio up to 3:1.
+        if (ImageModelNames.IsGptImage1(model))
+        {
+            return trimmed switch
+            {
+                "1792x1024" => "1536x1024",
+                "1024x1792" => "1024x1536",
+                _ => trimmed
+            };
+        }
+        if (ImageModelNames.IsDallE3(model))
+        {
+            return trimmed switch
+            {
+                "1536x1024" => "1792x1024",
+                "1024x1536" => "1024x1792",
+                _ => trimmed
+            };
+        }
+        return trimmed;
     }
 
     private static (int Width, int Height)? Dimensions(string size)
@@ -361,9 +396,18 @@ public sealed class ImageGenerationTool
 
     private static string Resolution(string size) => MaxEdge(size) switch { >= 3000 => "4K", >= 1600 => "2K", _ => "1K" };
 
-    private static string SeedreamSize(string size)
+    /// <summary>Seedream 4.5 / 5.0 lite need at least 2560x1440 pixels and 5.0 Pro / Flash have
+    /// a ceiling; sizes outside the range are scaled at the same ratio.</summary>
+    private static string SeedreamSize(string? model, string size)
     {
-        if (Dimensions(size) is not { } d || (long)d.Width * d.Height >= 2560 * 1440) return size;
+        if (Dimensions(size) is not { } d) return size;
+        const long ceiling = 2048L * 2048;
+        if ((long)d.Width * d.Height > ceiling && ImageModelNames.IsSeedreamCapped(model))
+        {
+            var shrink = Math.Sqrt((double)ceiling / ((long)d.Width * d.Height));
+            return $"{(int)(d.Width * shrink / 16) * 16}x{(int)(d.Height * shrink / 16) * 16}";
+        }
+        if ((long)d.Width * d.Height >= 2560 * 1440) return size;
         var scale = Math.Sqrt(2560d * 1440 / ((long)d.Width * d.Height));
         return $"{(int)Math.Ceiling(d.Width * scale / 16) * 16}x{(int)Math.Ceiling(d.Height * scale / 16) * 16}";
     }
@@ -391,9 +435,12 @@ public sealed class ImageGenerationTool
         foreach (var item in data.EnumerateArray())
         {
             var revisedPrompt = ReadString(item, "revised_prompt");
-            if (ReadString(item, "b64_json") is { Length: > 0 } b64)
+            if (ReadString(item, "b64_json") is { Length: > 0 } b64
+                && TryDecodeDataUrl(b64, out var b64Bytes, out var b64Mime))
             {
-                images.Add(new GeneratedImage(Convert.FromBase64String(b64), ReadString(item, "media_type") ?? rootMime, revisedPrompt));
+                var mediaType = ReadString(item, "media_type")
+                    ?? (b64.StartsWith("data:", StringComparison.OrdinalIgnoreCase) ? b64Mime : rootMime);
+                images.Add(new GeneratedImage(b64Bytes, mediaType, revisedPrompt));
                 continue;
             }
 
@@ -457,14 +504,21 @@ public sealed class ImageGenerationTool
             ["modalities"] = new[] { "image", "text" },
             ["stream"] = false
         };
-        var imageConfig = new Dictionary<string, object>();
-        if (ImagePromptComposer.AspectRatio(options.Size) is { } ratio) imageConfig["aspect_ratio"] = ratio;
-        var openRouter = OpenRouterAttribution.IsOpenRouterHost(options.BaseUrl);
-        if (openRouter || options.Model?.Contains("gemini-2.5", StringComparison.OrdinalIgnoreCase) != true)
-            imageConfig["image_size"] = Resolution(options.Size);
-        body["image_config"] = imageConfig;
-        if (!openRouter)
-            body["extra_body"] = new { google = new { image_config = imageConfig } };
+        if (!IsAutoSize(options.Size))
+        {
+            var imageConfig = new Dictionary<string, object>();
+            if (ImagePromptComposer.AspectRatio(options.Size) is { } ratio) imageConfig["aspect_ratio"] = ratio;
+            var openRouter = OpenRouterAttribution.IsOpenRouterHost(options.BaseUrl);
+            if (openRouter || options.Model?.Contains("gemini-2.5", StringComparison.OrdinalIgnoreCase) != true)
+                imageConfig["image_size"] = Resolution(options.Size);
+            if (imageConfig.Count > 0)
+            {
+                body["image_config"] = imageConfig;
+                // Relays that forward to Gemini read only the extra_body form.
+                if (!openRouter)
+                    body["extra_body"] = new { google = new { image_config = imageConfig } };
+            }
+        }
 
         using var request = new HttpRequestMessage(HttpMethod.Post, endpoint)
         {
@@ -486,7 +540,7 @@ public sealed class ImageGenerationTool
     {
         var model = options.Model!.Trim();
         if (model.StartsWith("models/", StringComparison.OrdinalIgnoreCase)) model = model[7..];
-        var path = DefaultPath(options.ChatPath ?? options.GenerationPath, ImageApiFormat.DefaultChatPath("gemini"))
+        var path = DefaultPath(options.ChatPath ?? options.GenerationPath, ImageApiFormat.DefaultChatPath("gemini", options.BaseUrl))
             .Replace("{model}", Uri.EscapeDataString(model), StringComparison.Ordinal)
             .Replace(":streamGenerateContent", ":generateContent", StringComparison.Ordinal);
         var endpoint = NetworkSecurity.CombineEndpoint(options.BaseUrl!, path, "图像服务接入地址");
@@ -494,15 +548,23 @@ public sealed class ImageGenerationTool
         if (inputImage is { Length: > 0 })
             parts.Add(new { inlineData = new { mimeType = inputMime ?? "image/png", data = Convert.ToBase64String(inputImage) } });
         parts.Add(new { text = prompt.Trim() });
-        var imageConfig = new Dictionary<string, object>();
-        if (ImagePromptComposer.AspectRatio(options.Size) is { } ratio) imageConfig["aspectRatio"] = ratio;
-        if (!model.Contains("gemini-2.5", StringComparison.OrdinalIgnoreCase)) imageConfig["imageSize"] = Resolution(options.Size);
+        var generationConfig = new Dictionary<string, object>
+        {
+            ["responseModalities"] = new[] { "TEXT", "IMAGE" }
+        };
+        if (!IsAutoSize(options.Size))
+        {
+            var imageConfig = new Dictionary<string, object>();
+            if (ImagePromptComposer.AspectRatio(options.Size) is { } ratio) imageConfig["aspectRatio"] = ratio;
+            if (!model.Contains("gemini-2.5", StringComparison.OrdinalIgnoreCase)) imageConfig["imageSize"] = Resolution(options.Size);
+            if (imageConfig.Count > 0) generationConfig["imageConfig"] = imageConfig;
+        }
         using var request = new HttpRequestMessage(HttpMethod.Post, endpoint)
         {
             Content = JsonContent.Create(new
             {
                 contents = new[] { new { role = "user", parts } },
-                generationConfig = new { responseModalities = new[] { "TEXT", "IMAGE" }, imageConfig }
+                generationConfig
             })
         };
         ApplyHeaders(request, options);
@@ -585,8 +647,18 @@ public sealed class ImageGenerationTool
 
     private static void AddTextImages(string text, List<string> urls)
     {
-        foreach (Match match in Regex.Matches(text, @"!\[[^\]]*\]\(([^\s]+?)\)")) urls.Add(match.Groups[1].Value);
-        if (urls.Count == 0 && text.TrimStart().StartsWith("data:image/", StringComparison.OrdinalIgnoreCase)) urls.Add(text.Trim());
+        foreach (Match match in Regex.Matches(text, @"!\[[^\]]*\]\(\s*([^\s)]+)\s*\)")) urls.Add(match.Groups[1].Value);
+        foreach (Match match in Regex.Matches(text, @"<img\b[^>]*\bsrc\s*=\s*[""']([^""']+)[""']", RegexOptions.IgnoreCase))
+            urls.Add(match.Groups[1].Value);
+        if (urls.Count == 0)
+        {
+            var trimmed = text.Trim();
+            if (trimmed.StartsWith("data:image/", StringComparison.OrdinalIgnoreCase))
+                urls.Add(trimmed);
+            else if (Uri.TryCreate(trimmed, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https"
+                && Regex.IsMatch(uri.AbsolutePath, @"\.(?:png|jpe?g|webp|gif)$", RegexOptions.IgnoreCase))
+                urls.Add(trimmed);
+        }
     }
 
     private static bool TryDecodeDataUrl(string? url, out byte[] bytes, out string mimeType)

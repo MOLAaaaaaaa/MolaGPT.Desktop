@@ -148,12 +148,18 @@ public sealed partial class MessageViewModel : ObservableObject, IDisposable
             PendingDetail = "等待网络恢复";
             IsPending = true;
             _explicitStatusUntil = DateTimeOffset.MaxValue;
+            _pendingTimer?.Change(Timeout.Infinite, Timeout.Infinite);
         }
         else if (string.Equals(PendingLabel, "停止待确认", StringComparison.Ordinal))
         {
             _explicitStatusUntil = null;
             if (HasVisibleOutput || !IsStreaming)
                 StopPending();
+            else
+            {
+                _pendingStartedAt ??= DateTimeOffset.UtcNow;
+                UpdatePendingCopy();
+            }
         }
     }
 
@@ -228,6 +234,7 @@ public sealed partial class MessageViewModel : ObservableObject, IDisposable
             _ => MessageErrorAction.None
         }, error?.Message ?? string.Empty);
         RefreshErrorAction();
+        OnPropertyChanged(nameof(RequestError));
         OnPropertyChanged(nameof(IsAccountRestriction));
         OnPropertyChanged(nameof(ActionErrorButtonEnabled));
     }
@@ -740,6 +747,22 @@ public sealed partial class MessageViewModel : ObservableObject, IDisposable
         Content = text;
     }
 
+    /// <summary>追加服务端工具新卡片并同步更新当前重试版本；消息已释放时返回 false。</summary>
+    public bool AppendToolResult(string html)
+    {
+        if (_disposed) return false;
+        var next = FullContent + "\n\n" + html;
+        if (RetryAttempts is { Count: > 0 } attempts
+            && RetryCurrentIndex >= 0 && RetryCurrentIndex < attempts.Count)
+        {
+            var updated = attempts.ToArray();
+            updated[RetryCurrentIndex] = updated[RetryCurrentIndex] with { Content = next };
+            RetryAttempts = updated;
+        }
+        ReplaceContent(next);
+        return true;
+    }
+
     public void ApplyResponsePostProcessing(IReadOnlyList<ResponseRegexRule> rules, int startIndex = 0)
     {
         if (_disposed) return;
@@ -1141,16 +1164,10 @@ public sealed partial class MessageViewModel : ObservableObject, IDisposable
         _explicitStatusUntil = null;
         IsPending = true;
         UpdatePendingCopy();
-        _pendingTimer ??= new System.Threading.Timer(_ => PostUpdatePendingCopy(), null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
-        _pendingTimer.Change(TimeSpan.FromMilliseconds(650), TimeSpan.FromMilliseconds(650));
     }
 
     /// <summary>
-    /// How long an explicitly set status holds before the generic rotation takes
-    /// over again. Without this the rotation timer overwrites it within 650ms, so
-    /// "上传附件" / "启动 Agent 运行时" would flash by unread; with it the phase
-    /// stays legible, and a phase that outlives the window still falls back to
-    /// reassuring copy instead of a stale label.
+    /// Keep an explicit phase legible before returning to elapsed-time labels.
     /// </summary>
     private static readonly TimeSpan ExplicitStatusHold = TimeSpan.FromSeconds(4);
     private DateTimeOffset? _explicitStatusUntil;
@@ -1161,13 +1178,11 @@ public sealed partial class MessageViewModel : ObservableObject, IDisposable
         if (routes is { } value) IsRoutesPending = value;
         PendingLabel = label;
         PendingDetail = detail;
-        _explicitStatusUntil = DateTimeOffset.UtcNow + ExplicitStatusHold;
-        if (IsPending) return;
-
-        _pendingStartedAt = DateTimeOffset.UtcNow;
+        var now = DateTimeOffset.UtcNow;
+        _explicitStatusUntil = now + ExplicitStatusHold;
+        _pendingStartedAt ??= now;
         IsPending = true;
-        _pendingTimer ??= new System.Threading.Timer(_ => PostUpdatePendingCopy(), null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
-        _pendingTimer.Change(TimeSpan.FromMilliseconds(650), TimeSpan.FromMilliseconds(650));
+        SchedulePendingCopy(ExplicitStatusHold);
     }
 
     public void ApplyToolDelta(ToolCallDelta delta)
@@ -1213,13 +1228,27 @@ public sealed partial class MessageViewModel : ObservableObject, IDisposable
         else UpdatePendingCopy();
     }
 
+    private void SchedulePendingCopy(TimeSpan delay)
+    {
+        _pendingTimer ??= new System.Threading.Timer(_ => PostUpdatePendingCopy());
+        _pendingTimer.Change(Math.Max(1, (long)Math.Ceiling(delay.TotalMilliseconds)), Timeout.Infinite);
+    }
+
     private void UpdatePendingCopy()
     {
         if (_disposed || !IsPending || _pendingStartedAt is null || IsStopPending) return;
         var now = DateTimeOffset.UtcNow;
-        if (_explicitStatusUntil is { } until && now < until) return;
+        if (_explicitStatusUntil is { } until && now < until)
+        {
+            SchedulePendingCopy(until - now);
+            return;
+        }
         _explicitStatusUntil = null;
         var elapsed = now - _pendingStartedAt.Value;
+
+        // Nothing changes between these two thresholds, or after the last one.
+        var next = elapsed < TimeSpan.FromMilliseconds(900) ? TimeSpan.FromMilliseconds(900) : TimeSpan.FromSeconds(10);
+        if (elapsed < next) SchedulePendingCopy(next - elapsed);
 
         if (IsRoutesPending)
         {

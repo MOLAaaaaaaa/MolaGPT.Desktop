@@ -60,6 +60,8 @@ public sealed class MarkdownImageView : TemplatedControl
     private CancellationTokenSource? _load;
     private Bitmap? _bitmap;
     private TopLevel? _topLevel;
+    private bool _nearViewport;
+    private ScrollLoadDeferral? _scrollDeferral;
     private IDisposable? _resizeReload;
     private int _requestedDecodeWidth;
     private Point? _pressedPosition;
@@ -99,6 +101,17 @@ public sealed class MarkdownImageView : TemplatedControl
         LogicalChildren.Add(_card);
         VisualChildren.Add(_card);
 
+        // A single markdown block can contain many inline images. The
+        // transcript virtualizes the block, not the images inside it.
+        EffectiveViewportChanged += (_, e) =>
+        {
+            var area = e.EffectiveViewport;
+            var near = area.Width > 0 && area.Height > 0 && area.Inflate(160).Intersects(new Rect(Bounds.Size));
+            if (near == _nearViewport) return;
+            _nearViewport = near;
+            RequestBitmap();
+        };
+
         _card.PointerPressed += (_, e) =>
         {
             if (!e.GetCurrentPoint(_card).Properties.IsLeftButtonPressed) return;
@@ -127,23 +140,25 @@ public sealed class MarkdownImageView : TemplatedControl
     {
         base.OnAttachedToVisualTree(e);
         _topLevel = TopLevel.GetTopLevel(this);
-        _requestedDecodeWidth = _bitmap?.PixelSize.Width ?? 0;
+        if (_topLevel is not null) _topLevel.PropertyChanged += OnWindowChanged;
+        _scrollDeferral = ScrollLoadDeferral.For(this);
         InvalidateArrange();
     }
 
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
     {
-        _resizeReload?.Dispose();
-        _resizeReload = null;
-        _load?.Cancel();
-        _load = null;
+        if (_topLevel is not null) _topLevel.PropertyChanged -= OnWindowChanged;
+        _nearViewport = false;
+        ReleaseBitmap();
+        _scrollDeferral = null;
         _topLevel = null;
         _pressedPosition = null;
-        _image.Source = null;
-        _bitmap = null;
-        _image.IsVisible = false;
-        _fallback.IsVisible = true;
         base.OnDetachedFromVisualTree(e);
+    }
+
+    private void OnWindowChanged(object? sender, AvaloniaPropertyChangedEventArgs e)
+    {
+        if (e.Property == IsVisibleProperty || e.Property == Window.WindowStateProperty) RequestBitmap();
     }
 
     protected override Size MeasureOverride(Size availableSize)
@@ -182,14 +197,28 @@ public sealed class MarkdownImageView : TemplatedControl
     /// square, so a 16:9 card would letterbox every one of them.</summary>
     private static bool IsGenerated(string? url) =>
         !string.IsNullOrWhiteSpace(url)
+        && !url.StartsWith("data:", StringComparison.OrdinalIgnoreCase)
         && (url.Contains("=imgtemp", StringComparison.OrdinalIgnoreCase)
             || url.Contains("imgtempdel", StringComparison.OrdinalIgnoreCase));
 
-    private void UpdateFallbackText() =>
-        _fallback.Text = Alt is { Length: > 0 } alt ? alt : Url;
+    private void UpdateFallbackText()
+    {
+        // Never lay out an entire base64 payload as text or a tooltip.
+        var link = Url?.StartsWith("data:", StringComparison.OrdinalIgnoreCase) == true ? null : Url;
+        _fallback.Text = Alt is { Length: > 0 } alt ? alt : link;
+        ToolTip.SetTip(_card, link);
+    }
 
     private void Reload()
     {
+        ReleaseBitmap();
+        UpdateFallbackText();
+        InvalidateMeasure();
+    }
+
+    private void ReleaseBitmap()
+    {
+        _scrollDeferral?.Cancel(this);
         _resizeReload?.Dispose();
         _resizeReload = null;
         _load?.Cancel();
@@ -200,9 +229,6 @@ public sealed class MarkdownImageView : TemplatedControl
         _image.Source = null;
         _fallback.IsVisible = true;
         _bitmap = null;
-        UpdateFallbackText();
-        ToolTip.SetTip(_card, Url);
-        InvalidateMeasure();
     }
 
     private int DecodeWidth()
@@ -214,17 +240,24 @@ public sealed class MarkdownImageView : TemplatedControl
 
     private void RequestBitmap()
     {
+        if (!_nearViewport || _topLevel is not { IsVisible: true } || _topLevel is Window { WindowState: WindowState.Minimized })
+        {
+            if (_requestedDecodeWidth > 0) ReleaseBitmap();
+            return;
+        }
         if (Url is not { Length: > 0 }) return;
         var width = DecodeWidth();
         if (width <= _requestedDecodeWidth) return;
 
         _resizeReload?.Dispose();
-        var firstLoad = _requestedDecodeWidth == 0;
+        var firstLoad = _bitmap is null && _load is null;
         _requestedDecodeWidth = width;
         if (firstLoad)
         {
             _resizeReload = null;
-            LoadBitmap(width);
+            _scrollDeferral ??= ScrollLoadDeferral.For(this);
+            if (_scrollDeferral?.Defer(this, () => LoadBitmap(width)) != true)
+                LoadBitmap(width);
             return;
         }
 

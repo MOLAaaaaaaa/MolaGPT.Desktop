@@ -44,28 +44,28 @@ public partial class ImagePreviewWindow : MolaWindow
             PART_Image.Source = null;
             if (_ownsBitmap) _bitmap?.Dispose();
             _bitmap = null;
+            _bytes = null;
         };
     }
 
     /// <summary>Shows encoded image bytes — an attachment, or a tool result.</summary>
-    public static Task ShowAsync(Window? owner, byte[]? bytes, string? caption)
+    public static async Task ShowAsync(Window? owner, byte[]? bytes, string? caption, Bitmap? fallback = null)
     {
-        if (owner is null || bytes is null || bytes.Length == 0) return Task.CompletedTask;
+        if (owner is null) return;
 
-        Bitmap? bitmap;
+        Bitmap? bitmap = null;
         try
         {
-            bitmap = ImageSourceLoader.Decode(bytes, 0);
-            if (bitmap is null) return Task.CompletedTask;
+            if (bytes is { Length: > 0 })
+                bitmap = await Task.Run(() => ImageSourceLoader.Decode(bytes, 0));
         }
         catch
         {
-            // A chip whose bytes are not a decodable image is not worth an error
-            // dialog; the click simply does nothing, as it did before.
-            return Task.CompletedTask;
+            // A damaged original can still have a usable transcript thumbnail.
         }
 
-        return ShowCoreAsync(owner, bitmap, bytes, caption, ownsBitmap: true);
+        if (bitmap is not null) await ShowCoreAsync(owner, bitmap, bytes, caption, ownsBitmap: true);
+        else if (fallback is not null) await ShowCoreAsync(owner, fallback, null, caption, ownsBitmap: false);
     }
 
     /// <summary>
@@ -78,23 +78,20 @@ public partial class ImagePreviewWindow : MolaWindow
     {
         if (owner is null || string.IsNullOrWhiteSpace(url)) return;
 
-        // Full width: this is the "see it properly" path, so decoding to the
-        // thumbnail size the transcript used would defeat the point.
-        var bitmap = await ImageSourceLoader.LoadAsync(url, decodeWidth: 0, projectFolders: projectFolders).ConfigureAwait(true);
-        if (bitmap is null)
+        url = url.Trim().Trim('"', '\'');
+        if (!ImageSourceLoader.IsRemote(url) && !url.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
         {
-            if (fallback is not null)
-                await ShowCoreAsync(owner, fallback, null, caption, ownsBitmap: false).ConfigureAwait(true);
+            // Read the scoped file once for both display and save. The preview
+            // owns this full-resolution bitmap and releases it on close.
+            var bytes = await Task.Run(() => ImageSourceLoader.TryResolveLocalPath(url, out var path, projectFolders)
+                ? TryReadAllBytesAsync(path)
+                : Task.FromResult<byte[]?>(null));
+            await ShowAsync(owner, bytes, caption, fallback);
             return;
         }
 
-        var bytes = ImageSourceLoader.TryResolveLocalPath(url, out var path, projectFolders)
-            ? await TryReadAllBytesAsync(path)
-            : null;
-
-        // Never owned: the loader hands back a cached, shared instance, and the
-        // transcript row that first decoded it is still drawing with it.
-        await ShowCoreAsync(owner, bitmap, bytes, caption, ownsBitmap: false).ConfigureAwait(true);
+        var bitmap = await ImageSourceLoader.LoadAsync(url, decodeWidth: 0);
+        await ShowAsync(owner, bitmap ?? fallback, caption);
     }
 
     /// <summary>
@@ -110,6 +107,11 @@ public partial class ImagePreviewWindow : MolaWindow
     private static Task ShowCoreAsync(
         Window owner, Bitmap bitmap, byte[]? bytes, string? caption, bool ownsBitmap)
     {
+        if (!owner.IsVisible || owner.WindowState == WindowState.Minimized)
+        {
+            if (ownsBitmap) bitmap.Dispose();
+            return Task.CompletedTask;
+        }
         var window = new ImagePreviewWindow
         {
             _bitmap = bitmap,

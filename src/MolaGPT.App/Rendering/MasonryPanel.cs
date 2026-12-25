@@ -10,12 +10,10 @@ namespace MolaGPT.App.Rendering;
 /// picture feed wants and the reason this exists at all, since Avalonia ships no
 /// masonry panel.
 ///
-/// Deliberately not virtualizing. The gallery is capped at 200 entries by
-/// <c>ImageGenerationWorkbenchView.GalleryLimit</c>, and a virtualizing masonry
-/// panel has to guess the height of items it has never measured — guess wrong
-/// and the columns re-balance under the scroll thumb while you are reading.
+/// Run cards use natural height. The gallery uses the same column geometry
+/// but can calculate heights from image dimensions before creating controls.
 /// </summary>
-public sealed class MasonryPanel : Panel
+public class MasonryPanel : Panel
 {
     public static readonly StyledProperty<double> MinColumnWidthProperty =
         AvaloniaProperty.Register<MasonryPanel, double>(nameof(MinColumnWidth), 240d);
@@ -104,7 +102,7 @@ public sealed class MasonryPanel : Panel
         return new Size(finalSize.Width, Math.Max(finalSize.Height, TallestColumn(bottoms)));
     }
 
-    private (int Columns, double Width) Resolve(double available)
+    protected (int Columns, double Width) Resolve(double available)
     {
         var minimum = Math.Max(1, MinColumnWidth);
         if (double.IsInfinity(available) || available <= 0) return (1, minimum);
@@ -120,7 +118,7 @@ public sealed class MasonryPanel : Panel
     /// wrong anyway for a zero-height child, and a pending card is exactly that
     /// for one layout pass.
     /// </summary>
-    private double[] NewColumns(int columns)
+    protected double[] NewColumns(int columns)
     {
         var bottoms = new double[columns];
         Array.Fill(bottoms, -RowSpacing);
@@ -128,14 +126,14 @@ public sealed class MasonryPanel : Panel
     }
 
     /// <summary>Not named Height: that is Layoutable's own property.</summary>
-    private double TallestColumn(double[] bottoms)
+    protected double TallestColumn(double[] bottoms)
     {
         var tallest = -RowSpacing;
         foreach (var bottom in bottoms) tallest = Math.Max(tallest, bottom);
         return Math.Max(0, tallest);
     }
 
-    private static int Shortest(double[] bottoms)
+    protected static int Shortest(double[] bottoms)
     {
         var index = 0;
         for (var i = 1; i < bottoms.Length; i++)

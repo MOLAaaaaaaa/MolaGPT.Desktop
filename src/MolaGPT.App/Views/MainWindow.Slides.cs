@@ -44,6 +44,7 @@ public partial class MainWindow
     private void UpdateSlidesHomeVisibility()
     {
         var show = _composer.IsSlidesModeActive && _chat.IsEmpty && !_chat.IsConversationLoading;
+        var changed = PART_SlidesHome.IsVisible != show;
         PART_SlidesHome.IsVisible = show;
         PART_Transcript.IsVisible = !show;
         if (show)
@@ -53,10 +54,12 @@ public partial class MainWindow
                 _slidesHomeAccess,
                 _composer.SlidesMode?.StyleId,
                 _composer.SlidesMode?.Brand ?? true);
+            if (changed) Rendering.PageEntranceMotion.Play(PART_SlidesHome);
         }
         else
         {
             PART_SlidesHome.Deactivate();
+            if (changed) Rendering.PageEntranceMotion.Play(PART_Transcript);
         }
     }
 

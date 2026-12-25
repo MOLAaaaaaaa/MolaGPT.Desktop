@@ -16,48 +16,15 @@
        card that is already inside PART_MainCard they were the third frame
        around the same content, and the 生成参数 rail spent a fixed 240px on
        two settings that are now chips on the composer. -->
-  <Grid RowDefinitions="Auto,*,Auto" Margin="40,4,40,24">
-    <Grid Grid.Row="0" ColumnDefinitions="Auto,Auto,*,Auto,Auto,Auto,Auto" Margin="0,0,0,10">
-      <Button Name="PART_CurrentTab" Classes="segment">
-        <StackPanel Classes="inlinerow" Orientation="Horizontal" Spacing="6">
-          <TextBlock Text="当前任务" />
-          <TextBlock Name="PART_CurrentCount" Text="0" Classes="muted" FontSize="11" />
-        </StackPanel>
-      </Button>
-      <Button Grid.Column="1" Name="PART_GalleryTab" Classes="segment" Margin="4,0,0,0">
-        <StackPanel Classes="inlinerow" Orientation="Horizontal" Spacing="6">
-          <TextBlock Text="画廊" />
-          <TextBlock Name="PART_GalleryCount" Text="0" Classes="muted" FontSize="11" />
-        </StackPanel>
-      </Button>
-      <!-- 「收起」, not 「清空」: this only empties the current view. The images
-           stay in the gallery and come back when the task is reopened, so
-           a delete verb here would be a lie. -->
-      <Button Grid.Column="3" Name="PART_ClearResults" Classes="textlink" Content="收起结果"
-              ToolTip.Tip="只清空当前视图，作品仍在画廊"
-              Padding="8,6" Margin="0,0,4,0" IsVisible="False" />
-      <Button Grid.Column="4" Name="PART_NewTask" Classes="outline" Content="新任务"
-              Padding="12,6" Margin="0,0,6,0" />
-      <!-- Straight to 模型服务, not to whatever page settings happened to be on:
-           this button exists because the workbench has no image service yet,
-           and that is the page where one gets added. -->
-      <Button Grid.Column="5" Name="PART_OpenSettings" Classes="headericon"
-              ToolTip.Tip="打开模型服务设置">
-        <TextBlock Classes="icon" Text="&#xE713;" />
-      </Button>
-      <Button Grid.Column="6" Name="PART_Close" Classes="headericon" ToolTip.Tip="返回对话">
-        <TextBlock Classes="icon" Text="&#xE8BB;" />
-      </Button>
-    </Grid>
-
-    <Grid Grid.Row="1">
+  <Grid RowDefinitions="*,Auto" Margin="40,0,40,24">
+    <Grid Grid.Row="0">
       <Grid Name="PART_CurrentPane">
         <!-- An empty box with a caption under it does not answer the only
              question a blank prompt field raises. The starters are the
              cheap version of what Cherry Studio does with a template
              carousel: give the first prompt somewhere to come from. They
              fill the box rather than generating, so it stays an edit. -->
-        <StackPanel Name="PART_EmptyResults" MaxWidth="560"
+        <StackPanel Name="PART_EmptyResults" MaxWidth="560" Margin="0,20,0,0"
                     HorizontalAlignment="Center" VerticalAlignment="Center">
           <!-- Same shape and wording as the transcript's welcome screen:
                a 20px line, one Body-size subtitle at 0.75, then hintchips. -->
@@ -92,6 +59,21 @@
                     Click="OnPromptStarter" />
           </WrapPanel>
         </StackPanel>
+
+        <StackPanel Name="PART_UnconfiguredState" MaxWidth="460" Margin="0,20,0,0"
+                    HorizontalAlignment="Center" VerticalAlignment="Center" IsVisible="False">
+          <TextBlock Name="PART_UnconfiguredTitle" Text="尚未配置图像服务"
+                     FontSize="20" FontWeight="Medium"
+                     HorizontalAlignment="Center"
+                     Foreground="{DynamicResource Brush.Text.Primary}" />
+          <TextBlock Text="添加支持图像生成的模型服务后，即可在这里生成与编辑图片。"
+                     FontSize="{DynamicResource Font.Size.Body}"
+                     HorizontalAlignment="Center" TextAlignment="Center"
+                     Margin="0,10,0,20" Opacity="0.75"
+                     Foreground="{DynamicResource Brush.Text.Secondary}" />
+          <Button Name="PART_EmptyOpenSettings" Classes="primary"
+                  Content="前往模型服务设置" HorizontalAlignment="Center" />
+        </StackPanel>
         <!-- Collapsed rather than left empty on top: a zero-item scroller
              still covers the starters below it, and an unclickable chip is
              worse than no chip. -->
@@ -107,7 +89,13 @@
                cap and the alignment belong to the row, not to the list. Centred
                here meant the column was only as wide as its widest picture and
                drifted sideways every time a run came back a different shape. -->
-          <ItemsControl Name="PART_Results" ItemTemplate="{StaticResource WorkbenchRunTemplate}" />
+          <ItemsControl Name="PART_Results" ItemTemplate="{StaticResource WorkbenchRunTemplate}">
+            <ItemsControl.ItemsPanel>
+              <ItemsPanelTemplate>
+                <VirtualizingStackPanel CacheLength="1" />
+              </ItemsPanelTemplate>
+            </ItemsControl.ItemsPanel>
+          </ItemsControl>
         </ScrollViewer>
       </Grid>
 
@@ -115,70 +103,127 @@
            read top to bottom and stay at the transcript's reading width, while
            the gallery is a picture feed and answers a wider window by adding a
            column rather than by growing the cards. -->
-      <Grid Name="PART_GalleryPane" IsVisible="False" RowDefinitions="*,Auto">
-        <TextBlock Grid.RowSpan="2" Name="PART_EmptyGallery" Text="作品会汇集在这里"
+      <Grid Name="PART_GalleryPane" IsVisible="False" RowDefinitions="Auto,*,Auto">
+        <Grid Grid.Row="0" ColumnDefinitions="Auto,*,Auto" Margin="0,4,0,12">
+          <Border Grid.Column="0" Classes="searchbox" Width="280" Height="34" Padding="10,0">
+            <Grid ColumnDefinitions="Auto,*,Auto">
+              <TextBlock Grid.Column="0" Classes="icon" Text="&#xE721;" FontSize="12"
+                         Margin="0,0,8,0" VerticalAlignment="Center"
+                         Foreground="{DynamicResource Brush.Text.Muted}" />
+              <TextBox Grid.Column="1" Name="PART_GallerySearch"
+                       PlaceholderText="按提示词筛选作品"
+                       FontSize="{DynamicResource Font.Size.Body}"
+                       VerticalContentAlignment="Center" />
+              <Button Grid.Column="2" Name="PART_ClearGallerySearch" Classes="inlineaction"
+                      Width="22" Height="22" IsVisible="False" ToolTip.Tip="清空筛选">
+                <TextBlock Classes="icon" Text="&#xE711;" FontSize="10" />
+              </Button>
+            </Grid>
+          </Border>
+          <TextBlock Grid.Column="2" Name="PART_GallerySummary" Classes="muted"
+                     FontSize="12" VerticalAlignment="Center" />
+        </Grid>
+
+        <TextBlock Grid.Row="1" Name="PART_EmptyGallery" Text="作品会汇集在这里"
                    Classes="muted" HorizontalAlignment="Center" VerticalAlignment="Center" />
-        <ScrollViewer Grid.Row="0" Name="PART_GalleryScroll"
+        <ScrollViewer Grid.Row="1" Name="PART_GalleryScroll"
                       VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
                       BringIntoViewOnFocusChange="False" Padding="0,0,4,0">
-          <ItemsControl Name="PART_Gallery" ItemTemplate="{StaticResource WorkbenchGalleryTemplate}">
-            <ItemsControl.ItemsPanel>
-              <ItemsPanelTemplate>
-                <r:MasonryPanel MinColumnWidth="230" ColumnSpacing="12" RowSpacing="12" />
-              </ItemsPanelTemplate>
-            </ItemsControl.ItemsPanel>
-          </ItemsControl>
+          <r:WorkbenchGalleryPanel Name="PART_Gallery" ItemTemplate="{StaticResource WorkbenchGalleryTemplate}"
+                                   MinColumnWidth="230" ColumnSpacing="12" RowSpacing="12" />
         </ScrollViewer>
-        <TextBlock Grid.Row="1" Name="PART_GalleryLimitNote" Classes="muted"
+        <TextBlock Grid.Row="2" Name="PART_GalleryLimitNote" Classes="muted"
                    FontSize="{DynamicResource Font.Size.XSmall}"
                    HorizontalAlignment="Center" Margin="0,8,0,0" IsVisible="False" />
       </Grid>
     </Grid>
 
-    <Border Grid.Row="2" Name="PART_ComposerShell" Classes="workbenchcomposer" Margin="0,14,0,0"
+    <Border Grid.Row="1" Name="PART_ComposerShell" Classes="workbenchcomposer" Margin="0,12,0,0"
             DragDrop.AllowDrop="True">
-      <!-- Same shape as the chat composer: chips, then a full-width text area,
-           then an action row. The send button used to sit in a column beside the
-           box, which stole width from the input and left a 32px button alone in
-           an otherwise empty card. -->
-      <Grid RowDefinitions="Auto,Auto,Auto,Auto,Auto">
-        <!-- Two things of different kinds, and they must not read as peers: the
-             左边 pair is the mode (mutually exclusive, changes what a run does),
-             everything past the divider is a per-run setting or an action.
-             Segment vs toolchip is what carries that.
+      <Grid RowDefinitions="Auto,Auto,Auto,Auto">
+        <!-- Context strip: shown only when this run will edit the previous
+             picture or an explicit base image, right above the text box where
+             the user's focus sits. -->
+        <Border Grid.Row="0" Name="PART_ContextStrip" Classes="contextstrip"
+                IsVisible="False" Margin="0,0,0,8">
+          <Grid ColumnDefinitions="Auto,*,Auto">
+            <Border Width="30" Height="30" ClipToBounds="True"
+                    CornerRadius="{DynamicResource Radius.Sm}"
+                    Background="{DynamicResource Brush.Bg.Tertiary}"
+                    VerticalAlignment="Center">
+              <Panel>
+                <r:WorkbenchThumbnail Name="PART_ContextLatestThumb" Stretch="UniformToFill" IsVisible="False" />
+                <r:AttachmentThumbnail Name="PART_ContextBaseThumb" IsImage="True" IsVisible="False" />
+              </Panel>
+            </Border>
+            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8"
+                        Margin="10,0,8,0" VerticalAlignment="Center">
+              <TextBlock Name="PART_ContextTitle" Classes="contexttitle"
+                         FontSize="12" FontWeight="SemiBold"
+                         TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
+                         MaxWidth="260" VerticalAlignment="Center" />
+              <TextBlock Name="PART_ContextSub" Classes="muted"
+                         FontSize="12" TextWrapping="NoWrap"
+                         TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+            </StackPanel>
+            <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+              <Button Name="PART_ContextToNew" Classes="contextlink" Content="独立生成新图"
+                      IsVisible="False" ToolTip.Tip="切换至独立生成，不带入上一张图片" />
+              <Button Name="PART_ReplaceSource" Classes="contextlink" Content="更换"
+                      IsVisible="False" ToolTip.Tip="更换底图" />
+              <Button Name="PART_ClearSource" Classes="contextlink" Content="移除"
+                      IsVisible="False" ToolTip.Tip="移除底图" />
+            </StackPanel>
+          </Grid>
+        </Border>
 
-             The two modes differ in kind, not just in where they read their
-             source from: 生成模式 spreads one prompt across several pictures,
-             对话模式 walks one picture forward. That is why 张数 belongs to the
-             first and is folded away in the second. -->
-        <Grid Grid.Row="0" ColumnDefinitions="Auto,*,Auto" Margin="0,0,0,6">
-          <StackPanel Grid.Column="0" Orientation="Horizontal">
-            <StackPanel Name="PART_EditModes" Orientation="Horizontal" IsVisible="False">
-              <Button Name="PART_SingleMode" Classes="segment" Content="生成模式"
-                      ToolTip.Tip="生成模式：一次多张，彼此独立" />
-              <Button Name="PART_ConversationMode" Classes="segment" Content="对话模式" Margin="4,0,0,0"
-                      ToolTip.Tip="对话模式：一次一张，续改上一张" />
+        <TextBlock Grid.Row="1" Name="PART_Status" Classes="muted"
+                   FontSize="{DynamicResource Font.Size.XSmall}" LineHeight="18"
+                   TextWrapping="Wrap" Margin="0,0,0,8" IsVisible="False" />
 
-              <Border Width="1" Height="18" Margin="10,0" VerticalAlignment="Center"
+        <TextBox Grid.Row="2" Name="PART_Prompt"
+                 PlaceholderText="描述你想要的画面…"
+                 AcceptsReturn="True" TextWrapping="Wrap"
+                 MinHeight="54" MaxHeight="240" Padding="6,4"
+                 FontSize="{DynamicResource Font.Size.BodyLg}"
+                 ScrollViewer.VerticalScrollBarVisibility="Auto"
+                 ScrollViewer.HorizontalScrollBarVisibility="Disabled" />
+
+        <Grid Grid.Row="3" ColumnDefinitions="*,Auto" Margin="0,6,0,0">
+          <WrapPanel Grid.Column="0" LineSpacing="4" VerticalAlignment="Center">
+            <StackPanel Name="PART_EditModes" Orientation="Horizontal" VerticalAlignment="Center" IsVisible="False">
+              <Panel>
+                <Border Name="PART_ModeThumb" Classes="segmentthumb"
+                        HorizontalAlignment="Left" VerticalAlignment="Stretch"
+                        IsVisible="False" IsHitTestVisible="False" />
+                <StackPanel Orientation="Horizontal">
+                  <Button Name="PART_ConversationMode" Classes="segment" Height="30" Padding="12,0" Content="连续编辑"
+                          ToolTip.Tip="连续编辑：默认基于上一张继续修改" />
+                  <Button Name="PART_SingleMode" Classes="segment" Height="30" Padding="12,0" Content="独立生成" Margin="4,0,0,0"
+                          ToolTip.Tip="独立生成：每次重新生成，支持多张" />
+                </StackPanel>
+              </Panel>
+
+              <Border Width="1" Height="16" Margin="8,0" VerticalAlignment="Center"
                       Background="{DynamicResource Brush.Divider}" />
 
               <Button Name="PART_UploadSource" Classes="toolchip"
                       ToolTip.Tip="上传底图（也可拖入或粘贴）">
-                <StackPanel Classes="inlinerow" Orientation="Horizontal">
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                   <TextBlock Classes="icon" Text="&#xE723;" FontSize="12" Margin="0,0,6,0"
                              VerticalAlignment="Center" />
-                  <TextBlock Text="底图" VerticalAlignment="Center" />
+                  <TextBlock Text="底图" TextWrapping="NoWrap" VerticalAlignment="Center" />
                 </StackPanel>
               </Button>
             </StackPanel>
 
-            <!-- 画幅 and 风格 used to be a 240px rail pinned to the right of the
-                 results. They are per-run settings, so they belong where the run
-                 is started — the same place, and the same flyout-on-a-toolchip
-                 shape, the chat composer gives 推理. The chip label carries the
-                 current value so folding them away costs no state. -->
             <Button Name="PART_SizeChip" Classes="toolchip" ToolTip.Tip="画幅">
-              <TextBlock Name="PART_SizeChipLabel" Text="画幅" VerticalAlignment="Center" />
+              <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                <TextBlock Classes="icon" Text="&#xE799;" FontSize="12" VerticalAlignment="Center" />
+                <TextBlock Name="PART_SizeChipLabel" Text="画幅" TextWrapping="NoWrap" VerticalAlignment="Center" />
+                <TextBlock Classes="icon" Text="&#xE70D;" FontSize="8" Opacity="0.5"
+                           Margin="0,1,0,0" VerticalAlignment="Center" />
+              </StackPanel>
               <Button.Flyout>
                 <Flyout Placement="TopEdgeAlignedLeft" FlyoutPresenterClasses="molaflyout">
                   <Border Classes="flyoutsurface optionpanel">
@@ -200,7 +245,12 @@
             </Button>
 
             <Button Name="PART_StyleChip" Classes="toolchip" ToolTip.Tip="风格">
-              <TextBlock Name="PART_StyleChipLabel" Text="风格" VerticalAlignment="Center" />
+              <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                <TextBlock Classes="icon" Text="&#xE790;" FontSize="12" VerticalAlignment="Center" />
+                <TextBlock Name="PART_StyleChipLabel" Text="风格" TextWrapping="NoWrap" VerticalAlignment="Center" />
+                <TextBlock Classes="icon" Text="&#xE70D;" FontSize="8" Opacity="0.5"
+                           Margin="0,1,0,0" VerticalAlignment="Center" />
+              </StackPanel>
               <Button.Flyout>
                 <Flyout Placement="TopEdgeAlignedLeft" FlyoutPresenterClasses="molaflyout">
                   <Border Classes="flyoutsurface optionpanel">
@@ -221,11 +271,13 @@
               </Button.Flyout>
             </Button>
 
-            <!-- 生成模式 only. Neither dialect batches server-side, so this is N
-                 parallel requests — and N times the bill, which is why the
-                 flyout says so where the choice is made. -->
             <Button Name="PART_CountChip" Classes="toolchip" ToolTip.Tip="出图张数">
-              <TextBlock Name="PART_CountChipLabel" Text="1 张" VerticalAlignment="Center" />
+              <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                <TextBlock Classes="icon" Text="&#xE80A;" FontSize="11" VerticalAlignment="Center" />
+                <TextBlock Name="PART_CountChipLabel" Text="1 张" TextWrapping="NoWrap" VerticalAlignment="Center" />
+                <TextBlock Classes="icon" Text="&#xE70D;" FontSize="8" Opacity="0.5"
+                           Margin="0,1,0,0" VerticalAlignment="Center" />
+              </StackPanel>
               <Button.Flyout>
                 <Flyout Placement="TopEdgeAlignedLeft" FlyoutPresenterClasses="molaflyout">
                   <Border Classes="flyoutsurface optionpanel">
@@ -242,68 +294,29 @@
                 </Flyout>
               </Button.Flyout>
             </Button>
-          </StackPanel>
+          </WrapPanel>
 
-          <TextBlock Grid.Column="2" Name="PART_ModeLabel" Text="本次：生成新图"
-                     Classes="muted" FontSize="12" HorizontalAlignment="Right"
-                     VerticalAlignment="Center" />
-        </Grid>
-
-        <Border Grid.Row="1" Name="PART_SourceChip" Classes="sourcechip"
-                IsVisible="False" Margin="0,0,0,8">
-          <Grid ColumnDefinitions="Auto,*,Auto,Auto">
-            <Border Width="36" Height="36" ClipToBounds="True"
-                    CornerRadius="{DynamicResource Radius.Sm}"
-                    Background="{DynamicResource Brush.Bg.Tertiary}">
-              <Image Name="PART_SourceThumb" Stretch="UniformToFill" />
+          <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+            <Border Name="PART_ModeBadge" Classes="modebadge" IsVisible="False" VerticalAlignment="Center">
+              <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Spacing="6">
+                <TextBlock Name="PART_ModeLabel" Text="本次：生成新图"
+                           FontSize="12" TextWrapping="NoWrap" VerticalAlignment="Center" />
+                <Button Name="PART_SwitchToEdit" Classes="modebadgelink"
+                        Content="续编上图"
+                        ToolTip.Tip="切换至连续编辑，基于上一张继续修改" />
+              </StackPanel>
             </Border>
-            <StackPanel Grid.Column="1" Margin="10,0,0,0" VerticalAlignment="Center">
-              <TextBlock Name="PART_SourceName" FontSize="{DynamicResource Font.Size.Small}"
-                         FontWeight="Medium" TextTrimming="CharacterEllipsis" />
-              <TextBlock Name="PART_SourceHint" Classes="muted" FontSize="11" Margin="0,2,0,0" />
-            </StackPanel>
-            <Button Grid.Column="2" Name="PART_ReplaceSource" Classes="headericon" ToolTip.Tip="换一张底图">
-              <TextBlock Classes="icon" Text="&#xE8B7;" />
-            </Button>
-            <Button Grid.Column="3" Name="PART_ClearSource" Classes="headericon" ToolTip.Tip="移除底图">
-              <TextBlock Classes="icon" Text="&#xE711;" />
-            </Button>
-          </Grid>
-        </Border>
-
-        <!-- Where the 生成参数 card's status line ended up. Collapsed when there
-             is nothing to say, which is most of the time: the ready state is
-             already legible from the header's model chip and from whether the
-             mode strip is there at all. -->
-        <TextBlock Grid.Row="2" Name="PART_Status" Classes="muted"
-                   FontSize="{DynamicResource Font.Size.XSmall}" LineHeight="18"
-                   TextWrapping="Wrap" Margin="0,0,0,8" IsVisible="False" />
-
-        <TextBox Grid.Row="3" Name="PART_Prompt"
-                 PlaceholderText="描述你想要的画面…"
-                 AcceptsReturn="True" TextWrapping="Wrap"
-                 MinHeight="56" MaxHeight="240" Padding="6,4"
-                 FontSize="{DynamicResource Font.Size.BodyLg}"
-                 ScrollViewer.VerticalScrollBarVisibility="Auto"
-                 ScrollViewer.HorizontalScrollBarVisibility="Disabled" />
-
-        <Grid Grid.Row="4" ColumnDefinitions="*,Auto" Margin="0,6,0,0">
-          <TextBlock Name="PART_Hint" Classes="muted" VerticalAlignment="Center"
-                     FontSize="{DynamicResource Font.Size.XSmall}" />
-          <!-- Two buttons that swap, not one that changes meaning — the chat
-               composer's rule, and this composer was the exception: the send
-               icon turned into a stop icon under a stationary cursor, and a
-               bare Enter mid-run cancelled the image it had just started. -->
-          <Panel Grid.Column="1">
-            <Button Name="PART_Generate" Classes="send" ToolTip.Tip="生成 (Ctrl+Enter)">
-              <TextBlock Classes="icon" Text="&#xE724;"
-                         FontSize="14" Foreground="{DynamicResource Brush.Text.OnPrimary}" />
-            </Button>
-            <Button Name="PART_Stop" Classes="send stop" IsVisible="False" ToolTip.Tip="停止">
-              <TextBlock Classes="icon" Text="&#xE71A;"
-                         FontSize="14" Foreground="{DynamicResource Brush.Text.OnPrimary}" />
-            </Button>
-          </Panel>
+            <Panel>
+              <Button Name="PART_Generate" Classes="send" ToolTip.Tip="生成 (Enter)">
+                <TextBlock Classes="icon" Text="&#xE724;"
+                           FontSize="14" Foreground="{DynamicResource Brush.Text.OnPrimary}" />
+              </Button>
+              <Button Name="PART_Stop" Classes="send stop" IsVisible="False" ToolTip.Tip="停止">
+                <TextBlock Classes="icon" Text="&#xE71A;"
+                           FontSize="14" Foreground="{DynamicResource Brush.Text.OnPrimary}" />
+              </Button>
+            </Panel>
+          </StackPanel>
         </Grid>
       </Grid>
     </Border>
@@ -318,16 +331,13 @@
          a hundred pictures unscannable. -->
     <DataTemplate x:Key="WorkbenchGalleryTemplate" DataType="views:ImageWorkbenchResult">
       <Border Classes="gallerycard">
-        <StackPanel>
-          <!-- Uniform against a fixed column width and unbounded height: the
-               measured height is width ÷ aspect, which is what gives the
-               masonry panel columns of different lengths to balance. -->
+        <Grid RowDefinitions="*,86">
           <Button Classes="galleryimage" Click="OnPreviewResult" ToolTip.Tip="点击查看原图">
             <r:WorkbenchThumbnail ImagePath="{Binding ImagePath}" ImageSize="{Binding ImageSize}" FallbackBytes="{Binding FallbackBytes}"
                                   Stretch="Uniform" HorizontalAlignment="Stretch" />
           </Button>
 
-          <StackPanel Margin="11,9,11,10">
+          <Grid Grid.Row="1" Margin="11,9,11,10" RowDefinitions="*,Auto">
             <!-- Two lines is all a cell can spare, so the trimmed prompt has to
                  lead somewhere: hover for the whole of it, click to open the
                  task it came from — where the full prompt, the revised prompt,
@@ -340,12 +350,13 @@
                          MaxLines="2" TextTrimming="CharacterEllipsis"
                          FontSize="{DynamicResource Font.Size.XSmall}" LineHeight="18" />
             </Button>
-            <Grid ColumnDefinitions="*,Auto" Margin="0,7,0,0">
+            <Grid Grid.Row="1" ColumnDefinitions="*,Auto" Margin="0,7,0,0">
               <TextBlock Text="{Binding GalleryMeta}" Classes="muted" FontSize="11"
                          TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
               <StackPanel Grid.Column="1" Orientation="Horizontal" Margin="6,0,-4,-2">
                 <Button Classes="inlineaction" Width="26" Height="26" FontSize="12"
-                        ToolTip.Tip="以这张图为底图继续编辑" Click="OnUseAsSource">
+                        IsVisible="{Binding $parent[views:ImageGenerationWorkbenchView].CanEditImage}"
+                        ToolTip.Tip="设为底图编辑" Click="OnUseAsSource">
                   <TextBlock Classes="icon" Text="&#xE70F;" FontSize="12" />
                 </Button>
                 <Button Classes="inlineaction" Width="26" Height="26" FontSize="12"
@@ -354,8 +365,8 @@
                 </Button>
               </StackPanel>
             </Grid>
-          </StackPanel>
-        </StackPanel>
+          </Grid>
+        </Grid>
       </Border>
     </DataTemplate>
 
@@ -378,9 +389,19 @@
                      FontSize="{DynamicResource Font.Size.XSmall}" LineHeight="18"
                      TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,0,8,0" />
           <StackPanel Grid.Column="1" Orientation="Horizontal" Margin="0,0,-4,0">
-            <Button Classes="inlineaction" Width="28" Height="28"
-                    ToolTip.Tip="以这张继续编辑" Click="OnUseAsSource">
-              <TextBlock Classes="icon" Text="&#xE70F;" FontSize="13" />
+            <Button Classes="inlineaction labeled"
+                    ToolTip.Tip="以当前图片作为底图继续编辑" Click="OnUseAsSource">
+              <Button.IsVisible>
+                <MultiBinding Converter="{x:Static views:ImageGenerationWorkbenchView.ShowImageEditActionConverter}">
+                  <Binding Path="$parent[views:ImageGenerationWorkbenchView].CanEditImage" />
+                  <Binding Path="$parent[views:ImageGenerationWorkbenchView].AutoChainTarget" />
+                  <Binding Path="." />
+                </MultiBinding>
+              </Button.IsVisible>
+              <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                <TextBlock Classes="icon" Text="&#xE70F;" FontSize="12" VerticalAlignment="Center" />
+                <TextBlock Text="编辑此图" FontSize="12" TextWrapping="NoWrap" VerticalAlignment="Center" />
+              </StackPanel>
             </Button>
             <Button Classes="inlineaction" Width="28" Height="28"
                     ToolTip.Tip="查看原图" Click="OnPreviewResult">
@@ -415,7 +436,7 @@
                   Background="{DynamicResource Brush.Bg.Tertiary}"
                   CornerRadius="{DynamicResource Radius.Md}">
             <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center">
-              <ProgressBar IsIndeterminate="True" Width="150" Height="4" />
+              <ProgressBar IsIndeterminate="{Binding IsPending}" Width="150" Height="4" />
               <TextBlock Text="{Binding PendingText}" Classes="muted" Margin="0,10,0,0"
                          HorizontalAlignment="Center" />
             </StackPanel>
@@ -480,12 +501,35 @@
     <Style Selector="Border.optionpanel">
       <Setter Property="Padding" Value="12,10" />
     </Style>
-    <Style Selector="Border.sourcechip">
-      <Setter Property="Background" Value="{DynamicResource Brush.Bg.Secondary}" />
-      <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border.Subtle}" />
+    <Style Selector="Border.contextstrip">
+      <Setter Property="Background" Value="{DynamicResource Brush.Primary.Blockquote}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource Brush.Primary.Border}" />
       <Setter Property="BorderThickness" Value="1" />
       <Setter Property="CornerRadius" Value="{DynamicResource Radius.Md}" />
-      <Setter Property="Padding" Value="8" />
+      <Setter Property="Padding" Value="7,6,10,6" />
+    </Style>
+    <Style Selector="Border.contextstrip TextBlock.contexttitle">
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Hover}" />
+    </Style>
+    <Style Selector="Border.contextstrip.manual">
+      <Setter Property="Background" Value="{DynamicResource Brush.Bg.Secondary}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border.Subtle}" />
+    </Style>
+    <Style Selector="Border.contextstrip.manual TextBlock.contexttitle">
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Primary}" />
+    </Style>
+    <Style Selector="Button.contextlink">
+      <Setter Property="Height" Value="24" />
+      <Setter Property="Padding" Value="8,0" />
+      <Setter Property="CornerRadius" Value="{DynamicResource Radius.Sm}" />
+      <Setter Property="FontSize" Value="12" />
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Secondary}" />
+    </Style>
+    <Style Selector="Button.contextlink:pointerover /template/ Border#PART_Root">
+      <Setter Property="Background" Value="{DynamicResource Brush.Bg.HoverOverlay}" />
+    </Style>
+    <Style Selector="Button.contextlink:pointerover">
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Primary}" />
     </Style>
     <!-- No Margin: the masonry panel owns the gaps, and a card margin would be
          added on top of RowSpacing and break the column arithmetic. -->
@@ -551,6 +595,12 @@
       <Setter Property="CornerRadius" Value="{DynamicResource Radius.Md}" />
       <Setter Property="Padding" Value="12,10" />
     </Style>
+    <Style Selector="Border.segmentthumb">
+      <Setter Property="Background" Value="{DynamicResource Brush.Primary.Soft}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource Brush.Primary.Border}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="{DynamicResource Radius.Sm}" />
+    </Style>
     <Style Selector="Button.segment">
       <Setter Property="Background" Value="Transparent" />
       <Setter Property="BorderBrush" Value="Transparent" />
@@ -558,10 +608,18 @@
       <Setter Property="CornerRadius" Value="{DynamicResource Radius.Sm}" />
       <Setter Property="Padding" Value="12,6" />
       <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Secondary}" />
+      <Setter Property="RenderTransform" Value="scale(1)" />
+      <Setter Property="Transitions">
+        <Transitions>
+          <TransformOperationsTransition Property="RenderTransform" Duration="0:0:0.09" Easing="CubicEaseOut" />
+          <BrushTransition Property="Foreground" Duration="0:0:0.13" Easing="CubicEaseOut" />
+        </Transitions>
+      </Setter>
+    </Style>
+    <Style Selector="Button.segment:pressed">
+      <Setter Property="RenderTransform" Value="scale(0.975)" />
     </Style>
     <Style Selector="Button.segment.active">
-      <Setter Property="Background" Value="{DynamicResource Brush.Primary.Soft}" />
-      <Setter Property="BorderBrush" Value="{DynamicResource Brush.Primary.Border}" />
       <Setter Property="Foreground" Value="{DynamicResource Brush.Primary}" />
       <Setter Property="FontWeight" Value="SemiBold" />
     </Style>
@@ -583,6 +641,53 @@
       <Setter Property="BorderBrush" Value="{DynamicResource Brush.Primary}" />
       <Setter Property="Foreground" Value="{DynamicResource Brush.Primary}" />
       <Setter Property="FontWeight" Value="SemiBold" />
+    </Style>
+    <Style Selector="Border.modebadge">
+      <Setter Property="Height" Value="26" />
+      <Setter Property="Padding" Value="10,0" />
+      <Setter Property="CornerRadius" Value="{DynamicResource Radius.Pill}" />
+      <Setter Property="Background" Value="{DynamicResource Brush.Bg.Tertiary}" />
+      <Setter Property="BorderBrush" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="1" />
+    </Style>
+    <Style Selector="Border.modebadge TextBlock#PART_ModeLabel">
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Secondary}" />
+    </Style>
+    <Style Selector="Border.modebadge.edit">
+      <Setter Property="Background" Value="{DynamicResource Brush.Primary.Tint}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource Brush.Primary.Border}" />
+    </Style>
+    <Style Selector="Border.modebadge.edit TextBlock#PART_ModeLabel">
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Hover}" />
+      <Setter Property="FontWeight" Value="Medium" />
+    </Style>
+    <Style Selector="Button.modebadgelink">
+      <Setter Property="Padding" Value="2,0" />
+      <Setter Property="FontSize" Value="12" />
+      <Setter Property="FontWeight" Value="Medium" />
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary}" />
+      <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
+    <Style Selector="Button.modebadgelink:pointerover">
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Hover}" />
+    </Style>
+    <Style Selector="Button.inlineaction.labeled">
+      <Setter Property="Width" Value="NaN" />
+      <Setter Property="Height" Value="28" />
+      <Setter Property="Padding" Value="8,0" />
+      <Setter Property="Margin" Value="0,0,2,0" />
+      <Setter Property="FontFamily" Value="{DynamicResource Font.Cjk}" />
+      <Setter Property="FontSize" Value="12" />
+      <Setter Property="FontWeight" Value="Medium" />
+    </Style>
+    <Style Selector="Button.inlineaction.labeled:pointerover /template/ Border#PART_Root">
+      <Setter Property="Background" Value="{DynamicResource Brush.Primary.Soft}" />
+    </Style>
+    <Style Selector="Button.inlineaction.labeled:pointerover">
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Hover}" />
+    </Style>
+    <Style Selector="Button.inlineaction.labeled:pointerover TextBlock">
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Hover}" />
     </Style>
   </UserControl.Styles>
 </UserControl>

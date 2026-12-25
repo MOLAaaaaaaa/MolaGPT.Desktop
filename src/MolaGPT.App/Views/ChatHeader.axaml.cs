@@ -2,15 +2,19 @@ using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Media;
 using Avalonia.Threading;
+using MolaGPT.App.Rendering;
 using MolaGPT.Core.Chat;
 using MolaGPT.ViewModels;
 
 namespace MolaGPT.App.Views;
 
+public readonly record struct WorkbenchHeaderState(bool IsGallery, int CurrentCount, int GalleryCount, bool ShowNewTask);
+
 public partial class ChatHeader : UserControl
 {
     private ProviderRegistry? _registry;
     private MainViewModel? _main;
+    private readonly SlidingSegmentThumb _workbenchTabThumb;
 
     /// <summary>Whether the list is showing the far side of the Chat ↔ local-agent
     /// boundary instead of the current side. Reset on every open: picking a model
@@ -21,8 +25,21 @@ public partial class ChatHeader : UserControl
     public ChatHeader()
     {
         InitializeComponent();
+        _workbenchTabThumb = new SlidingSegmentThumb(
+            PART_WorkbenchTabThumb,
+            () => PART_WorkbenchCurrentTab.Classes.Contains("active") ? PART_WorkbenchCurrentTab
+                : PART_WorkbenchGalleryTab.Classes.Contains("active") ? PART_WorkbenchGalleryTab : null,
+            PART_WorkbenchCurrentTab, PART_WorkbenchGalleryTab);
         PART_ExpandSidebar.Click += (_, _) => ExpandSidebarRequested?.Invoke(this, EventArgs.Empty);
         PART_NewConversation.Click += (_, _) => NewConversationRequested?.Invoke(this, EventArgs.Empty);
+        PART_WorkbenchCurrentTab.Click += (_, _) => WorkbenchTabRequested?.Invoke(this, false);
+        PART_WorkbenchGalleryTab.Click += (_, _) => WorkbenchTabRequested?.Invoke(this, true);
+        PART_WorkbenchNewTask.Click += (_, _) => WorkbenchNewTaskRequested?.Invoke(this, EventArgs.Empty);
+        PART_WorkbenchManageServices.Click += (_, _) =>
+        {
+            PART_WorkbenchSelector.Flyout?.Hide();
+            WorkbenchSettingsRequested?.Invoke(this, EventArgs.Empty);
+        };
 
         PART_ModelSearch.TextChanged += (_, _) => RebuildModelList();
         PART_ModelList.SelectionChanged += OnModelPicked;
@@ -49,6 +66,12 @@ public partial class ChatHeader : UserControl
     public event EventHandler? ExpandSidebarRequested;
 
     public event EventHandler? NewConversationRequested;
+
+    public event EventHandler<bool>? WorkbenchTabRequested;
+
+    public event EventHandler? WorkbenchNewTaskRequested;
+
+    public event EventHandler? WorkbenchSettingsRequested;
 
     /// <summary>Raised when choosing a model opened a new conversation.</summary>
     public event EventHandler<AppMode>? ModeBoundaryCrossed;
@@ -88,6 +111,16 @@ public partial class ChatHeader : UserControl
         PART_ModeLabel.Text = string.IsNullOrEmpty(label) ? string.Empty : "  " + label;
 
     public void RefreshSecondaryUi() => SyncSecondaryUi();
+
+    public void UpdateWorkbenchHeader(WorkbenchHeaderState state)
+    {
+        PART_WorkbenchCurrentTab.Classes.Set("active", !state.IsGallery);
+        PART_WorkbenchGalleryTab.Classes.Set("active", state.IsGallery);
+        PART_WorkbenchCurrentCount.Text = state.CurrentCount.ToString();
+        PART_WorkbenchGalleryCount.Text = state.GalleryCount.ToString();
+        PART_WorkbenchNewTask.IsVisible = state.ShowNewTask;
+        _workbenchTabThumb.Sync();
+    }
 
     private void OnFlyoutOpened()
     {
@@ -193,6 +226,8 @@ public partial class ChatHeader : UserControl
             or nameof(MainViewModel.ConversationSystemPromptVisible))
         {
             SyncSecondaryUi();
+            if (e.PropertyName == nameof(MainViewModel.IsImageWorkbenchVisible) && _main?.IsImageWorkbenchVisible == true)
+                Dispatcher.UIThread.Post(_workbenchTabThumb.Sync, DispatcherPriority.Loaded);
         }
     }
 
@@ -217,8 +252,9 @@ public partial class ChatHeader : UserControl
 
         PART_SystemPromptDot.IsVisible = !string.IsNullOrWhiteSpace(_main.Chat.ConversationSystemPrompt);
         PART_WorkbenchModelLabel.Text = _main.Settings.SelectedWorkbenchImageGenerationModel?.Label
-            ?? _main.Settings.WorkbenchImageGenerationModelId
-            ?? "图像模型";
+            ?? (string.IsNullOrWhiteSpace(_main.Settings.WorkbenchImageGenerationModelId)
+                ? "未配置图像模型"
+                : _main.Settings.WorkbenchImageGenerationModelId);
 
         var brushKey = _main.CloudSyncStatusKind switch
         {

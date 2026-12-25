@@ -2,6 +2,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:views="clr-namespace:MolaGPT.App.Views"
         xmlns:vm="clr-namespace:MolaGPT.ViewModels;assembly=MolaGPT.ViewModels"
+        xmlns:m="clr-namespace:MolaGPT.Core.Personalization;assembly=MolaGPT.Core"
         x:Class="MolaGPT.App.Views.PersonalizationWindow"
         x:DataType="vm:PersonalizationViewModel"
         Title="个性化记忆"
@@ -54,7 +55,7 @@
     </Border>
   </views:MolaContentWindow.Header>
 
-  <Grid RowDefinitions="Auto,*,Auto">
+  <Grid RowDefinitions="Auto,Auto,*,Auto">
     <!-- Master toggle. Same server setting as the settings account page, so it
          is pinned above the scroll: it gates everything below it. -->
     <Border Grid.Row="0" Classes="settingscard" Margin="24,18,24,10">
@@ -72,78 +73,115 @@
       </Grid>
     </Border>
 
-    <ScrollViewer Grid.Row="1"
+    <Grid Grid.Row="1" ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10" Margin="24,2,24,4">
+      <Border Grid.Column="0" Classes="segtrack">
+        <StackPanel Orientation="Horizontal" Spacing="2">
+          <Button Name="PART_TabEntries" Classes="segtab active" Click="OnTabClick">
+            <TextBlock Text="记忆" VerticalAlignment="Center" />
+          </Button>
+          <Button Name="PART_TabDreams" Classes="segtab" Click="OnTabClick">
+            <TextBlock Text="整理记录" VerticalAlignment="Center" />
+          </Button>
+          <Button Name="PART_TabTopics" Classes="segtab" Click="OnTabClick">
+            <TextBlock Text="主题档案" VerticalAlignment="Center" />
+          </Button>
+        </StackPanel>
+      </Border>
+      <Border Grid.Column="1" Classes="searchbox" Height="34" Padding="10,5">
+        <Grid ColumnDefinitions="Auto,*">
+          <TextBlock Classes="icon" Text="&#xE721;" FontSize="12" Margin="0,0,8,0"
+                     VerticalAlignment="Center" Foreground="{DynamicResource Brush.Text.Muted}" />
+          <TextBox Grid.Column="1" Name="PART_Search"
+                   PlaceholderText="搜索记忆、整理记录和主题"
+                   TextChanged="OnSearchChanged" />
+        </Grid>
+      </Border>
+      <Button Grid.Column="2" Name="PART_Refresh" Classes="ghostaction"
+              VerticalAlignment="Center" ToolTip.Tip="重新拉取"
+              Click="OnRefreshClick">
+        <StackPanel Classes="inlinerow" Spacing="6">
+          <TextBlock Classes="icon" Text="&#xE72C;" FontSize="12" />
+          <TextBlock Text="刷新" FontSize="{DynamicResource Font.Size.Small}" />
+        </StackPanel>
+      </Button>
+    </Grid>
+
+    <ScrollViewer Grid.Row="2"
+                  Name="PART_EntriesPanel"
                   Margin="24,0,14,0"
                   Padding="0,0,10,0"
                   VerticalScrollBarVisibility="Auto"
                   HorizontalScrollBarVisibility="Disabled">
       <StackPanel>
-        <!-- Writing controls sit above the list and stay there: with 38 entries
-             the old bottom placement was a long scroll away. Collapsed by
-             default, because expanded they are ~400px of a 748px window and
-             would push the list they belong to off screen. -->
-        <TextBlock Classes="section" Text="添加记忆和风格设置" Margin="2,18,2,8" />
-        <Border Classes="settingscard">
-          <StackPanel>
-            <Expander Name="PART_AddExpander" Classes="settingexpander">
-              <Expander.Header>
-                <StackPanel Margin="16,13">
-                  <TextBlock Classes="rowtitle" Text="添加记忆" />
-                  <TextBlock Classes="hint"
-                             Text="想让 MolaGPT 主动记住的事。" />
+        <StackPanel Name="PART_WritingSection">
+          <!-- Writing controls sit above the list and stay there: with 38 entries
+               the old bottom placement was a long scroll away. Collapsed by
+               default, because expanded they are ~400px of a 748px window and
+               would push the list they belong to off screen. -->
+          <TextBlock Classes="section" Text="添加记忆和风格设置" Margin="2,18,2,8" />
+          <Border Classes="settingscard">
+            <StackPanel>
+              <Expander Name="PART_AddExpander" Classes="settingexpander">
+                <Expander.Header>
+                  <StackPanel Margin="16,13">
+                    <TextBlock Classes="rowtitle" Text="添加记忆" />
+                    <TextBlock Classes="hint"
+                               Text="想让 MolaGPT 主动记住的事。" />
+                  </StackPanel>
+                </Expander.Header>
+                <StackPanel Margin="16,2,16,16" Spacing="10">
+                  <TextBox Name="PART_NewMemoryText"
+                           Classes="field"
+                           PlaceholderText="例如：我在做一个 Android 记忆管理应用。"
+                           AcceptsReturn="True" MinLines="2" MaxLines="9" MaxLength="300"
+                           ScrollViewer.VerticalScrollBarVisibility="Auto" />
+                  <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
+                    <TextBlock Grid.Column="0" Text="归入" Classes="hint"
+                               Margin="0" VerticalAlignment="Center" />
+                    <ComboBox Grid.Column="1" Name="PART_NewMemorySection"
+                              Classes="field" MinWidth="180" MaxWidth="230"
+                              HorizontalAlignment="Left" />
+                    <Button Grid.Column="2" Name="PART_AddMemory" Content="添加"
+                            Classes="primary" Padding="18,7"
+                            Click="OnAddMemoryClick" />
+                  </Grid>
                 </StackPanel>
-              </Expander.Header>
-              <StackPanel Margin="16,2,16,16" Spacing="10">
-                <TextBox Name="PART_NewMemoryText"
-                         Classes="field"
-                         PlaceholderText="例如：我在做一个 Android 记忆管理应用。"
-                         AcceptsReturn="True" MinLines="2" MaxLines="9" MaxLength="300"
-                         ScrollViewer.VerticalScrollBarVisibility="Auto" />
-                <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
-                  <TextBlock Grid.Column="0" Text="归入" Classes="hint"
-                             Margin="0" VerticalAlignment="Center" />
-                  <ComboBox Grid.Column="1" Name="PART_NewMemorySection"
-                            Classes="field" MinWidth="180" MaxWidth="230"
-                            HorizontalAlignment="Left" />
-                  <Button Grid.Column="2" Name="PART_AddMemory" Content="添加"
-                          Classes="primary" Padding="18,7"
-                          Click="OnAddMemoryClick" />
-                </Grid>
-              </StackPanel>
-            </Expander>
+              </Expander>
 
-            <Border Classes="divider" />
+              <Border Classes="divider" />
 
-            <Expander Name="PART_StyleExpander" Classes="settingexpander">
-              <Expander.Header>
-                <StackPanel Margin="16,13">
-                  <TextBlock Classes="rowtitle" Text="对话风格" />
-                  <TextBlock Name="PART_StyleSummary" Classes="hint"
-                             Text="设置回复的语气与组织方式。" />
+              <Expander Name="PART_StyleExpander" Classes="settingexpander">
+                <Expander.Header>
+                  <StackPanel Margin="16,13">
+                    <TextBlock Classes="rowtitle" Text="对话风格" />
+                    <TextBlock Name="PART_StyleSummary" Classes="hint"
+                               Text="设置回复的语气与组织方式。" />
+                  </StackPanel>
+                </Expander.Header>
+                <StackPanel Margin="16,2,16,16" Spacing="12">
+                  <WrapPanel Name="PART_StyleChecks" Orientation="Horizontal" Margin="0,0,0,-8" />
+                  <!-- 500 characters is roughly 17 lines here, and the section is
+                       collapsed by default, so the box may grow: it only reaches
+                       this height once there is that much to read. -->
+                  <TextBox Name="PART_CustomInstruction"
+                           Classes="field"
+                           PlaceholderText="自定义指令（可选），例如：希望你回答更直接，先给结论再展开。"
+                           AcceptsReturn="True" MinLines="3" MaxLines="14" MaxLength="500"
+                           ScrollViewer.VerticalScrollBarVisibility="Auto"
+                           TextChanged="OnCustomInstructionChanged" />
+                  <Grid ColumnDefinitions="*,Auto">
+                    <TextBlock Grid.Column="0" Name="PART_CustomCount" Classes="hint"
+                               Margin="0" VerticalAlignment="Center" />
+                    <Button Grid.Column="1" Name="PART_SaveStyle" Content="保存风格"
+                            Classes="primary" Padding="18,7" IsEnabled="False"
+                            Click="OnSaveStyleClick" />
+                  </Grid>
                 </StackPanel>
-              </Expander.Header>
-              <StackPanel Margin="16,2,16,16" Spacing="12">
-                <WrapPanel Name="PART_StyleChecks" Orientation="Horizontal" Margin="0,0,0,-8" />
-                <!-- 500 characters is roughly 17 lines here, and the section is
-                     collapsed by default, so the box may grow: it only reaches
-                     this height once there is that much to read. -->
-                <TextBox Name="PART_CustomInstruction"
-                         Classes="field"
-                         PlaceholderText="自定义指令（可选），例如：希望你回答更直接，先给结论再展开。"
-                         AcceptsReturn="True" MinLines="3" MaxLines="14" MaxLength="500"
-                         ScrollViewer.VerticalScrollBarVisibility="Auto"
-                         TextChanged="OnCustomInstructionChanged" />
-                <Grid ColumnDefinitions="*,Auto">
-                  <TextBlock Grid.Column="0" Name="PART_CustomCount" Classes="hint"
-                             Margin="0" VerticalAlignment="Center" />
-                  <Button Grid.Column="1" Name="PART_SaveStyle" Content="保存风格"
-                          Classes="primary" Padding="18,7" IsEnabled="False"
-                          Click="OnSaveStyleClick" />
-                </Grid>
-              </StackPanel>
-            </Expander>
-          </StackPanel>
-        </Border>
+              </Expander>
+            </StackPanel>
+          </Border>
+
+        </StackPanel>
 
         <!-- Pending candidates. Brand-tinted because it is the one block that
              asks the user for a decision rather than reporting state. -->
@@ -191,20 +229,12 @@
         </StackPanel>
 
         <!-- Entries -->
-        <Grid ColumnDefinitions="Auto,*,Auto" Margin="2,20,2,8">
+        <Grid ColumnDefinitions="Auto,*" Margin="2,20,2,8">
           <TextBlock Grid.Column="0" Classes="section" Text="记忆条目" Margin="0"
                      VerticalAlignment="Center" />
           <TextBlock Grid.Column="1" Name="PART_Projection" Classes="hint"
-                     Margin="12,0,12,0" VerticalAlignment="Center"
+                     Margin="12,0,0,0" VerticalAlignment="Center"
                      TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
-          <Button Grid.Column="2" Name="PART_Refresh" Classes="ghostaction"
-                  VerticalAlignment="Center" ToolTip.Tip="重新拉取"
-                  Click="OnRefreshClick">
-            <StackPanel Classes="inlinerow" Spacing="6">
-              <TextBlock Classes="icon" Text="&#xE72C;" FontSize="12" />
-              <TextBlock Text="刷新" FontSize="{DynamicResource Font.Size.Small}" />
-            </StackPanel>
-          </Button>
         </Grid>
 
         <!-- Injection budget. Hidden until the server reports one, because a
@@ -266,6 +296,13 @@
                                        TextTrimming="CharacterEllipsis" />
                           </StackPanel>
 
+                          <TextBlock Text="{Binding SourceText}"
+                                     IsVisible="{Binding HasSourceText}"
+                                     Margin="0,-4,0,0"
+                                     FontSize="{DynamicResource Font.Size.XSmall}"
+                                     Foreground="{DynamicResource Brush.Text.Muted}"
+                                     TextTrimming="CharacterEllipsis" />
+
                           <!-- Flags only when they say something. Eight identical
                                grey pills said nothing. -->
                           <WrapPanel Orientation="Horizontal" Margin="0,-3,0,0"
@@ -323,29 +360,120 @@
           </ItemsControl.ItemTemplate>
         </ItemsControl>
 
-        <!-- Danger zone -->
-        <TextBlock Classes="section" Text="数据清除" />
-        <!-- Neutral card, red only on the control that does the damage: a
-             pink block in a column of grey ones reads as a rendering fault. -->
-        <Border Classes="settingscard">
-          <Grid Classes="settingrow" ColumnDefinitions="*,Auto">
-            <StackPanel Grid.Column="0" Margin="0,0,20,0" VerticalAlignment="Center">
-              <TextBlock Classes="rowtitle" Text="清除全部记忆" />
-              <TextBlock Classes="hint"
-                         Text="永久删除服务器上的全部长期记忆，此操作不可撤销。" />
-            </StackPanel>
-            <Button Grid.Column="1" Name="PART_ClearAll" Content="清除"
-                    Classes="outline danger" Padding="16,7"
-                    VerticalAlignment="Center" Click="OnClearAllClick" />
-          </Grid>
-        </Border>
+        <StackPanel Name="PART_DangerSection">
+          <!-- Danger zone -->
+          <TextBlock Classes="section" Text="数据清除" />
+          <!-- Neutral card, red only on the control that does the damage: a
+               pink block in a column of grey ones reads as a rendering fault. -->
+          <Border Classes="settingscard">
+            <Grid Classes="settingrow" ColumnDefinitions="*,Auto">
+              <StackPanel Grid.Column="0" Margin="0,0,20,0" VerticalAlignment="Center">
+                <TextBlock Classes="rowtitle" Text="清除全部记忆" />
+                <TextBlock Classes="hint"
+                           Text="永久删除服务器上的全部长期记忆，此操作不可撤销。" />
+              </StackPanel>
+              <Button Grid.Column="1" Name="PART_ClearAll" Content="清除"
+                      Classes="outline danger" Padding="16,7"
+                      VerticalAlignment="Center" Click="OnClearAllClick" />
+            </Grid>
+          </Border>
 
-        <TextBlock Classes="hint" Margin="2,14,2,20" TextAlignment="Center"
-                   Text="记忆由 MolaGPT 在夜间自动整理生成，可能不完全准确；可随时评分、修正、删除或自行添加。" />
+          <TextBlock Classes="hint" Margin="2,14,2,20" TextAlignment="Center"
+                     Text="记忆由 MolaGPT 在夜间自动整理生成，可能不完全准确；可随时评分、修正、删除或自行添加。" />
+        </StackPanel>
       </StackPanel>
     </ScrollViewer>
 
-    <Border Grid.Row="2"
+    <!-- Consolidation runs and the topic archive share one panel: only their
+         list differs, and each is a plain newest-first column of cards. -->
+    <ScrollViewer Grid.Row="2"
+                  Name="PART_RecordsPanel"
+                  IsVisible="False"
+                  Margin="24,0,14,0"
+                  Padding="0,0,10,0"
+                  VerticalScrollBarVisibility="Auto"
+                  HorizontalScrollBarVisibility="Disabled">
+      <StackPanel Margin="0,12,0,20">
+        <Grid Name="PART_OrganizeRow" ColumnDefinitions="*,Auto" Margin="2,0,2,10">
+          <TextBlock Grid.Column="0" Classes="hint" Margin="0" VerticalAlignment="Center"
+                     Text="每晚自动整理一次，每周再通盘复盘。" />
+          <Button Grid.Column="1" Name="PART_Organize" Content="立即整理"
+                  Classes="outline" Padding="16,6" Click="OnOrganizeClick" />
+        </Grid>
+
+        <ItemsControl Name="PART_Dreams">
+          <ItemsControl.ItemTemplate>
+            <DataTemplate x:DataType="m:DreamRecord">
+              <Border Classes="memorycard">
+                <StackPanel Spacing="8">
+                  <TextBlock Text="{Binding Date}" Classes="grouptitle" Margin="0" />
+                  <TextBlock Text="{Binding Narrative}" TextWrapping="Wrap" LineHeight="21" />
+                  <ItemsControl ItemsSource="{Binding Changes}" IsVisible="{Binding HasChanges}">
+                    <ItemsControl.ItemsPanel>
+                      <ItemsPanelTemplate><WrapPanel /></ItemsPanelTemplate>
+                    </ItemsControl.ItemsPanel>
+                    <ItemsControl.ItemTemplate>
+                      <DataTemplate x:DataType="x:String">
+                        <Border Classes="tag"><TextBlock Text="{Binding}" /></Border>
+                      </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                  </ItemsControl>
+                </StackPanel>
+              </Border>
+            </DataTemplate>
+          </ItemsControl.ItemTemplate>
+        </ItemsControl>
+
+        <ItemsControl Name="PART_Topics">
+          <ItemsControl.ItemTemplate>
+            <DataTemplate x:DataType="vm:MemoryTopicRow">
+              <Border Classes="settingscard">
+                <Expander Classes="settingexpander" IsExpanded="{Binding IsExpanded}">
+                  <Expander.Header>
+                    <StackPanel Margin="16,13">
+                      <TextBlock Classes="rowtitle" Text="{Binding Title}" TextTrimming="CharacterEllipsis" />
+                      <TextBlock Classes="hint" Text="{Binding Preview}" IsVisible="{Binding !IsExpanded}"
+                                 TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
+                      <TextBlock Classes="hint" Text="{Binding MetaText}"
+                                 FontSize="{DynamicResource Font.Size.XSmall}" />
+                    </StackPanel>
+                  </Expander.Header>
+                  <StackPanel Margin="16,0,16,14">
+                    <ItemsControl ItemsSource="{Binding Items}">
+                      <ItemsControl.ItemTemplate>
+                        <DataTemplate x:DataType="vm:MemoryTopicItemRow">
+                          <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="12" Margin="0,3">
+                            <TextBlock Grid.Column="0" Text="{Binding Text}" TextWrapping="Wrap"
+                                       LineHeight="21" VerticalAlignment="Center" />
+                            <TextBlock Grid.Column="1" Text="{Binding Date}" Classes="muted"
+                                       FontSize="{DynamicResource Font.Size.XSmall}"
+                                       VerticalAlignment="Center" />
+                            <Button Grid.Column="2" Classes="inlineaction" Tag="{Binding}"
+                                    Click="OnDeleteTopicItem" ToolTip.Tip="删除这条内容">
+                              <TextBlock Classes="icon" Text="&#xE74D;" FontSize="13" />
+                            </Button>
+                          </Grid>
+                        </DataTemplate>
+                      </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                    <Button Content="删除整个主题" Classes="outline danger" Padding="14,5" Margin="0,8,0,0"
+                            HorizontalAlignment="Right" IsVisible="{Binding !IsPartial}"
+                            Tag="{Binding}" Click="OnDeleteTopic" />
+                  </StackPanel>
+                </Expander>
+              </Border>
+            </DataTemplate>
+          </ItemsControl.ItemTemplate>
+        </ItemsControl>
+
+        <Border Name="PART_RecordsEmpty" Classes="emptystate" IsVisible="False">
+          <TextBlock Name="PART_RecordsEmptyText" Classes="muted" TextAlignment="Center" TextWrapping="Wrap"
+                     FontSize="{DynamicResource Font.Size.Small}" />
+        </Border>
+      </StackPanel>
+    </ScrollViewer>
+
+    <Border Grid.Row="3"
             Background="{DynamicResource Brush.Bg.Secondary}"
             BorderBrush="{DynamicResource Brush.Divider}"
             BorderThickness="0,1,0,0"

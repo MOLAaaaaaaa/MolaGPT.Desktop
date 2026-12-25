@@ -2,7 +2,7 @@ using CommunityToolkit.Mvvm.ComponentModel;
 
 namespace MolaGPT.ViewModels;
 
-public enum ConversationSource { All, MolaGpt, Byok }
+public enum ConversationSource { All, Cloud, Local, Image }
 
 /// <summary>A heading in the sidebar: 项目, 对话, or the number of search results.</summary>
 public sealed partial class SidebarSection(string title, bool foldable = false) : ObservableObject
@@ -23,15 +23,16 @@ public sealed partial class SidebarSection(string title, bool foldable = false) 
     private ConversationSource? _source;
 
     public bool HasSourceChoice => Source is not null;
-    public bool IsFiltered => Source is ConversationSource.MolaGpt or ConversationSource.Byok;
+    public bool IsFiltered => Source is not null and not ConversationSource.All;
     public string SourceLabel => LabelOf(Source ?? ConversationSource.All);
 
     internal void SetSource(ConversationSource? source) => Source = source;
 
     public static string LabelOf(ConversationSource source) => source switch
     {
-        ConversationSource.MolaGpt => "MolaGPT",
-        ConversationSource.Byok => "BYOK",
+        ConversationSource.Cloud => "网页版",
+        ConversationSource.Local => "本地",
+        ConversationSource.Image => "图像",
         _ => "全部",
     };
 }

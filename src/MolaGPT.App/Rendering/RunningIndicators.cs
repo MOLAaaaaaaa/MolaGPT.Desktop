@@ -2,9 +2,9 @@ using System.Diagnostics;
 using Avalonia;
 using Avalonia.Animation;
 using Avalonia.Controls;
+using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Media.Immutable;
-using Avalonia.Reactive;
 using Avalonia.VisualTree;
 
 namespace MolaGPT.App.Rendering;
@@ -26,7 +26,10 @@ internal sealed class FrameLoop
     private readonly Visual _owner;
     private readonly Action<double> _tick;
     private readonly Action<TimeSpan> _frame;
-    private readonly List<IDisposable> _visibility = new();
+    private readonly List<Visual> _ancestors = [];
+    private TopLevel? _topLevel;
+    private Rect? _viewport;
+    private double _lastFrame;
     private bool _active;
     private bool _queued;
 
@@ -37,23 +40,42 @@ internal sealed class FrameLoop
         _frame = OnFrame;
         owner.AttachedToVisualTree += (_, _) => WatchVisibility();
         owner.DetachedFromVisualTree += (_, _) => UnwatchVisibility();
-        if (owner.IsAttachedToVisualTree()) WatchVisibility();
     }
 
     // Visual.IsEffectivelyVisibleChanged is internal, so the chain is watched
     // directly: any ancestor showing again has to restart the frames.
     private void WatchVisibility()
     {
-        UnwatchVisibility();
-        var observer = new AnonymousObserver<bool>(_ => Update());
+        if (!_active || _ancestors.Count != 0) return;
+        _topLevel = TopLevel.GetTopLevel(_owner);
+        if (_owner is Layoutable control) control.EffectiveViewportChanged += OnViewportChanged;
         for (Visual? visual = _owner; visual is not null; visual = visual.GetVisualParent())
-            _visibility.Add(visual.GetObservable(Visual.IsVisibleProperty).Subscribe(observer));
+        {
+            _ancestors.Add(visual);
+            visual.PropertyChanged += OnVisibilityChanged;
+        }
+        Update();
+    }
+
+    private void OnVisibilityChanged(object? sender, AvaloniaPropertyChangedEventArgs e)
+    {
+        if (e.Property == Visual.IsVisibleProperty || e.Property == Window.WindowStateProperty
+            || sender == _owner && e.Property == Visual.BoundsProperty) Update();
+    }
+
+    private void OnViewportChanged(object? sender, EffectiveViewportChangedEventArgs e)
+    {
+        _viewport = e.EffectiveViewport;
+        Update();
     }
 
     private void UnwatchVisibility()
     {
-        foreach (var subscription in _visibility) subscription.Dispose();
-        _visibility.Clear();
+        foreach (var visual in _ancestors) visual.PropertyChanged -= OnVisibilityChanged;
+        _ancestors.Clear();
+        if (_owner is Layoutable control) control.EffectiveViewportChanged -= OnViewportChanged;
+        _viewport = null;
+        _topLevel = null;
     }
 
     public bool IsActive
@@ -61,24 +83,29 @@ internal sealed class FrameLoop
         get => _active;
         set
         {
+            if (_active == value) return;
             _active = value;
-            Update();
+            if (!value) UnwatchVisibility();
+            else if (_owner.IsAttachedToVisualTree()) WatchVisibility();
         }
     }
 
-    private bool ShouldRun => _active && _owner.IsEffectivelyVisible && _owner.IsAttachedToVisualTree();
+    private bool ShouldRun => _active && _owner.IsEffectivelyVisible && _topLevel is not null
+        && _topLevel is not Window { WindowState: WindowState.Minimized }
+        && (_viewport is not { } area || area.Intersects(new Rect(_owner.Bounds.Size)));
 
     private void Update()
     {
-        if (!ShouldRun) return;
-        _tick(Now);
+        if (_queued || !ShouldRun) return;
+        _lastFrame = Now;
+        _tick(_lastFrame);
         Request();
     }
 
     // A queued callback cannot be withdrawn; it simply finds the loop stopped.
     private void Request()
     {
-        if (_queued || TopLevel.GetTopLevel(_owner) is not { } topLevel) return;
+        if (_queued || _topLevel is not { } topLevel) return;
         _queued = true;
         topLevel.RequestAnimationFrame(_frame);
     }
@@ -87,8 +114,51 @@ internal sealed class FrameLoop
     {
         _queued = false;
         if (!ShouldRun) return;
-        _tick(Now);
+        // The low-latency swap chain can request 200 frames/s. Small
+        // indicators only need a fraction of those redraws at high refresh.
+        var now = Now;
+        if (now - _lastFrame >= 1d / 80)
+        {
+            _lastFrame = now;
+            _tick(now);
+        }
         Request();
+    }
+}
+
+/// <summary>Three staggered dots sharing the same visibility-aware frame loop.</summary>
+public sealed class PendingDots : Control
+{
+    public static readonly StyledProperty<IBrush?> FillProperty =
+        AvaloniaProperty.Register<PendingDots, IBrush?>(nameof(Fill));
+
+    private double _phase;
+
+    static PendingDots() => AffectsRender<PendingDots>(FillProperty);
+
+    public PendingDots()
+    {
+        _ = new FrameLoop(this, seconds =>
+        {
+            _phase = seconds % 1.2;
+            InvalidateVisual();
+        }) { IsActive = true };
+    }
+
+    public IBrush? Fill
+    {
+        get => GetValue(FillProperty);
+        set => SetValue(FillProperty, value);
+    }
+
+    public override void Render(DrawingContext context)
+    {
+        for (var i = 0; i < 3; i++)
+        {
+            var opacity = 0.64 - 0.36 * Math.Cos((_phase - i * 0.15) * Math.Tau / 1.2);
+            using var alpha = context.PushOpacity(opacity);
+            context.DrawEllipse(Fill, null, new Point(3 + 10 * i, 3), 3, 3);
+        }
     }
 }
 

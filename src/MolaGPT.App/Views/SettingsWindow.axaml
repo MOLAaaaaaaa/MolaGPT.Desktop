@@ -3,6 +3,7 @@
         xmlns:vm="clr-namespace:MolaGPT.ViewModels;assembly=MolaGPT.ViewModels"
         xmlns:pres="clr-namespace:MolaGPT.Presentation;assembly=MolaGPT.Presentation"
         xmlns:m="clr-namespace:MolaGPT.Core.Models;assembly=MolaGPT.Core"
+        xmlns:r="clr-namespace:MolaGPT.App.Rendering"
         xmlns:v="clr-namespace:MolaGPT.App.Views"
         xmlns:agents="clr-namespace:MolaGPT.ViewModels.Agents;assembly=MolaGPT.ViewModels"
         xmlns:dto="clr-namespace:MolaGPT.Core.Chat.Agents;assembly=MolaGPT.Core"
@@ -224,29 +225,33 @@
                           IsChecked="{Binding AutoTitleEnabled, Mode=TwoWay}"
                           VerticalAlignment="Center" />
           </Grid>
-          <Border Classes="divider" />
-          <Grid Name="PART_TitleModelPanel" Classes="settingrow"
-                ColumnDefinitions="220,*" IsEnabled="{Binding AutoTitleEnabled}">
-            <StackPanel Grid.Column="0" Margin="0,0,20,0" VerticalAlignment="Center">
-              <TextBlock Classes="rowtitle" Text="生成标题使用的模型" />
-              <TextBlock Classes="hint" Text="默认使用当前对话的模型，每个新对话最多额外请求一次。" />
+          <r:ToolRevealPresenter IsOpen="{Binding AutoTitleEnabled}">
+            <StackPanel>
+              <Border Classes="divider" />
+              <Grid Name="PART_TitleModelPanel" Classes="settingrow"
+                    ColumnDefinitions="220,*">
+                <StackPanel Grid.Column="0" Margin="0,0,20,0" VerticalAlignment="Center">
+                  <TextBlock Classes="rowtitle" Text="生成标题使用的模型" />
+                  <TextBlock Classes="hint" Text="默认使用当前对话的模型，每个新对话最多额外请求一次。" />
+                </StackPanel>
+                <Grid Grid.Column="1" ColumnDefinitions="*,Auto" VerticalAlignment="Center">
+                  <ComboBox Grid.Column="0" Name="PART_TitleModel"
+                            Classes="settingsinput"
+                            HorizontalAlignment="Stretch"
+                            ItemsSource="{Binding TitleProviderModels}"
+                            SelectedItem="{Binding SelectedTitleProviderModel, Mode=TwoWay}">
+                    <ComboBox.ItemTemplate>
+                      <DataTemplate x:DataType="vm:TitleProviderModelOption">
+                        <TextBlock Text="{Binding Label}" />
+                      </DataTemplate>
+                    </ComboBox.ItemTemplate>
+                  </ComboBox>
+                  <Button Grid.Column="1" Classes="outline" Content="模型管理..."
+                          Padding="12,7" Margin="10,0,0,0" Click="OnManageProviders" />
+                </Grid>
+              </Grid>
             </StackPanel>
-            <Grid Grid.Column="1" ColumnDefinitions="*,Auto" VerticalAlignment="Center">
-              <ComboBox Grid.Column="0" Name="PART_TitleModel"
-                        Classes="settingsinput"
-                        HorizontalAlignment="Stretch"
-                        ItemsSource="{Binding TitleProviderModels}"
-                        SelectedItem="{Binding SelectedTitleProviderModel, Mode=TwoWay}">
-                <ComboBox.ItemTemplate>
-                  <DataTemplate x:DataType="vm:TitleProviderModelOption">
-                    <TextBlock Text="{Binding Label}" />
-                  </DataTemplate>
-                </ComboBox.ItemTemplate>
-              </ComboBox>
-              <Button Grid.Column="1" Classes="outline" Content="模型管理..."
-                      Padding="12,7" Margin="10,0,0,0" Click="OnManageProviders" />
-            </Grid>
-          </Grid>
+          </r:ToolRevealPresenter>
         </StackPanel>
       </Border>
 
@@ -337,29 +342,33 @@
                           IsChecked="{Binding SubagentsEnabled, Mode=TwoWay}"
                           VerticalAlignment="Center" />
           </Grid>
-          <Border Classes="divider" />
-          <Grid Classes="settingrow" ColumnDefinitions="220,*" IsEnabled="{Binding SubagentsEnabled}">
-            <TextBlock Grid.Column="0" Classes="rowtitle" Text="默认模型"
-                       VerticalAlignment="Center" />
-            <ComboBox Grid.Column="1" Classes="settingsinput"
-                      HorizontalAlignment="Stretch"
-                      ItemsSource="{Binding SubagentProviderModels}"
-                      SelectedItem="{Binding SelectedSubagentProviderModel, Mode=TwoWay}">
-              <ComboBox.ItemTemplate>
-                <DataTemplate x:DataType="vm:TitleProviderModelOption">
-                  <TextBlock Text="{Binding Label}" />
-                </DataTemplate>
-              </ComboBox.ItemTemplate>
-            </ComboBox>
-          </Grid>
-          <Border Classes="divider" />
-          <Grid Classes="settingrow" ColumnDefinitions="*,Auto" IsEnabled="{Binding SubagentsEnabled}">
-            <TextBlock Grid.Column="0" Classes="rowtitle" Text="每个对话同时运行"
-                       VerticalAlignment="Center" />
-            <NumericUpDown Grid.Column="1" Classes="settingsinput" Width="120"
-                           Minimum="1" Maximum="4" Increment="1" FormatString="0"
-                           Value="{Binding SubagentMaxPerConversation, Mode=TwoWay}" />
-          </Grid>
+          <r:ToolRevealPresenter IsOpen="{Binding SubagentsEnabled}">
+            <StackPanel>
+              <Border Classes="divider" />
+              <Grid Classes="settingrow" ColumnDefinitions="220,*">
+                <TextBlock Grid.Column="0" Classes="rowtitle" Text="默认模型"
+                           VerticalAlignment="Center" />
+                <ComboBox Grid.Column="1" Classes="settingsinput"
+                          HorizontalAlignment="Stretch"
+                          ItemsSource="{Binding SubagentProviderModels}"
+                          SelectedItem="{Binding SelectedSubagentProviderModel, Mode=TwoWay}">
+                  <ComboBox.ItemTemplate>
+                    <DataTemplate x:DataType="vm:TitleProviderModelOption">
+                      <TextBlock Text="{Binding Label}" />
+                    </DataTemplate>
+                  </ComboBox.ItemTemplate>
+                </ComboBox>
+              </Grid>
+              <Border Classes="divider" />
+              <Grid Classes="settingrow" ColumnDefinitions="*,Auto">
+                <TextBlock Grid.Column="0" Classes="rowtitle" Text="每个对话同时运行"
+                           VerticalAlignment="Center" />
+                <NumericUpDown Grid.Column="1" Classes="settingsinput" Width="120"
+                               Minimum="1" Maximum="4" Increment="1" FormatString="0"
+                               Value="{Binding SubagentMaxPerConversation, Mode=TwoWay}" />
+              </Grid>
+            </StackPanel>
+          </r:ToolRevealPresenter>
         </StackPanel>
       </Border>
 
@@ -488,7 +497,7 @@
                        VerticalAlignment="Center" TextWrapping="Wrap"
                        Text="{Binding TestStatus}" />
             <Button Grid.Column="1" Classes="outline" Padding="14,7"
-                    Content="{Binding TestButtonText}"
+                    Content="{Binding TestButtonText}" AutomationProperties.Name="测试连接"
                     Command="{Binding TestConnectionCommand}" />
           </Grid>
         </StackPanel>
@@ -564,8 +573,9 @@
           <ToggleButton Grid.Column="1" Classes="settingtoggle" IsChecked="{Binding SelectionEnabled, Mode=TwoWay}" AutomationProperties.Name="启用划词助手" />
         </Grid>
       </Border>
-      <StackPanel IsEnabled="{Binding SelectionEnabled}">
-        <TextBlock Classes="section" Text="触发与暂停" />
+      <r:ToolRevealPresenter IsOpen="{Binding SelectionEnabled}">
+        <StackPanel>
+          <TextBlock Classes="section" Text="触发与暂停" />
         <Border Classes="settingscard">
           <StackPanel>
             <Grid Classes="settingrow" ColumnDefinitions="*,Auto">
@@ -686,7 +696,8 @@
             </StackPanel>
           </StackPanel>
         </Border>
-      </StackPanel>
+        </StackPanel>
+      </r:ToolRevealPresenter>
       <TextBlock Classes="hint" Margin="4,12,4,0" Text="部分应用或以管理员身份运行的程序可能无法读取选区。" />
       </StackPanel>
     </ControlTemplate>
@@ -894,6 +905,11 @@
           <Border Classes="settingscard">
             <ScrollViewer MaxHeight="260">
               <ItemsControl ItemsSource="{Binding Sessions}" Margin="8">
+                <ItemsControl.ItemsPanel>
+                  <ItemsPanelTemplate>
+                    <VirtualizingStackPanel />
+                  </ItemsPanelTemplate>
+                </ItemsControl.ItemsPanel>
                 <ItemsControl.ItemTemplate>
                   <DataTemplate x:DataType="dto:AgentSessionStateDto">
                     <Grid ColumnDefinitions="*,Auto" Margin="8,6">
@@ -1942,10 +1958,13 @@
         <TextBlock Classes="pagesubtitle" Text="管理 MolaGPT 在此设备上使用的存储空间。" />
         <Border Name="PART_StorageLoading" Classes="settingscard" Padding="20">
           <StackPanel Spacing="12">
-            <TextBlock Name="PART_StorageStatus" Text="正在计算…" FontSize="14" FontWeight="Medium"
+            <TextBlock Name="PART_StorageStatus" Text="无法计算存储空间" IsVisible="False" FontSize="14" FontWeight="Medium"
                        Foreground="{DynamicResource Brush.Text.Secondary}" />
-            <ProgressBar Name="PART_StorageProgress" IsIndeterminate="True" Height="4"
-                         Foreground="{DynamicResource Brush.Text.Secondary}" />
+            <StackPanel Name="PART_StorageSkeleton" Spacing="10" r:Shimmer.IsActive="True" AutomationProperties.Name="正在计算存储空间">
+              <Border Classes="skeleton" Width="136" Height="26" HorizontalAlignment="Left" />
+              <Border Classes="skeleton" Height="8" HorizontalAlignment="Stretch" />
+              <Border Classes="skeleton" Width="280" Height="12" HorizontalAlignment="Left" />
+            </StackPanel>
           </StackPanel>
         </Border>
         <StackPanel Name="PART_StorageContent" IsVisible="False">
@@ -2110,7 +2129,7 @@
                   <TextBlock Classes="rowtitle" Text="正在整理记忆" />
                   <TextBlock Classes="hint" Text="整理完成后将通过通知提示您。" />
                 </StackPanel>
-                <ProgressBar Grid.Column="1" IsIndeterminate="True" Width="120" MinWidth="0" Height="4"
+                <ProgressBar Grid.Column="1" IsIndeterminate="{Binding IsConsolidating}" Width="120" MinWidth="0" Height="4"
                              ClipToBounds="True" HorizontalAlignment="Right" VerticalAlignment="Center" />
               </Grid>
             </Border>
@@ -3607,7 +3626,21 @@
           </Grid>
           <Border Classes="settingscard">
             <StackPanel>
-              <Grid Classes="settingrow" ColumnDefinitions="*,*">
+              <StackPanel Name="PART_UsageSkeleton" Classes="fieldrow" Spacing="12" IsVisible="False"
+                          r:Shimmer.IsActive="True" AutomationProperties.Name="正在加载用量">
+                <Grid ColumnDefinitions="*,*">
+                  <StackPanel Grid.Column="0" Spacing="8">
+                    <Border Classes="skeleton" Width="76" Height="12" HorizontalAlignment="Left" />
+                    <Border Classes="skeleton" Width="116" Height="26" HorizontalAlignment="Left" />
+                  </StackPanel>
+                  <StackPanel Grid.Column="1" Spacing="8">
+                    <Border Classes="skeleton" Width="92" Height="12" HorizontalAlignment="Left" />
+                    <Border Classes="skeleton" Width="128" Height="26" HorizontalAlignment="Left" />
+                  </StackPanel>
+                </Grid>
+                <Border Classes="skeleton" Height="6" HorizontalAlignment="Stretch" />
+              </StackPanel>
+              <Grid Name="PART_UsageMetrics" Classes="settingrow" ColumnDefinitions="*,*">
                 <StackPanel Grid.Column="0">
                   <TextBlock Name="PART_TotalRequestsLabel" Classes="hint" Margin="0" Text="额度剩余" />
                   <TextBlock Name="PART_TotalRequests" Classes="usagefigure" Text="—" />
@@ -3938,13 +3971,11 @@
                 </Button>
               </Grid>
             </Border>
-            <ScrollViewer Name="PART_NavScroll" VerticalScrollBarVisibility="Auto"
-                          HorizontalScrollBarVisibility="Disabled">
-              <Panel>
-              <StackPanel Name="PART_SearchPanel" IsVisible="False" Margin="10,0,10,14">
+            <Panel>
+              <Grid Name="PART_SearchPanel" IsVisible="False" Margin="10,0,10,14">
                 <ListBox Name="PART_SearchResults" Background="Transparent" BorderThickness="0" Padding="0"
+                         ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                          AutomationProperties.Name="搜索结果">
-                  <ListBox.ItemsPanel><ItemsPanelTemplate><StackPanel /></ItemsPanelTemplate></ListBox.ItemsPanel>
                   <ListBox.ItemTemplate>
                     <DataTemplate x:DataType="v:SettingsSearchResult">
                       <StackPanel Spacing="2">
@@ -3957,8 +3988,10 @@
                   </ListBox.ItemTemplate>
                 </ListBox>
                 <TextBlock Name="PART_SearchEmpty" Classes="hint" IsVisible="False"
-                           Margin="12,6" TextWrapping="Wrap" />
-              </StackPanel>
+                           Margin="12,6" VerticalAlignment="Top" TextWrapping="Wrap" />
+              </Grid>
+              <ScrollViewer Name="PART_NavScroll" VerticalScrollBarVisibility="Auto"
+                            HorizontalScrollBarVisibility="Disabled">
               <ListBox Name="PART_Nav"
                        Background="Transparent"
                        BorderThickness="0"
@@ -4062,8 +4095,8 @@
                 <ListBoxItem Content="MCP 服务器" Tag="PAGE_Mcp" />
                 <ListBoxItem Name="PART_SkillsNav" Content="技能" Tag="PAGE_Skills" />
               </ListBox>
-              </Panel>
-            </ScrollViewer>
+              </ScrollViewer>
+            </Panel>
             </DockPanel>
           </Border>
 
@@ -4499,7 +4532,7 @@
       <Setter Property="Background" Value="{DynamicResource Brush.Primary}" />
       <Setter Property="Foreground" Value="{DynamicResource Brush.Text.OnPrimary}" />
       <Setter Property="CornerRadius" Value="{DynamicResource Radius.Md}" />
-      <Setter Property="FontWeight" Value="SemiBold" />
+      <Setter Property="FontWeight" Value="Medium" />
     </Style>
     <Style Selector="Button.pillprimary:pointerover /template/ Border#PART_Root">
       <Setter Property="Background" Value="{DynamicResource Brush.Primary.Hover}" />

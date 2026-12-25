@@ -372,6 +372,7 @@ public sealed partial class RemoteControlHost
             }
             _anonymousSessions[peer] = session;
         }
+        MarkStateSyncNeeded();
         SendControlToPeer(peer, new JsonObject
         {
             ["v"] = 2, ["ctl"] = "offer", ["pair"] = pairText,
@@ -432,6 +433,7 @@ public sealed partial class RemoteControlHost
             room.Active = handshake;
             room.HandshakesStarted++;
         }
+        MarkStateSyncNeeded();
         SendControlToPeer(peer, new JsonObject
         {
             ["v"] = 2, ["ctl"] = "pair2_offer", ["roomId"] = AnonText.ToBase64Url(roomId),

@@ -103,8 +103,32 @@ public sealed class MolaPersonalizationService
     public Task<PersonalizationResult> DeleteAllMemoriesAsync(CancellationToken ct = default) =>
         WriteAsync(new JsonObject { ["action"] = "delete_all_memories" }, ct);
 
-    public async Task<bool> TriggerEvolutionAsync(CancellationToken ct = default) =>
-        (await WriteAsync(new JsonObject { ["action"] = "trigger_user_evolution" }, ct).ConfigureAwait(false)).Succeeded;
+    /// <summary>Starts a consolidation run now. It works in the background and
+    /// can take a while; fails with a reason when one is already running.</summary>
+    public Task<PersonalizationResult> TriggerEvolutionAsync(CancellationToken ct = default) =>
+        WriteAsync(new JsonObject { ["action"] = "trigger_user_evolution" }, ct);
+
+    /// <summary>Consolidation runs, newest first.</summary>
+    public async Task<IReadOnlyList<DreamRecord>?> GetDreamsAsync(CancellationToken ct = default)
+    {
+        var resp = await PostAsync(new JsonObject { ["action"] = "get_dreams" }, ct).ConfigureAwait(false);
+        return resp is null || !IsSuccess(resp) ? null : ParseDreams(resp);
+    }
+
+    /// <summary>Topic archive, most recently updated first.</summary>
+    public async Task<IReadOnlyList<MemoryTopic>?> GetTopicsAsync(CancellationToken ct = default)
+    {
+        var resp = await PostAsync(new JsonObject { ["action"] = "get_topics" }, ct).ConfigureAwait(false);
+        return resp is null || !IsSuccess(resp) ? null : ParseTopics(resp);
+    }
+
+    /// <param name="text">The item to delete; null deletes the whole topic.</param>
+    public Task<PersonalizationResult> DeleteTopicAsync(string slug, string? text, CancellationToken ct = default)
+    {
+        var body = new JsonObject { ["action"] = "delete_topic", ["slug"] = slug };
+        if (text is not null) body["text"] = text;
+        return WriteAsync(body, ct);
+    }
 
     public async Task<IReadOnlyList<MemoryCandidate>?> GetCandidatesAsync(CancellationToken ct = default)
     {
@@ -166,7 +190,8 @@ public sealed class MolaPersonalizationService
         var sources = (obj["sources"] as JsonArray)?
             .Select(el => el as JsonObject)
             .Where(o => o is not null && !string.IsNullOrWhiteSpace(o["chat_id"]?.GetValue<string>()))
-            .Select(o => new MemorySource(GetLong(o!["ts"]), o!["chat_id"]!.GetValue<string>()))
+            .Select(o => new MemorySource(
+                GetLong(o!["ts"]), o!["chat_id"]!.GetValue<string>(), NonBlank(o!["title"]?.GetValue<string>())))
             .ToList() ?? [];
         return new MemoryEntry(
             Id: NonBlank(obj["id"]?.GetValue<string>()) ?? index.ToString(),
@@ -185,6 +210,40 @@ public sealed class MolaPersonalizationService
             UserSet: GetBool(obj["user_set"]),
             Sources: sources);
     }
+
+    private static readonly (string Key, string Label)[] DreamChanges =
+    [
+        ("added", "新增"), ("merged", "强化"), ("superseded", "更新"),
+        ("deprecated", "失效"), ("faded", "淡忘"), ("cleaned", "清理")
+    ];
+
+    private static IReadOnlyList<DreamRecord> ParseDreams(JsonObject resp) =>
+        (resp["dreams"] as JsonArray ?? [])
+            .OfType<JsonObject>()
+            .Where(o => NonBlank(o["date"]?.GetValue<string>()) is not null)
+            .Select(o => new DreamRecord(
+                o["date"]!.GetValue<string>(),
+                o["narrative"]?.GetValue<string>() ?? "",
+                // PHP sends an empty diff as [] rather than {}.
+                o["diff"] is JsonObject diff
+                    ? DreamChanges.Where(c => GetInt(diff[c.Key]) > 0).Select(c => $"{c.Label} {GetInt(diff[c.Key])}").ToList()
+                    : []))
+            .ToList();
+
+    private static IReadOnlyList<MemoryTopic> ParseTopics(JsonObject resp) =>
+        (resp["topics"] as JsonArray ?? [])
+            .OfType<JsonObject>()
+            .Where(o => NonBlank(o["slug"]?.GetValue<string>()) is not null)
+            .Select(o => new MemoryTopic(
+                o["slug"]!.GetValue<string>(),
+                NonBlank(o["title"]?.GetValue<string>()) ?? o["slug"]!.GetValue<string>(),
+                GetLong(o["updated_ts"]),
+                (o["items"] as JsonArray ?? [])
+                    .OfType<JsonObject>()
+                    .Where(i => NonBlank(i["text"]?.GetValue<string>()) is not null)
+                    .Select(i => new MemoryTopicItem(i["date"]?.GetValue<string>() ?? "", i["text"]!.GetValue<string>()))
+                    .ToList()))
+            .ToList();
 
     private static MemoryCandidate? ParseCandidate(JsonObject obj)
     {

@@ -2758,13 +2758,13 @@ public sealed partial class ComposerViewModel : ObservableObject
 
     private bool CanStop() => IsSending;
     private bool CanGenerateReply(MessageViewModel? message) =>
-        CanStartTurnHere
-        && message is not null
+        message is not null
         && message.Role == ChatMessage.RoleAssistant
         && message.IsLatestAssistant
         && !message.IsStreaming
         && _chat.ActiveProvider is not null
-        && _chat.ActiveModel is not null;
+        && _chat.ActiveModel is not null
+        && CanStartTurnHere;
 
     private bool CanRetry(MessageViewModel? message)
     {
@@ -2776,7 +2776,16 @@ public sealed partial class ComposerViewModel : ObservableObject
         return error.NextAction != "switch_model" || _chat.ActiveModel?.DisplayName != message.ModelLabel;
     }
 
-    internal bool CanResumeRestrictedWork { get; set; }
+    internal bool CanResumeRestrictedWork
+    {
+        get;
+        set
+        {
+            if (field == value) return;
+            field = value;
+            ContinueCommand.NotifyCanExecuteChanged();
+        }
+    }
 
     private bool CanContinue(MessageViewModel? message)
     {

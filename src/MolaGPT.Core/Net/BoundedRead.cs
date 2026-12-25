@@ -17,7 +17,9 @@ public static class BoundedRead
                 var room = limit - (int)result.Length;
                 var count = await source.ReadAsync(buffer.AsMemory(0, Math.Min(buffer.Length, room + 1)), ct)
                     .ConfigureAwait(false);
-                if (count == 0) return result.ToArray();
+                // Known-size files already occupy the entire backing array.
+                // Keep the final read above so a growing file still hits the limit.
+                if (count == 0) return result.Length == result.Capacity ? result.GetBuffer() : result.ToArray();
                 if (count > room) throw new InvalidDataException($"Body exceeds {limit} bytes.");
                 result.Write(buffer, 0, count);
             }

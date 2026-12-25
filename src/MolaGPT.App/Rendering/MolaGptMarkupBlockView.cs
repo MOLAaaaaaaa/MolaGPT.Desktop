@@ -682,8 +682,16 @@ public sealed class MolaGptMarkupBlockView : ContentControl
 
     private void AddToolActions(StackPanel stack, MolaGptMarkupSplitter.MarkupUnit unit)
     {
-        if (unit.RetryTicket is null && unit.FileTicket is null) return;
-        var button = new Button { Content = unit.RetryTicket is null ? "下载文件" : "重试" };
+        if (unit.UndoId is null && unit.RetryTicket is null && unit.FileTicket is null) return;
+        var label = unit.UndoId is not null ? "撤销" : unit.RetryTicket is not null ? "重试" : "下载文件";
+        var streamingUndo = unit.UndoId is not null && Message?.IsStreaming == true;
+        var button = new Button
+        {
+            Content = label,
+            HorizontalAlignment = HorizontalAlignment.Left,
+            IsEnabled = !streamingUndo
+        };
+        if (streamingUndo) ToolTip.SetTip(button, "生成完成后可撤销");
         var error = new TextBlock { FontSize = 12, Foreground = Brush("Brush.Error"), TextWrapping = TextWrapping.Wrap };
         button.Click += async (_, _) =>
         {
@@ -693,7 +701,21 @@ public sealed class MolaGptMarkupBlockView : ContentControl
             {
                 var actions = (ServerToolActions)Application.Current!.Resources["ServerToolActions"]!;
                 using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2));
-                if (unit.RetryTicket is { } ticket)
+                if (unit.UndoId is { } undoId)
+                {
+                    var message = Message ?? throw new InvalidOperationException("当前消息状态不可用");
+                    if (message.IsStreaming) throw new InvalidOperationException("生成完成后可撤销");
+                    var chat = this.FindAncestorOfType<TranscriptView>()?.DataContext as ChatViewModel
+                        ?? throw new InvalidOperationException("无法定位当前对话");
+                    var conversationId = chat.ConversationId;
+                    var toolCallId = unit.ToolCallId;
+                    if (string.IsNullOrWhiteSpace(conversationId) || string.IsNullOrWhiteSpace(toolCallId))
+                        throw new InvalidOperationException("缺少撤销所需的对话标识");
+                    button.Content = "正在撤销";
+                    await chat.SaveToolResultAsync(conversationId, message,
+                        await actions.UndoMemoryAsync(undoId, toolCallId, unit.ToolIcon, timeout.Token));
+                }
+                else if (unit.RetryTicket is { } ticket)
                 {
                     button.Content = "正在重试";
                     var html = await actions.RetryAsync(ticket, timeout.Token);
@@ -713,7 +735,11 @@ public sealed class MolaGptMarkupBlockView : ContentControl
                 }
             }
             catch (Exception ex) { error.Text = ex.Message; }
-            finally { button.IsEnabled = true; button.Content = unit.RetryTicket is null ? "下载文件" : "重试"; }
+            finally
+            {
+                button.IsEnabled = !(unit.UndoId is not null && Message?.IsStreaming == true);
+                button.Content = label;
+            }
         };
         stack.Children.Add(button);
         stack.Children.Add(error);

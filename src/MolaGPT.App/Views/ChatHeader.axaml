@@ -202,6 +202,7 @@
       <Button Grid.Column="1"
               Name="PART_WorkbenchSelector"
               Classes="outline"
+              RenderTransform="{x:Null}"
               HorizontalAlignment="Left"
               VerticalAlignment="Center"
               Padding="14,6"
@@ -217,7 +218,7 @@
         <Button.Flyout>
           <Flyout Placement="BottomEdgeAlignedLeft" FlyoutPresenterClasses="molaflyout">
             <Border Classes="flyoutsurface modelpanel" Width="360">
-              <Grid RowDefinitions="Auto,*">
+              <Grid RowDefinitions="Auto,*,Auto">
                 <Border Grid.Row="0" Classes="searchbox" Margin="0,0,0,8" Padding="12,7">
                   <Grid ColumnDefinitions="Auto,*">
                     <TextBlock Classes="icon" Text="&#xE721;" FontSize="12" Margin="0,0,8,0"
@@ -241,6 +242,16 @@
                     </DataTemplate>
                   </ListBox.ItemTemplate>
                 </ListBox>
+                <StackPanel Grid.Row="2">
+                  <Border Height="1" Background="{DynamicResource Brush.Divider}" Margin="2,8" />
+                  <Button Name="PART_WorkbenchManageServices" Classes="wbfooterlink">
+                    <Grid ColumnDefinitions="*,Auto">
+                      <TextBlock Text="管理图像模型服务" FontSize="12" VerticalAlignment="Center" />
+                      <TextBlock Grid.Column="1" Classes="icon" Text="&#xE76C;" FontSize="10"
+                                 Opacity="0.65" VerticalAlignment="Center" />
+                    </Grid>
+                  </Button>
+                </StackPanel>
               </Grid>
             </Border>
           </Flyout>
@@ -248,17 +259,6 @@
       </Button>
 
       <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
-        <!-- State, not an event: what this conversation has cost so far. Derived
-             from the stored turns and recomputed per conversation, so it can never
-             be left behind by a missing "clear" the way a pushed status would. -->
-        <Border Classes="statuschip" Margin="0,0,6,0" Padding="10,5"
-                IsVisible="{Binding IsSpendChipVisible}"
-                ToolTip.Tip="{Binding SpendChipTooltip}">
-          <TextBlock Text="{Binding SpendChipText}" FontSize="12"
-                     FontFamily="{DynamicResource Font.Mono}"
-                     Foreground="{DynamicResource Brush.Text.Muted}" />
-        </Border>
-
         <Button Name="PART_Update" Classes="statuschip" Margin="0,0,6,0"
                 IsVisible="{Binding UpdateAvailable}" ToolTip.Tip="{Binding UpdateTooltip}"
                 Command="{Binding OpenUpdateDownloadCommand}">
@@ -272,36 +272,85 @@
           </StackPanel>
         </Button>
 
-        <!-- A light, not a message. What the sync actually did is announced by
-             a notification banner; the chip only says it is happening now. -->
-        <Button Name="PART_CloudSync" Classes="statuschip" Margin="0,0,6,0"
-                IsVisible="{Binding IsCloudSyncChipVisible}"
-                ToolTip.Tip="{Binding CloudSyncStatusToolTip}"
-                Command="{Binding SyncCloudCommand}">
-          <StackPanel Classes="inlinerow compact" Orientation="Horizontal">
-            <Ellipse Name="PART_CloudDot" Width="7" Height="7" Margin="0,0,7,0"
-                     Fill="{DynamicResource Brush.Text.Muted}" VerticalAlignment="Center" />
-            <TextBlock Classes="icon" Text="&#xE753;" FontSize="12" />
-          </StackPanel>
-        </Button>
+        <StackPanel Orientation="Horizontal" VerticalAlignment="Center"
+                    IsVisible="{Binding !IsImageWorkbenchVisible}">
+          <!-- State, not an event: what this conversation has cost so far. Derived
+               from the stored turns and recomputed per conversation, so it can never
+               be left behind by a missing "clear" the way a pushed status would. -->
+          <Border Classes="statuschip" Margin="0,0,6,0" Padding="10,5"
+                  IsVisible="{Binding IsSpendChipVisible}"
+                  ToolTip.Tip="{Binding SpendChipTooltip}">
+            <TextBlock Text="{Binding SpendChipText}" FontSize="12"
+                       FontFamily="{DynamicResource Font.Mono}"
+                       Foreground="{DynamicResource Brush.Text.Muted}" />
+          </Border>
 
-        <Button Name="PART_SystemPrompt" Classes="headericon" Width="76" Padding="10,5"
-                Background="{DynamicResource Brush.Bg.Elevated}"
-                BorderBrush="{DynamicResource Brush.Border}"
-                BorderThickness="1"
-                IsVisible="{Binding IsSystemPromptButtonVisible}"
-                IsEnabled="{Binding Chat.CanEditHistory}"
-                ToolTip.Tip="对话设置"
-                Command="{Binding OpenSystemPromptCommand}">
-          <Grid ColumnDefinitions="Auto,Auto">
-            <TextBlock Classes="icon" Text="&#xE713;" VerticalAlignment="Center" />
-            <TextBlock Grid.Column="1" Text="{Binding Chat.InteractionModeLabel}" Margin="7,0,0,0" VerticalAlignment="Center" FontSize="12" />
-            <Ellipse Name="PART_SystemPromptDot" Width="7" Height="7"
-                     Fill="{DynamicResource Brush.Primary}"
-                     HorizontalAlignment="Right" VerticalAlignment="Top"
-                     Margin="0,-2,-2,0" IsVisible="False" />
-          </Grid>
-        </Button>
+          <!-- A light, not a message. What the sync actually did is announced by
+               a notification banner; the chip only says it is happening now. -->
+          <Button Name="PART_CloudSync" Classes="statuschip" Margin="0,0,6,0"
+                  IsVisible="{Binding IsCloudSyncChipVisible}"
+                  ToolTip.Tip="{Binding CloudSyncStatusToolTip}"
+                  Command="{Binding SyncCloudCommand}">
+            <StackPanel Classes="inlinerow compact" Orientation="Horizontal">
+              <Ellipse Name="PART_CloudDot" Width="7" Height="7" Margin="0,0,7,0"
+                       Fill="{DynamicResource Brush.Text.Muted}" VerticalAlignment="Center" />
+              <TextBlock Classes="icon" Text="&#xE753;" FontSize="12" />
+            </StackPanel>
+          </Button>
+
+          <Button Name="PART_SystemPrompt" Classes="headericon" Width="76" Padding="10,5"
+                  Background="{DynamicResource Brush.Bg.Elevated}"
+                  BorderBrush="{DynamicResource Brush.Border}"
+                  BorderThickness="1"
+                  IsVisible="{Binding IsSystemPromptButtonVisible}"
+                  IsEnabled="{Binding Chat.CanEditHistory}"
+                  ToolTip.Tip="对话设置"
+                  Command="{Binding OpenSystemPromptCommand}">
+            <Grid ColumnDefinitions="Auto,Auto">
+              <TextBlock Classes="icon" Text="&#xE713;" VerticalAlignment="Center" />
+              <TextBlock Grid.Column="1" Text="{Binding Chat.InteractionModeLabel}" Margin="7,0,0,0" VerticalAlignment="Center" FontSize="12" />
+              <Ellipse Name="PART_SystemPromptDot" Width="7" Height="7"
+                       Fill="{DynamicResource Brush.Primary}"
+                       HorizontalAlignment="Right" VerticalAlignment="Top"
+                       Margin="0,-2,-2,0" IsVisible="False" />
+            </Grid>
+          </Button>
+        </StackPanel>
+
+        <StackPanel Name="PART_WorkbenchActions" Orientation="Horizontal" VerticalAlignment="Center"
+                    Margin="0,0,8,0"
+                    IsVisible="{Binding IsImageWorkbenchVisible}">
+          <Button Name="PART_WorkbenchNewTask" Classes="outline wbnewtask"
+                  Margin="0,0,8,0" IsVisible="False" ToolTip.Tip="开始新的图像任务">
+            <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+              <TextBlock Classes="icon" Text="&#xE710;" FontSize="11" VerticalAlignment="Center" />
+              <TextBlock Text="新任务" FontSize="13" TextWrapping="NoWrap" VerticalAlignment="Center" />
+            </StackPanel>
+          </Button>
+          <Border Classes="wbtabtrack">
+            <Panel>
+              <Border Name="PART_WorkbenchTabThumb" Classes="wbtabthumb"
+                      HorizontalAlignment="Left" VerticalAlignment="Stretch"
+                      IsVisible="False" IsHitTestVisible="False" />
+              <StackPanel Orientation="Horizontal" Spacing="2">
+                <Button Name="PART_WorkbenchCurrentTab" Classes="wbtab active">
+                  <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                    <TextBlock Text="当前任务" FontSize="13" TextWrapping="NoWrap" VerticalAlignment="Center" />
+                    <TextBlock Name="PART_WorkbenchCurrentCount" Text="0" Classes="muted" FontSize="11"
+                               TextWrapping="NoWrap" VerticalAlignment="Center" />
+                  </StackPanel>
+                </Button>
+                <Button Name="PART_WorkbenchGalleryTab" Classes="wbtab">
+                  <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                    <TextBlock Text="画廊" FontSize="13" TextWrapping="NoWrap" VerticalAlignment="Center" />
+                    <TextBlock Name="PART_WorkbenchGalleryCount" Text="0" Classes="muted" FontSize="11"
+                               TextWrapping="NoWrap" VerticalAlignment="Center" />
+                  </StackPanel>
+                </Button>
+              </StackPanel>
+            </Panel>
+          </Border>
+        </StackPanel>
       </StackPanel>
     </Grid>
   </Border>
@@ -387,6 +436,53 @@
     </Style>
     <Style Selector="ListBoxItem:pointerover /template/ Border#PART_Root">
       <Setter Property="Background" Value="{DynamicResource Brush.Bg.HoverOverlay}" />
+    </Style>
+    <Style Selector="Button.wbfooterlink">
+      <Setter Property="Height" Value="32" />
+      <Setter Property="Padding" Value="10,0" />
+      <Setter Property="CornerRadius" Value="{DynamicResource Radius.Sm}" />
+      <Setter Property="HorizontalAlignment" Value="Stretch" />
+      <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Secondary}" />
+    </Style>
+    <Style Selector="Button.wbfooterlink:pointerover /template/ Border#PART_Root">
+      <Setter Property="Background" Value="{DynamicResource Brush.Bg.HoverOverlay}" />
+    </Style>
+    <Style Selector="Button.wbfooterlink:pointerover">
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Primary}" />
+    </Style>
+    <Style Selector="Button.wbfooterlink:pointerover TextBlock">
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Primary}" />
+    </Style>
+    <Style Selector="Button.wbnewtask">
+      <Setter Property="Height" Value="34" />
+      <Setter Property="MinHeight" Value="34" />
+      <Setter Property="Padding" Value="11,0" />
+      <Setter Property="CornerRadius" Value="{DynamicResource Radius.Md}" />
+    </Style>
+    <Style Selector="Border.wbtabtrack">
+      <Setter Property="Background" Value="{DynamicResource Brush.Bg.Tertiary}" />
+      <Setter Property="CornerRadius" Value="{DynamicResource Radius.Md}" />
+      <Setter Property="Padding" Value="3" />
+    </Style>
+    <Style Selector="Border.wbtabthumb">
+      <Setter Property="Background" Value="{DynamicResource Brush.Segment.Active}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border.Subtle}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="7" />
+    </Style>
+    <Style Selector="Button.wbtab">
+      <Setter Property="Height" Value="28" />
+      <Setter Property="Padding" Value="11,0" />
+      <Setter Property="CornerRadius" Value="7" />
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Secondary}" />
+    </Style>
+    <Style Selector="Button.wbtab:pointerover">
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Primary}" />
+    </Style>
+    <Style Selector="Button.wbtab.active">
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Primary}" />
+      <Setter Property="FontWeight" Value="SemiBold" />
     </Style>
   </UserControl.Styles>
 </UserControl>

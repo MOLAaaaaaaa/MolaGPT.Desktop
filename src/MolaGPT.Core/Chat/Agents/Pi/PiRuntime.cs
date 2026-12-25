@@ -35,7 +35,6 @@ public sealed class PiRuntime : IAsyncDisposable
     /// back to zero.</summary>
     private static readonly TimeSpan IdleTimeout = TimeSpan.FromMinutes(10);
     private static readonly TimeSpan BackgroundIdleTimeout = TimeSpan.FromMinutes(2);
-    private static readonly TimeSpan IdleSweepInterval = TimeSpan.FromMinutes(1);
 
     private readonly PiWorkLlmShim _shim;
     private readonly PiWorkToolBridge _bridge;
@@ -84,7 +83,7 @@ public sealed class PiRuntime : IAsyncDisposable
         _subagentSlots = subagentSlots == 0 ? null : new SemaphoreSlim(subagentSlots, subagentSlots);
         _shim = new PiWorkLlmShim(log, _maxSidecars);
         _bridge = new PiWorkToolBridge(log);
-        _idleSweep = new Timer(_ => SweepIdle(), null, IdleSweepInterval, IdleSweepInterval);
+        _idleSweep = new Timer(_ => SweepIdle());
     }
 
     /// <summary>Loopback base URL the sidecar's LLM client talks to.</summary>
@@ -272,6 +271,7 @@ public sealed class PiRuntime : IAsyncDisposable
                 .Where(e => !e.InUse && string.Equals(e.ConversationKey, key, StringComparison.Ordinal))
                 .ToList();
             foreach (var victim in victims) _entries.Remove(victim);
+            if (victims.Count > 0) ScheduleIdleSweepLocked();
         }
 
         return Task.WhenAll(victims.Select(RetireDetachedAsync));
@@ -291,6 +291,7 @@ public sealed class PiRuntime : IAsyncDisposable
 
             victims = _entries.Where(e => !e.InUse && e.SpecKey == key).ToList();
             foreach (var victim in victims) _entries.Remove(victim);
+            if (victims.Count > 0) ScheduleIdleSweepLocked();
             foreach (var active in _entries.Where(e => e.InUse && e.SpecKey == key))
                 active.RetireOnRelease = true;
         }
@@ -403,6 +404,7 @@ public sealed class PiRuntime : IAsyncDisposable
             if (reusable is not null)
             {
                 reusable.InUse = true;
+                ScheduleIdleSweepLocked();
                 return reusable;
             }
 
@@ -411,6 +413,7 @@ public sealed class PiRuntime : IAsyncDisposable
             if (stale is not null)
             {
                 stale.InUse = true;
+                ScheduleIdleSweepLocked();
                 return stale;
             }
 
@@ -421,11 +424,12 @@ public sealed class PiRuntime : IAsyncDisposable
                 // is a ceiling rather than a target.
                 var evictable = _entries
                     .Where(e => !e.InUse)
-                    .OrderBy(e => e.LastUsedUtc)
+                    .OrderBy(e => e.LastUsedTick)
                     .FirstOrDefault()
                     ?? throw new InvalidOperationException("Pi 运行时没有可用的 sidecar 槽位。");
 
                 _entries.Remove(evictable);
+                ScheduleIdleSweepLocked();
                 _ = RetireDetachedAsync(evictable);
             }
 
@@ -451,16 +455,17 @@ public sealed class PiRuntime : IAsyncDisposable
         lock (_gate)
         {
             entry.InUse = false;
-            entry.LastUsedUtc = DateTime.UtcNow;
+            entry.LastUsedTick = Environment.TickCount64;
             if (entry.RetireOnRelease || (_background && entry.ConversationKey is null))
             {
                 victim = entry;
             }
             else if (_entries.Count(e => !e.InUse) > MaxIdleSidecars)
             {
-                victim = _entries.Where(e => !e.InUse).MinBy(e => e.LastUsedUtc);
+                victim = _entries.Where(e => !e.InUse).MinBy(e => e.LastUsedTick);
             }
             if (victim is not null) _entries.Remove(victim);
+            ScheduleIdleSweepLocked();
         }
         ReleaseSlots(classSlots);
         if (victim is not null) _ = RetireDetachedAsync(victim);
@@ -475,9 +480,9 @@ public sealed class PiRuntime : IAsyncDisposable
         lock (_gate)
         {
             _background = background;
-            if (!background) return;
-            victims = _entries.Where(e => !e.InUse).ToList();
+            victims = background ? _entries.Where(e => !e.InUse).ToList() : [];
             foreach (var victim in victims) _entries.Remove(victim);
+            ScheduleIdleSweepLocked();
         }
 
         foreach (var victim in victims)
@@ -487,14 +492,28 @@ public sealed class PiRuntime : IAsyncDisposable
         }
     }
 
+    // No periodic wake-ups when the pool is empty or every sidecar is busy.
+    private void ScheduleIdleSweepLocked()
+    {
+        if (_lifetimeCts.IsCancellationRequested) return;
+        var oldest = long.MaxValue;
+        foreach (var entry in _entries)
+            if (!entry.InUse) oldest = Math.Min(oldest, entry.LastUsedTick);
+        _idleSweep.Change(oldest == long.MaxValue ? Timeout.Infinite
+            : Math.Max(1, oldest + IdleTimeoutMs - Environment.TickCount64), Timeout.Infinite);
+    }
+
+    private long IdleTimeoutMs => (long)(_background ? BackgroundIdleTimeout : IdleTimeout).TotalMilliseconds;
+
     private void SweepIdle()
     {
         List<Entry> victims;
         lock (_gate)
         {
-            var cutoff = DateTime.UtcNow - (_background ? BackgroundIdleTimeout : IdleTimeout);
-            victims = _entries.Where(e => !e.InUse && e.LastUsedUtc <= cutoff).ToList();
+            var cutoff = Environment.TickCount64 - IdleTimeoutMs;
+            victims = _entries.Where(e => !e.InUse && e.LastUsedTick <= cutoff).ToList();
             foreach (var victim in victims) _entries.Remove(victim);
+            ScheduleIdleSweepLocked();
         }
 
         foreach (var victim in victims)
@@ -559,7 +578,7 @@ public sealed class PiRuntime : IAsyncDisposable
         public bool InUse { get; set; }
         public bool RetireOnRelease { get; set; }
         public string? ConversationKey { get; set; }
-        public DateTime LastUsedUtc { get; set; } = DateTime.UtcNow;
+        public long LastUsedTick { get; set; } = Environment.TickCount64;
     }
 
     private sealed class PrewarmOperation(CancellationTokenSource cancellation)

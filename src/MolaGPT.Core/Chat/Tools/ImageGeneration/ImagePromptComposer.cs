@@ -46,7 +46,7 @@ public static class ImagePromptComposer
         var hasStyle = !string.IsNullOrWhiteSpace(options.Style);
         var size = ImageParameterChannel.Parameter;
 
-        var style = (chatDialect || isEdit || !IsDallE3(options.Model)) && hasStyle
+        var style = (chatDialect || isEdit || !ImageModelNames.IsDallE3(options.Model)) && hasStyle
             ? ImageParameterChannel.Prompt
             : ImageParameterChannel.Parameter;
 
@@ -95,9 +95,6 @@ public static class ImagePromptComposer
         var divisor = Gcd(width, height);
         return $"{width / divisor}:{height / divisor}";
     }
-
-    internal static bool IsDallE3(string? model) =>
-        string.Equals(model, "dall-e-3", StringComparison.OrdinalIgnoreCase);
 
     private static int Gcd(int a, int b)
     {

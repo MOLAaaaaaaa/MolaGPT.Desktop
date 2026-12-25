@@ -18,6 +18,72 @@
     again on top of the list (PART_Sticky*), since a virtualized panel cannot pin rows.
   -->
 
+  <UserControl.Resources>
+    <!-- Shared flyouts so realized sidebar rows do not each build their own menu tree. -->
+    <MenuFlyout x:Key="SharedProjectFlyout" Opening="OnProjectMenuOpening">
+      <MenuItem Header="新建对话" Click="OnNewProjectConversation" />
+      <MenuItem Header="项目设置" Click="OnEditProject" />
+      <Separator />
+      <MenuItem Header="移除项目" Classes="danger" Click="OnRemoveProject" />
+    </MenuFlyout>
+
+    <MenuFlyout x:Key="SharedConversationFlyout" Opening="OnConversationMenuOpening">
+      <MenuItem Header="打开本地工作目录" Click="OnOpenConversationFolder" />
+      <Separator />
+      <MenuItem Header="删除对话" Classes="danger" Click="OnDeleteConversationFromMenu" />
+    </MenuFlyout>
+
+    <!-- ConversationListItemStyle: Padding 12,7 / Margin 0,1 / Radius.Sm,
+         hover = Bg.HoverOverlay, selected = Primary.Soft + Primary.Hover text.
+         Classes are set as rows are prepared: "bare" for every row that is not a
+         conversation, "heading" for those that do nothing themselves. -->
+    <ControlTheme x:Key="ConversationItemTheme" TargetType="ListBoxItem">
+      <Setter Property="Padding" Value="12,7" />
+      <Setter Property="Margin" Value="0,1,8,1" />
+      <Setter Property="MinHeight" Value="0" />
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Primary}" />
+      <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+      <Setter Property="Cursor" Value="Hand" />
+      <Setter Property="Template">
+        <ControlTemplate>
+          <Border Name="PART_Root"
+                  Background="Transparent"
+                  CornerRadius="{DynamicResource Radius.Sm}"
+                  Padding="{TemplateBinding Padding}">
+            <ContentPresenter Content="{TemplateBinding Content}"
+                              ContentTemplate="{TemplateBinding ContentTemplate}"
+                              HorizontalContentAlignment="Stretch" />
+          </Border>
+        </ControlTemplate>
+      </Setter>
+      <Style Selector="^:pointerover /template/ Border#PART_Root">
+        <Setter Property="Background" Value="{DynamicResource Brush.Bg.HoverOverlay}" />
+      </Style>
+      <Style Selector="^:selected /template/ Border#PART_Root">
+        <Setter Property="Background" Value="{DynamicResource Brush.Primary.Soft}" />
+      </Style>
+      <Style Selector="^.bare">
+        <Setter Property="Padding" Value="0" />
+      </Style>
+      <Style Selector="^.bare:selected /template/ Border#PART_Root">
+        <Setter Property="Background" Value="Transparent" />
+      </Style>
+      <Style Selector="^.heading">
+        <Setter Property="Margin" Value="0,0,8,0" />
+        <Setter Property="Cursor" Value="Arrow" />
+      </Style>
+      <Style Selector="^.heading.spaced">
+        <Setter Property="Margin" Value="0,8,8,0" />
+      </Style>
+      <Style Selector="^.heading:pointerover /template/ Border#PART_Root">
+        <Setter Property="Background" Value="Transparent" />
+      </Style>
+      <!-- The selected row's text colour lives in UserControl.Styles below: a
+           ControlTheme may not contain a descendant selector, and that only
+           fails when the theme is first resolved at runtime, not at build. -->
+    </ControlTheme>
+  </UserControl.Resources>
+
   <DockPanel LastChildFill="True">
 
     <!-- Header -->
@@ -84,7 +150,7 @@
       <Grid ColumnDefinitions="Auto,*,Auto">
         <TextBlock Grid.Column="0" Classes="icon" Text="&#xE786;" FontSize="13"
                    Opacity="0.75" VerticalAlignment="Center" Margin="0,0,10,0" />
-        <TextBlock Grid.Column="1" Text="我的演示文稿" FontSize="13" FontWeight="Medium"
+        <TextBlock Grid.Column="1" Text="我的演示文稿" FontSize="13"
                    VerticalAlignment="Center" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
         <TextBlock Grid.Column="2" Classes="icon navchevron" Text="&#xE76C;" FontSize="10"
                    VerticalAlignment="Center" />
@@ -147,11 +213,16 @@
         <TextBlock DockPanel.Dock="Left" Classes="icon" Text="&#xE74D;" FontSize="12"
                    VerticalAlignment="Center" Margin="0,0,8,0"
                    Foreground="{DynamicResource Brush.Primary.Hover}" />
-        <TextBlock Text="{Binding PendingUndoMessage}"
-                   VerticalAlignment="Center"
-                   TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"
-                   FontSize="12.5" FontWeight="SemiBold"
-                   Foreground="{DynamicResource Brush.Primary.Hover}" />
+        <StackPanel VerticalAlignment="Center">
+          <TextBlock Text="{Binding PendingUndoMessage}"
+                     TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"
+                     FontSize="12.5" FontWeight="SemiBold"
+                     Foreground="{DynamicResource Brush.Primary.Hover}" />
+          <TextBlock Text="{Binding PendingUndoMemoryNote}"
+                     IsVisible="{Binding PendingUndoDeletesMemories}"
+                     TextWrapping="Wrap" FontSize="11" Margin="0,2,0,0"
+                     Foreground="{DynamicResource Brush.Text.Secondary}" />
+        </StackPanel>
       </DockPanel>
     </Border>
 
@@ -218,7 +289,7 @@
           <TextBlock Classes="icon" Text="&#xE710;" FontSize="11" />
         </Button>
         <Button Grid.Column="2" Classes="sourcepick" Classes.filtered="{Binding IsFiltered}"
-                IsVisible="{Binding HasSourceChoice}" Click="OnPickSource" ToolTip.Tip="按来源筛选">
+                IsVisible="{Binding HasSourceChoice}" Click="OnPickSource" ToolTip.Tip="按类型筛选">
           <StackPanel Orientation="Horizontal">
             <TextBlock Text="{Binding SourceLabel}" FontSize="{DynamicResource Font.Size.XSmall}"
                        VerticalAlignment="Center" />
@@ -237,22 +308,15 @@
 
     <DataTemplate DataType="vm:SidebarProject">
       <Button Classes="rowbutton project" Classes.current="{Binding HidesSelected}"
-              Click="OnToggleProject" ToolTip.Tip="{Binding Project.Path}">
-        <Button.ContextMenu>
-          <ContextMenu>
-            <MenuItem Header="新建对话" Click="OnNewProjectConversation" />
-            <MenuItem Header="项目设置" Click="OnEditProject" />
-            <Separator />
-            <MenuItem Header="移除项目" Classes="danger" Click="OnRemoveProject" />
-          </ContextMenu>
-        </Button.ContextMenu>
+              Click="OnToggleProject" ToolTip.Tip="{Binding Project.Path}"
+              ContextFlyout="{StaticResource SharedProjectFlyout}">
         <Grid ColumnDefinitions="Auto,*,Auto">
           <Panel Width="13" Margin="0,0,10,0" VerticalAlignment="Center">
             <TextBlock Classes="icon folder" Text="{Binding FolderGlyph}" FontSize="13" />
             <TextBlock Classes="icon fold" Text="{Binding Chevron}" FontSize="9"
                        HorizontalAlignment="Center" VerticalAlignment="Center" />
           </Panel>
-          <TextBlock Grid.Column="1" Text="{Binding Project.Name}" FontSize="13" FontWeight="Medium"
+          <TextBlock Grid.Column="1" Text="{Binding Project.Name}" FontSize="13"
                      TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
           <!-- One fixed slot, like the time and delete button of a conversation. -->
           <Panel Grid.Column="2" Width="54" Height="18" VerticalAlignment="Center">
@@ -288,29 +352,26 @@
     </DataTemplate>
 
     <DataTemplate DataType="vm:ConversationListItem">
-      <Grid ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto" Background="Transparent">
-
-        <!-- Right-click menu. The hover trash button stays as the fast path;
-             this exists because actions the user cannot see do not exist, and
-             because "打开本地工作目录" has nowhere else to live.
-             Workspace existence and the row id are refreshed when the popup
-             opens, because the directory may have appeared since its first use. -->
-        <Grid.ContextMenu>
-          <ContextMenu Opened="OnConversationMenuOpened">
-            <MenuItem Header="打开本地工作目录" Click="OnOpenConversationFolder" />
-            <Separator />
-            <MenuItem Header="删除对话" Classes="danger" Click="OnDeleteConversationFromMenu" />
-          </ContextMenu>
-        </Grid.ContextMenu>
+      <Grid ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto" Background="Transparent"
+            ContextFlyout="{StaticResource SharedConversationFlyout}">
 
         <!-- Under a project the icon only keeps its place, so the title lines up
              with the project's name. -->
-        <TextBlock Grid.Column="0" Grid.Row="0"
-                   Classes="icon rowicon" Classes.blank="{Binding IsUnderProject}"
-                   Text="{Binding IconGlyph}"
-                   FontSize="13"
-                   VerticalAlignment="Center"
-                   Margin="0,0,10,0" />
+        <Panel Grid.Column="0" Grid.Row="0"
+               Classes="rowicon" Classes.blank="{Binding IsUnderProject}"
+               Width="13" Height="15"
+               ClipToBounds="False"
+               VerticalAlignment="Center"
+               Margin="0,0,10,0">
+          <r:MolaGlyphIcon IsVisible="{Binding IsCloudChat}"
+                           Width="15" Height="15"
+                           HorizontalAlignment="Center" VerticalAlignment="Center" />
+          <TextBlock Classes="icon"
+                     IsVisible="{Binding !IsCloudChat}"
+                     Text="{Binding IconGlyph}"
+                     FontSize="13"
+                     HorizontalAlignment="Center" VerticalAlignment="Center" />
+        </Panel>
 
         <Grid Grid.Column="1" Grid.Row="0" ColumnDefinitions="*,Auto,Auto">
           <r:SearchHighlightTextBlock Grid.Column="0"
@@ -320,8 +381,7 @@
                      TextTrimming="CharacterEllipsis"
                      TextWrapping="NoWrap"
                      VerticalAlignment="Center"
-                     FontSize="13"
-                     FontWeight="Medium" />
+                     FontSize="13" />
 
           <Border Grid.Column="1" Classes="rowtag" IsVisible="{Binding HasTag}">
             <TextBlock Text="{Binding Tag}" FontSize="11" MaxWidth="96"
@@ -385,61 +445,12 @@
     </DataTemplate>
   </UserControl.DataTemplates>
 
-  <UserControl.Resources>
-    <!-- ConversationListItemStyle: Padding 12,7 / Margin 0,1 / Radius.Sm,
-         hover = Bg.HoverOverlay, selected = Primary.Soft + Primary.Hover text.
-         Classes are set as rows are prepared: "bare" for every row that is not a
-         conversation, "heading" for those that do nothing themselves. -->
-    <ControlTheme x:Key="ConversationItemTheme" TargetType="ListBoxItem">
-      <Setter Property="Padding" Value="12,7" />
-      <Setter Property="Margin" Value="0,1,8,1" />
-      <Setter Property="MinHeight" Value="0" />
-      <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Primary}" />
-      <Setter Property="HorizontalContentAlignment" Value="Stretch" />
-      <Setter Property="Cursor" Value="Hand" />
-      <Setter Property="Template">
-        <ControlTemplate>
-          <Border Name="PART_Root"
-                  Background="Transparent"
-                  CornerRadius="{DynamicResource Radius.Sm}"
-                  Padding="{TemplateBinding Padding}">
-            <ContentPresenter Content="{TemplateBinding Content}"
-                              ContentTemplate="{TemplateBinding ContentTemplate}"
-                              HorizontalContentAlignment="Stretch" />
-          </Border>
-        </ControlTemplate>
-      </Setter>
-      <Style Selector="^:pointerover /template/ Border#PART_Root">
-        <Setter Property="Background" Value="{DynamicResource Brush.Bg.HoverOverlay}" />
-      </Style>
-      <Style Selector="^:selected /template/ Border#PART_Root">
-        <Setter Property="Background" Value="{DynamicResource Brush.Primary.Soft}" />
-      </Style>
-      <Style Selector="^.bare">
-        <Setter Property="Padding" Value="0" />
-      </Style>
-      <Style Selector="^.bare:selected /template/ Border#PART_Root">
-        <Setter Property="Background" Value="Transparent" />
-      </Style>
-      <Style Selector="^.heading">
-        <Setter Property="Margin" Value="0,0,8,0" />
-        <Setter Property="Cursor" Value="Arrow" />
-      </Style>
-      <Style Selector="^.heading.spaced">
-        <Setter Property="Margin" Value="0,8,8,0" />
-      </Style>
-      <Style Selector="^.heading:pointerover /template/ Border#PART_Root">
-        <Setter Property="Background" Value="Transparent" />
-      </Style>
-      <!-- The selected row's text colour lives in UserControl.Styles below: a
-           ControlTheme may not contain a descendant selector, and that only
-           fails when the theme is first resolved at runtime, not at build. -->
-    </ControlTheme>
-  </UserControl.Resources>
-
   <UserControl.Styles>
     <!-- Selected conversation: brand text, matching the WPF trigger. -->
     <Style Selector="ListBoxItem:selected:not(.bare) TextBlock, Button.project.current TextBlock">
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Hover}" />
+    </Style>
+    <Style Selector="ListBoxItem:selected:not(.bare) r|MolaGlyphIcon">
       <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Hover}" />
     </Style>
 
@@ -458,10 +469,10 @@
                      ListBoxItem:selected:not(.bare) :is(Control).rowtime">
       <Setter Property="IsVisible" Value="False" />
     </Style>
-    <Style Selector="TextBlock.rowicon">
+    <Style Selector="Panel.rowicon">
       <Setter Property="Opacity" Value="0.7" />
     </Style>
-    <Style Selector="TextBlock.rowicon.blank">
+    <Style Selector="Panel.rowicon.blank">
       <Setter Property="Opacity" Value="0" />
     </Style>
     <Style Selector="Border.rowtag">
@@ -544,13 +555,13 @@
       <Setter Property="Margin" Value="20,0,16,6" />
     </Style>
 
-    <!-- PillPrimaryButton: Primary fill, Radius.Md, Padding 20,10, SemiBold. -->
+    <!-- PillPrimaryButton: Primary fill, Radius.Md, Padding 20,10, Medium. -->
     <Style Selector="Button.pillprimary">
       <Setter Property="Background" Value="{DynamicResource Brush.Primary}" />
       <Setter Property="Foreground" Value="{DynamicResource Brush.Text.OnPrimary}" />
       <Setter Property="CornerRadius" Value="{DynamicResource Radius.Md}" />
       <Setter Property="Padding" Value="20,10" />
-      <Setter Property="FontWeight" Value="SemiBold" />
+      <Setter Property="FontWeight" Value="Medium" />
       <Setter Property="HorizontalAlignment" Value="Stretch" />
       <Setter Property="HorizontalContentAlignment" Value="Center" />
       <Setter Property="RenderTransform" Value="scale(1)" />

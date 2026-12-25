@@ -1,18 +1,15 @@
-using System.Globalization;
+using MolaGPT.App.Rendering;
 using Avalonia;
-using Avalonia.Animation;
-using Avalonia.Animation.Easings;
 using Avalonia.Controls;
 using Avalonia.Input;
-using Avalonia.Media.Transformation;
-using Avalonia.Reactive;
-using Avalonia.Threading;
 using Avalonia.VisualTree;      // FindAncestorOfType
 
 namespace MolaGPT.App.Views;
 
 public partial class TitleBar : UserControl
 {
+    private readonly SlidingSegmentThumb _modeThumb;
+
     public TitleBar()
     {
         InitializeComponent();
@@ -37,11 +34,10 @@ public partial class TitleBar : UserControl
 
         AddHandler(PointerPressedEvent, OnPointerPressed, handledEventsToo: false);
 
-        // SetMode is usually called before the first arrange, when the segments
-        // still measure zero and there is nowhere to park the capsule. Watching
-        // the bounds also covers the font-scale setting and a window resize.
-        PART_ModeChat.GetObservable(BoundsProperty).Subscribe(new AnonymousObserver<Rect>(_ => SyncModeThumb()));
-        PART_ModeWork.GetObservable(BoundsProperty).Subscribe(new AnonymousObserver<Rect>(_ => SyncModeThumb()));
+        _modeThumb = new SlidingSegmentThumb(PART_ModeThumb,
+            () => PART_ModeChat.Classes.Contains("active") ? PART_ModeChat
+                : PART_ModeWork.Classes.Contains("active") ? PART_ModeWork : null,
+            PART_ModeChat, PART_ModeWork);
 
         // The glyph has to follow the window, not the button. Aero Snap, a drag
         // to the top edge, Win+Up and a double-click on the caption all change
@@ -103,67 +99,8 @@ public partial class TitleBar : UserControl
     {
         PART_ModeChat.Classes.Set("active", chatActive);
         PART_ModeWork.Classes.Set("active", workActive);
-        SyncModeThumb();
+        _modeThumb.Sync();
     }
-
-    private bool _thumbPlaced;
-
-    /// <summary>
-    /// Parks the capsule over whichever segment is active.
-    /// </summary>
-    /// <remarks>
-    /// Driven from code because the two segments are different widths and the
-    /// width is whatever the text measures to — there is no fixed geometry a
-    /// style could name. The first placement is deliberately not animated: with
-    /// transitions already attached the capsule would slide in from the left
-    /// edge of the track every time the title bar is realized.
-    /// </remarks>
-    private void SyncModeThumb()
-    {
-        var target =
-            PART_ModeChat.Classes.Contains("active") ? PART_ModeChat :
-            PART_ModeWork.Classes.Contains("active") ? PART_ModeWork : null;
-
-        if (target is null)
-        {
-            PART_ModeThumb.IsVisible = false;
-            return;
-        }
-
-        var bounds = target.Bounds;
-        if (bounds.Width <= 0 || bounds.Height <= 0) return;   // before first arrange
-
-        if (!_thumbPlaced) PART_ModeThumb.Transitions = null;
-
-        PART_ModeThumb.IsVisible = true;
-        PART_ModeThumb.Width = bounds.Width;
-        // Height is left to VerticalAlignment=Stretch. Assigning it too would
-        // put the capsule back into the Panel's desired-size calculation.
-        PART_ModeThumb.RenderTransform =
-            TransformOperations.Parse($"translateX({bounds.X.ToString("0.##", CultureInfo.InvariantCulture)}px)");
-
-        if (_thumbPlaced) return;
-        _thumbPlaced = true;
-        // Restored on the next layout pass so the placement above lands first.
-        Dispatcher.UIThread.Post(() => PART_ModeThumb.Transitions = ThumbTransitions(),
-            DispatcherPriority.Loaded);
-    }
-
-    private static Transitions ThumbTransitions() =>
-    [
-        new TransformOperationsTransition
-        {
-            Property = RenderTransformProperty,
-            Duration = TimeSpan.FromMilliseconds(260),
-            Easing = new CubicEaseOut()
-        },
-        new DoubleTransition
-        {
-            Property = WidthProperty,
-            Duration = TimeSpan.FromMilliseconds(260),
-            Easing = new CubicEaseOut()
-        }
-    ];
 
     /// <summary>
     /// Account entry visibility. The switcher goes as a whole rather than

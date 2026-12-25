@@ -66,7 +66,14 @@ internal static class CodeHighlighter
         public IStateStack?[] States = states;
     }
 
-    private static readonly Channel<Job?> Jobs = Channel.CreateUnbounded<Job?>(new UnboundedChannelOptions { SingleReader = true });
+    private static readonly Lazy<Channel<Job?>> Jobs = new(() =>
+    {
+        var jobs = Channel.CreateUnbounded<Job?>(new UnboundedChannelOptions { SingleReader = true });
+        var worker = new Thread(() => Work(jobs.Reader))
+            { IsBackground = true, Name = "Code highlighter", Priority = ThreadPriority.BelowNormal };
+        worker.Start();
+        return jobs;
+    });
     private static readonly ConcurrentDictionary<(bool Dark, string Language, string Code), HighlightedCode> Cache = new();
 
     // Worker-owned: touched only by the worker thread.
@@ -76,20 +83,15 @@ internal static class CodeHighlighter
     private static readonly Dictionary<string, IBrush> BrushCache = new(StringComparer.Ordinal);
     private const int MemosPerLanguage = 6;
 
-    static CodeHighlighter()
-    {
-        var worker = new Thread(Work) { IsBackground = true, Name = "Code highlighter", Priority = ThreadPriority.BelowNormal };
-        worker.Start();
-    }
-
     /// <summary>
     /// 退到后台时丢掉记忆的高亮结果。行上的 run 不受影响，切回来滚动到代码块时
     /// 按需重新 tokenize。Palettes/Grammars 保留：重建它们要读语法文件，反而贵。
     /// </summary>
     internal static void TrimForBackground()
     {
+        if (!Jobs.IsValueCreated) return;
         Cache.Clear();
-        Jobs.Writer.TryWrite(null);
+        Jobs.Value.Writer.TryWrite(null);
     }
 
     /// <summary>Whether this language is one we colour at all.</summary>
@@ -120,13 +122,12 @@ internal static class CodeHighlighter
             return Task.FromResult<HighlightedCode?>(cached);
 
         var job = new Job(code, lang, dark, remember, new TaskCompletionSource<HighlightedCode?>(TaskCreationOptions.RunContinuationsAsynchronously));
-        Jobs.Writer.TryWrite(job);
+        Jobs.Value.Writer.TryWrite(job);
         return job.Result.Task;
     }
 
-    private static void Work()
+    private static void Work(ChannelReader<Job?> reader)
     {
-        var reader = Jobs.Reader;
         while (true)
         {
             Job? job;

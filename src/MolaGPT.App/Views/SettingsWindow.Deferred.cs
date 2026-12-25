@@ -47,6 +47,12 @@ public partial class SettingsWindow
         InitializeMolaApi();
         PART_ProviderImageFormat.SelectionChanged += OnProviderImageFormatChanged;
         PART_ProviderBaseUrl.TextChanged += OnProviderEndpointChanged;
+        // TextChanged is raised asynchronously, after _loadingProviderForm is already cleared;
+        // there it would rewrite the saved path of a service that was only opened.
+        PART_ProviderBaseUrl.TextChanging += (_, _) =>
+        {
+            if (!_loadingProviderForm) UpdateDefaultImageChatPath();
+        };
         PART_ProviderHttps.IsCheckedChanged += OnProviderHttpsChanged;
         PART_ProviderApiPath.TextChanged += OnProviderEndpointChanged;
         PART_ProviderImageEditPath.TextChanged += OnProviderEndpointChanged;
@@ -315,7 +321,7 @@ public partial class SettingsWindow
     private Button PART_RefreshStorage => PagePart<Button>(PAGE_Storage, nameof(PART_RefreshStorage));
     private Border PART_StorageLoading => PagePart<Border>(PAGE_Storage, nameof(PART_StorageLoading));
     private TextBlock PART_StorageStatus => PagePart<TextBlock>(PAGE_Storage, nameof(PART_StorageStatus));
-    private ProgressBar PART_StorageProgress => PagePart<ProgressBar>(PAGE_Storage, nameof(PART_StorageProgress));
+    private StackPanel PART_StorageSkeleton => PagePart<StackPanel>(PAGE_Storage, nameof(PART_StorageSkeleton));
     private StackPanel PART_StorageContent => PagePart<StackPanel>(PAGE_Storage, nameof(PART_StorageContent));
     private TextBlock PART_StorageTotal => PagePart<TextBlock>(PAGE_Storage, nameof(PART_StorageTotal));
     private Grid PART_StorageBar => PagePart<Grid>(PAGE_Storage, nameof(PART_StorageBar));
@@ -453,6 +459,8 @@ public partial class SettingsWindow
     private StackPanel PART_UsageSection => PagePart<StackPanel>(PAGE_Account, nameof(PART_UsageSection));
     private TextBlock PART_UsageTitle => PagePart<TextBlock>(PAGE_Account, nameof(PART_UsageTitle));
     private Button PART_RefreshUsage => PagePart<Button>(PAGE_Account, nameof(PART_RefreshUsage));
+    private StackPanel PART_UsageSkeleton => PagePart<StackPanel>(PAGE_Account, nameof(PART_UsageSkeleton));
+    private Grid PART_UsageMetrics => PagePart<Grid>(PAGE_Account, nameof(PART_UsageMetrics));
     private TextBlock PART_TotalRequestsLabel => PagePart<TextBlock>(PAGE_Account, nameof(PART_TotalRequestsLabel));
     private TextBlock PART_TotalRequests => PagePart<TextBlock>(PAGE_Account, nameof(PART_TotalRequests));
     private TextBlock PART_TotalTokensLabel => PagePart<TextBlock>(PAGE_Account, nameof(PART_TotalTokensLabel));

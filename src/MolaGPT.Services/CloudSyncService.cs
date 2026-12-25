@@ -29,7 +29,7 @@ public sealed class CloudSyncService
     private const string BoundAccountKey = "cloud_sync.bound_account";
     private const string DetailRefreshPrefix = "cloud_sync.detail_refresh.";
     private const string DetailParserVersionPrefix = "cloud_sync.detail_parser_version.";
-    private const string DetailParserVersion = "2026-11-05.tool-call-identity-v3";
+    private const string DetailParserVersion = "2026-12-25.unclosed-bare-dsanalysis-v5";
     private const string ConversationSyncPrefix = "cloud_sync.conversation_timestamp.";
     private const string ConversationMetadataPrefix = "cloud_sync.metadata.";
     private const string ConversationContentRevPrefix = "cloud_sync.content_rev.";
@@ -2191,6 +2191,12 @@ public sealed class CloudSyncService
                     break;
                 }
 
+                if (UnclosedBareDsTagLength(text[nextTool..end]) is > 0 and var tagLength)
+                {
+                    posInThinking = nextTool + tagLength;
+                    continue;
+                }
+
                 AppendTool(text[nextTool..end]);
                 posInThinking = end;
             }
@@ -2235,6 +2241,12 @@ public sealed class CloudSyncService
                 }
 
                 var unit = source[next..end];
+                if (UnclosedBareDsTagLength(unit) is > 0 and var tagLength)
+                {
+                    pos = next + tagLength;
+                    continue;
+                }
+
                 if (StartsWithToolStatusBlockquote(source, next))
                 {
                     var afterStatus = SkipWhitespace(source, end);
@@ -2308,12 +2320,28 @@ public sealed class CloudSyncService
         return match.Success ? match.Groups["type"].Value.Trim().ToLowerInvariant() : null;
     }
 
+    /// <summary>
+    /// The server closes every typeless <c>&lt;DSanalysis&gt;</c> it writes, and those hold
+    /// tool summaries that stay hidden. One without its own closing tag is answer text that
+    /// merely contains the tag, so only the tag is skipped. Returns its length, or 0.
+    /// </summary>
+    private static int UnclosedBareDsTagLength(string unit)
+    {
+        const string open = "<DSanalysis";
+        if (!StartsWithIgnoreCase(unit, 0, open) || DsDataToolType(unit) is not null) return 0;
+        var openEnd = unit.IndexOf('>');
+        if (openEnd < 0 || unit[..openEnd].Contains("data-tool-call=", StringComparison.OrdinalIgnoreCase)) return 0;
+        var closed = unit.EndsWith("</DSanalysis>", StringComparison.OrdinalIgnoreCase)
+            && IndexOfIgnoreCase(unit, open, openEnd) < 0;
+        return closed ? 0 : openEnd + 1;
+    }
+
     private static JsonObject? ParseWebToolUnitForLocal(string unit, int contentOffset, int timelineIndex)
     {
         if (string.IsNullOrWhiteSpace(unit)) return null;
         var isDs = StartsWithIgnoreCase(unit, 0, "<DSanalysis");
         var body = isDs ? StripTagPair(unit, "DSanalysis").Trim() : string.Empty;
-        if (isDs && string.IsNullOrWhiteSpace(body)) return null;
+        if (isDs && (string.IsNullOrWhiteSpace(body) || DsDataToolType(unit) is null)) return null;
 
         var parsed = MolaGptMarkupSplitter.Split(unit).FirstOrDefault(item => item.Kind != MarkupUnitKind.Markdown);
         if (parsed is null) return null;
