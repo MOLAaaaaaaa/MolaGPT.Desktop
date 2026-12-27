@@ -31,10 +31,18 @@ public static class RemoteApprovalDecisions
     public const string Once = "once";
     public const string Session = "session";
     public const string Deny = "deny";
+    /// <summary>A plan accepted, its steps approved as they come.</summary>
+    public const string Plan = "plan";
+    /// <summary>A plan accepted, its steps reviewed automatically.</summary>
+    public const string PlanAuto = "plan_auto";
 }
 
 /// <summary>An approval as a phone shows it. Only what is needed to decide: the
 /// full arguments stay on the desktop.</summary>
+/// <param name="Changes">Files an external agent wants to change.</param>
+/// <param name="SessionGrant">The wording of <see cref="RemoteApprovalDecisions.Session"/>
+/// where it does not cover the tool itself.</param>
+/// <param name="Clipped">The command or arguments go on beyond what is shown.</param>
 public sealed record RemoteApprovalPrompt(
     string RequestId,
     string ConversationId,
@@ -47,7 +55,10 @@ public sealed record RemoteApprovalPrompt(
     string? ResolvedPath,
     IReadOnlyList<string> Capabilities,
     IReadOnlyList<string> Options,
-    long CreatedAtMs);
+    long CreatedAtMs,
+    System.Text.Json.Nodes.JsonArray? Changes = null,
+    string? SessionGrant = null,
+    bool Clipped = false);
 
 /// <summary>
 /// One approval offered to paired phones. Whichever side answers first decides;

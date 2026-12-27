@@ -146,7 +146,7 @@
             <WrapPanel Orientation="Horizontal">
               <Button Classes="mode" Classes.active="{Binding IsCurrentSkipped}" Content="跳过"
                       Command="{Binding SkipModeCommand}" ToolTip.Tip="再次点击可恢复回答" />
-              <Button Classes="mode" Classes.active="{Binding IsCurrentDelegated}" Content="交给 MolaGPT 决定"
+              <Button Classes="mode" Classes.active="{Binding IsCurrentDelegated}" Content="{Binding DelegateLabel}"
                       Command="{Binding DelegateModeCommand}" ToolTip.Tip="由 MolaGPT 自行选择，再次点击可恢复回答" />
             </WrapPanel>
             <StackPanel Name="PART_Navigation" Grid.Column="1" Orientation="Horizontal" Spacing="6" HorizontalAlignment="Right">

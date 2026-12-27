@@ -5,9 +5,6 @@
         xmlns:m="clr-namespace:MolaGPT.Core.Models;assembly=MolaGPT.Core"
         xmlns:r="clr-namespace:MolaGPT.App.Rendering"
         xmlns:v="clr-namespace:MolaGPT.App.Views"
-        xmlns:agents="clr-namespace:MolaGPT.ViewModels.Agents;assembly=MolaGPT.ViewModels"
-        xmlns:dto="clr-namespace:MolaGPT.Core.Chat.Agents;assembly=MolaGPT.Core"
-        xmlns:relay="clr-namespace:MolaGPT.Core.Chat.Agents.Relay;assembly=MolaGPT.Core"
         xmlns:remote="clr-namespace:MolaGPT.App.Remote"
         xmlns:repo="clr-namespace:MolaGPT.Storage.Repositories;assembly=MolaGPT.Storage"
         x:Class="MolaGPT.App.Views.SettingsWindow"
@@ -23,7 +20,6 @@
         Foreground="{DynamicResource Brush.Text.Primary}">
 
   <Window.Resources>
-    <v:AgentSessionLabelConverter x:Key="AgentSessionLabel" />
     <DataTemplate x:Key="ProviderCardTemplate" x:DataType="v:ProviderCardRow">
       <Border Classes="providercard">
         <Grid ColumnDefinitions="*,Auto,Auto,Auto,Auto">
@@ -296,7 +292,7 @@
 
     <ControlTemplate x:Key="PAGE_Tasks.Content" x:DataType="vm:SettingsViewModel">
       <StackPanel>
-      <TextBlock Classes="pagetitle" Text="任务与子 Agent" />
+      <TextBlock Classes="pagetitle" Text="任务与子代理" />
 
       <TextBlock Classes="section" Text="运行时发送" Margin="2,4,2,8" />
       <Border Classes="settingscard">
@@ -304,13 +300,13 @@
           <StackPanel Grid.Column="0" Margin="0,0,20,0" VerticalAlignment="Center">
             <TextBlock Classes="rowtitle" Text="默认发送方式" />
             <TextBlock Classes="hint" TextWrapping="Wrap"
-                       Text="回答运行时，发送按钮与常用快捷键使用此方式。" />
+                       Text="适用于 Work 和 Agent 控制，插队引导将会在不中断任务的情况下处理，加入队列会等当前任务结束后自动发送。" />
           </StackPanel>
           <ComboBox Grid.Column="1" Classes="settingsinput"
                     HorizontalAlignment="Stretch"
                     SelectedIndex="{Binding RunningTaskSendModeIndex, Mode=TwoWay}">
-            <ComboBoxItem Content="插队" />
-            <ComboBoxItem Content="排队" />
+            <ComboBoxItem Content="插队引导" />
+            <ComboBoxItem Content="加入队列" />
           </ComboBox>
         </Grid>
       </Border>
@@ -329,14 +325,14 @@
         </Grid>
       </Border>
 
-      <TextBlock Classes="section" Text="子 Agent" />
+      <TextBlock Classes="section" Text="子代理" />
       <Border Classes="settingscard">
         <StackPanel>
           <Grid Classes="settingrow" ColumnDefinitions="*,Auto">
             <StackPanel Grid.Column="0" Margin="0,0,20,0">
-              <TextBlock Classes="rowtitle" Text="启用子 Agent" />
+              <TextBlock Classes="rowtitle" Text="启用子代理" />
               <TextBlock Classes="hint" TextWrapping="Wrap"
-                         Text="允许模型把可独立完成的任务交给子 Agent。子 Agent 不能操作浏览器，也不能执行需要确认的操作（自动审批放行的操作除外）。" />
+                         Text="允许模型把可独立完成的任务交给子代理。子代理不能操作浏览器，也不能执行需要确认的操作（自动审批放行的操作除外）。" />
             </StackPanel>
             <ToggleButton Grid.Column="1" Classes="settingtoggle"
                           IsChecked="{Binding SubagentsEnabled, Mode=TwoWay}"
@@ -702,29 +698,15 @@
       </StackPanel>
     </ControlTemplate>
 
-    <ControlTemplate x:Key="PAGE_Agent.Content" x:DataType="agents:AgentBridgeStatusViewModel">
+    <ControlTemplate x:Key="PAGE_Agent.Content" x:DataType="remote:RemoteWorkSettingsViewModel">
       <StackPanel>
-      <Grid ColumnDefinitions="*,Auto">
-        <StackPanel Grid.Column="0">
-          <StackPanel Orientation="Horizontal" Spacing="7">
-            <TextBlock Classes="pagetitle" Text="远程控制" VerticalAlignment="Center" />
-            <Border Name="PART_RemoteControlNewBadge" Classes="newbadge" IsVisible="False"><TextBlock Text="新增" /></Border>
-          </StackPanel>
-          <TextBlock Classes="pagesubtitle" Text="在手机或网页端继续本机的 MolaGPT 对话。" />
-        </StackPanel>
-        <Button Grid.Column="1"
-                Classes="outline"
-                Padding="12,6"
-                Margin="12,0,0,0"
-                VerticalAlignment="Top"
-                Command="{Binding RefreshCommand}"
-                Content="刷新" />
-      </Grid>
+      <StackPanel Orientation="Horizontal" Spacing="7">
+        <TextBlock Classes="pagetitle" Text="远程控制" VerticalAlignment="Center" />
+        <Border Name="PART_RemoteControlNewBadge" Classes="newbadge" IsVisible="False"><TextBlock Text="新增" /></Border>
+      </StackPanel>
+      <TextBlock Classes="pagesubtitle" Text="在手机或网页端继续本机的 MolaGPT 对话。" />
 
-      <StackPanel Name="PART_RemoteWorkSection"
-                  IsVisible="False"
-                  x:DataType="remote:RemoteWorkSettingsViewModel">
-        <TextBlock Classes="section" Text="MolaGPT 对话" Margin="2,4,2,8" />
+      <StackPanel>
         <Border Classes="settingscard" Margin="0,0,0,10">
           <StackPanel>
             <Grid Classes="settingrow" ColumnDefinitions="*,Auto">
@@ -832,119 +814,36 @@
         </Border>
       </StackPanel>
 
-      <!-- External agents stay available but secondary: collapsed by default below the
-           MolaGPT conversations, which are what most people pair a phone for. -->
-      <Expander Classes="settingssection"
-                Header="Claude Code / Codex（实验）"
-                HorizontalAlignment="Stretch"
-                Margin="0,12,0,0">
-        <StackPanel Margin="0,8,0,0">
-          <Border Classes="settingscard" Margin="0,0,0,10">
-            <Grid Classes="settingrow" ColumnDefinitions="*,Auto">
-              <StackPanel Grid.Column="0" Margin="0,0,20,0">
-                <TextBlock Classes="rowtitle" Text="允许手机远程连接" />
-                <TextBlock Classes="hint"
-                           Text="在手机端查看和控制本机的 Claude Code、Codex 会话。" />
-              </StackPanel>
-              <Button Grid.Column="1"
-                      Classes="outline"
-                      Padding="18,7"
-                      VerticalAlignment="Center"
-                      Command="{Binding ToggleBridgeCommand}"
-                      Content="{Binding BridgeToggleLabel}" />
-            </Grid>
-          </Border>
+      </StackPanel>
+    </ControlTemplate>
 
-          <Border Classes="settingscard">
-            <Grid Classes="settingrow" ColumnDefinitions="*,*,*,*">
-              <StackPanel Grid.Column="0">
-                <TextBlock Classes="hint" Margin="0" Text="状态" />
-                <TextBlock Classes="rowtitle" Margin="0,4,0,0" Text="{Binding BridgeStatusText}" />
-              </StackPanel>
-              <StackPanel Grid.Column="1">
-                <TextBlock Classes="hint" Margin="0" Text="本机会话" />
-                <TextBlock Classes="rowtitle" Margin="0,4,0,0" Text="{Binding SessionCount}" />
-              </StackPanel>
-              <StackPanel Grid.Column="2">
-                <TextBlock Classes="hint" Margin="0" Text="已同步" />
-                <TextBlock Classes="rowtitle" Margin="0,4,0,0" Text="{Binding ProjectedSessionCount}" />
-              </StackPanel>
-              <StackPanel Grid.Column="3">
-                <TextBlock Classes="hint" Margin="0" Text="同步中" />
-                <StackPanel Orientation="Horizontal" Margin="0,4,0,0">
-                  <TextBlock Classes="rowtitle" Text="{Binding ActiveProjectionCount}" />
-                  <TextBlock Classes="rowtitle" Text="+" />
-                  <TextBlock Classes="rowtitle" Text="{Binding QueuedProjectionCount}" />
-                </StackPanel>
-              </StackPanel>
-            </Grid>
-          </Border>
-
-          <TextBlock Classes="section" Text="移动端" />
-          <Border Classes="settingscard">
-            <StackPanel Classes="fieldrow">
-              <Grid ColumnDefinitions="*,Auto" Margin="0,0,0,8">
-                <TextBlock Classes="rowtitle" Text="已连接设备" />
-                <TextBlock Grid.Column="1" Classes="hint" Margin="0" Text="{Binding MobileDeviceCount}" />
-              </Grid>
-              <TextBlock Classes="hint" Text="暂无设备" IsVisible="{Binding !HasMobileDevices}" />
-              <ItemsControl ItemsSource="{Binding MobileDevices}">
-                <ItemsControl.ItemTemplate>
-                  <DataTemplate x:DataType="relay:RelayMobileDevice">
-                    <Grid ColumnDefinitions="*,Auto" Margin="0,8,0,0">
-                      <TextBlock Classes="rowtitle" Text="{Binding Name, TargetNullValue=移动端}" />
-                      <TextBlock Grid.Column="1" Classes="hint" Margin="12,0,0,0" Text="{Binding Id}" />
-                    </Grid>
-                  </DataTemplate>
-                </ItemsControl.ItemTemplate>
-              </ItemsControl>
-            </StackPanel>
-          </Border>
-
-          <TextBlock Classes="section" Text="会话" />
-          <Border Classes="settingscard">
-            <ScrollViewer MaxHeight="260">
-              <ItemsControl ItemsSource="{Binding Sessions}" Margin="8">
-                <ItemsControl.ItemsPanel>
-                  <ItemsPanelTemplate>
-                    <VirtualizingStackPanel />
-                  </ItemsPanelTemplate>
-                </ItemsControl.ItemsPanel>
-                <ItemsControl.ItemTemplate>
-                  <DataTemplate x:DataType="dto:AgentSessionStateDto">
-                    <Grid ColumnDefinitions="*,Auto" Margin="8,6">
-                      <StackPanel Grid.Column="0">
-                        <Grid ColumnDefinitions="Auto,*">
-                          <TextBlock Grid.Column="0"
-                                     Text="●"
-                                     Foreground="{DynamicResource Brush.Warning}"
-                                     FontSize="11"
-                                     Margin="0,0,7,0"
-                                     VerticalAlignment="Center"
-                                     ToolTip.Tip="待处理"
-                                     IsVisible="{Binding NeedsAttention}" />
-                          <TextBlock Grid.Column="1" Classes="rowtitle" Text="{Binding Title}" />
-                        </Grid>
-                        <StackPanel Orientation="Horizontal">
-                          <TextBlock Classes="hint" Margin="0" Text="{Binding BackendId, Converter={StaticResource AgentSessionLabel}, ConverterParameter=backend}" />
-                          <TextBlock Classes="hint" Margin="0" Text=" · " />
-                          <TextBlock Classes="hint" Margin="0" Text="{Binding ModeLabel}" />
-                          <TextBlock Classes="hint" Margin="0" Text=" · " />
-                          <TextBlock Classes="hint" Margin="0" Text="{Binding WorkingDirectory}" TextTrimming="CharacterEllipsis" />
-                        </StackPanel>
-                      </StackPanel>
-                      <TextBlock Grid.Column="1"
-                                 Classes="hint"
-                                 Margin="12,0,0,0"
-                                 Text="{Binding Phase, Converter={StaticResource AgentSessionLabel}}" />
-                    </Grid>
-                  </DataTemplate>
-                </ItemsControl.ItemTemplate>
-              </ItemsControl>
-            </ScrollViewer>
-          </Border>
-        </StackPanel>
-      </Expander>
+    <ControlTemplate x:Key="PAGE_ExternalAgents.Content" x:DataType="vm:ExternalAgentsViewModel">
+      <StackPanel>
+        <Grid ColumnDefinitions="*,Auto">
+          <StackPanel>
+            <TextBlock Classes="pagetitle" Text="外部 Agent" />
+            <TextBlock Classes="pagesubtitle" Text="在对话中使用本机的 Claude Code 与 Codex。" />
+          </StackPanel>
+          <Button Grid.Column="1" Classes="outline" Padding="14,8" VerticalAlignment="Top"
+                  Command="{Binding RefreshCommand}" Content="重新检测" />
+        </Grid>
+        <ItemsControl ItemsSource="{Binding Agents}">
+          <ItemsControl.ItemTemplate>
+            <DataTemplate x:DataType="vm:ExternalAgentItemViewModel">
+              <Border Classes="settingscard" Margin="0,0,0,10">
+                <Grid Classes="settingrow" ColumnDefinitions="*,Auto">
+                  <StackPanel Margin="0,0,20,0" VerticalAlignment="Center">
+                    <TextBlock Classes="rowtitle" Text="{Binding Name}" />
+                    <TextBlock Classes="hint" Text="{Binding StatusText}" />
+                    <TextBlock Classes="hint" Text="{Binding Detail}" IsVisible="{Binding HasDetail}" TextWrapping="Wrap" />
+                  </StackPanel>
+                  <Button Grid.Column="1" Classes="outline" Padding="12,6" VerticalAlignment="Center"
+                          IsVisible="{Binding IsNotInstalled}" Click="OnAgentInstallGuideClick" Content="安装说明" />
+                </Grid>
+              </Border>
+            </DataTemplate>
+          </ItemsControl.ItemTemplate>
+        </ItemsControl>
       </StackPanel>
     </ControlTemplate>
 
@@ -4039,7 +3938,7 @@
                     <Ellipse Classes="noticedot" IsVisible="{Binding ChatNeedsAttention}" />
                   </StackPanel>
                 </ListBoxItem>
-                <ListBoxItem Content="任务与子 Agent" Tag="PAGE_Tasks" />
+                <ListBoxItem Content="任务与子代理" Tag="PAGE_Tasks" />
                 <ListBoxItem Content="通知与托盘" Tag="PAGE_System" />
                 <ListBoxItem Name="PART_SelectionNav" Tag="PAGE_Selection" AutomationProperties.Name="划词助手">
                   <StackPanel Orientation="Horizontal" Spacing="7">
@@ -4070,6 +3969,7 @@
                 <ListBoxItem Name="PART_PostProcessingNav" Content="文本替换" Tag="PAGE_PostProcessing" />
                 <ListBoxItem Classes="navgroup" IsEnabled="False" Content="模型" />
                 <ListBoxItem Name="PART_ProvidersNav" Content="模型服务" Tag="PAGE_Providers" />
+                <ListBoxItem Name="PART_ExternalAgentsNav" Content="外部 Agent" Tag="PAGE_ExternalAgents" />
                 <ListBoxItem Name="PART_SearchNav" Content="联网搜索" Tag="PAGE_Search" />
                 <ListBoxItem Tag="PAGE_ImageGeneration" AutomationProperties.Name="图像生成">
                   <StackPanel Orientation="Horizontal" Spacing="7">
@@ -4153,6 +4053,7 @@
               <StackPanel Name="PAGE_Mcp" IsVisible="False" />
 
               <StackPanel Name="PAGE_Agent" IsVisible="False" />
+              <StackPanel Name="PAGE_ExternalAgents" IsVisible="False" />
 
               <StackPanel Name="PAGE_Skills" IsVisible="False" />
 

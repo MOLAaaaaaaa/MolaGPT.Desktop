@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using MolaGPT.Core.Chat.Agents.External;
 
 namespace MolaGPT.Core.Chat;
 
@@ -66,6 +67,11 @@ public static partial class ToolArgsExtractor
                 if (!string.IsNullOrWhiteSpace(code))
                     return new ToolArgsView(null, null, null, 0, new ToolCodeArgView(code!, "python"));
             }
+
+            if (toolName == AgentTools.Command && ReadString(root, "command") is { Length: > 0 } command)
+                return new ToolArgsView(null, null, null, 0, new ToolCodeArgView(command, "bash"));
+            // Its files are shown as changes, not as arguments.
+            if (toolName == AgentTools.Edit) return ToolArgsView.Empty;
 
             if (string.Equals(toolName, "search_web", System.StringComparison.OrdinalIgnoreCase)
                 || string.Equals(toolName, "web_search", System.StringComparison.OrdinalIgnoreCase))

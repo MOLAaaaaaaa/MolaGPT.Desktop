@@ -191,6 +191,9 @@ public sealed class ConversationRoleContext
     /// 取值与全局一致（molagpt、deepseek、tavily、exa、duckduckgo），另可记
     /// 只能在会话里用的模型内置搜索（"builtin:deepseek" 等，旧值 "deepseek-server"）。</summary>
     public string? SearchProvider { get; set; }
+
+    /// <summary>Set when the conversation runs on an external agent.</summary>
+    public Chat.Agents.External.ExternalAgentState? Agent { get; set; }
 }
 
 public sealed record LoreActivationState(int ActivatedAt, string SourceMessageId);

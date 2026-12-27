@@ -1054,6 +1054,10 @@
     <Setter Property="FontFamily" Value="{DynamicResource Font.Icon}" />
     <Setter Property="TextWrapping" Value="NoWrap" />
   </Style>
+  <!-- The default above has a size of its own, so the chip's does not reach its text. -->
+  <Style Selector=":is(Button).toolchip TextBlock:not(.icon)">
+    <Setter Property="FontSize" Value="12" />
+  </Style>
   <!-- WPF's InlineIconTextPanel / InlineTextBlock pair fixed mixed icon,
        Latin and CJK content to one visual row. Without the equivalent here,
        every font contributes its own ascent and line box, which is why labels
@@ -1164,28 +1168,19 @@
     </Style.Animations>
   </Style>
 
-  <!--
-    This padding is the flyout's shadow budget, not just its gap from the anchor.
-
-    A BoxShadow does not participate in measure, so it never enlarges the popup:
-    on Windows a flyout is its own PopupRoot window sized to this presenter, and
-    whatever the shadow paints beyond that edge is simply not in the window. The
-    padding is therefore the only room the shadow has, on every side.
-
-    It ran at 12 against a `0 10 30` shadow — which reaches roughly offsetY+blur
-    ≈ 40px below the card — so the softest, widest part was cut off flat, worst
-    along the bottom edge where the offset pushes it. Enlarging the padding alone
-    would only have pushed the card away from its anchor, so the shadow was
-    brought back within budget at the same time.
-  -->
+  <!-- Keep the shadow gutter for painting only. Transparent brushes on either
+       the presenter or its scroll viewport intercept clicks outside the card. -->
   <Style Selector="FlyoutPresenter.molaflyout">
-    <Setter Property="Background" Value="Transparent" />
-    <Setter Property="BorderBrush" Value="Transparent" />
+    <Setter Property="Background" Value="{x:Null}" />
+    <Setter Property="BorderBrush" Value="{x:Null}" />
     <Setter Property="BorderThickness" Value="0" />
     <Setter Property="CornerRadius" Value="0" />
     <Setter Property="Padding" Value="20" />
     <Setter Property="MinWidth" Value="0" />
     <Setter Property="MinHeight" Value="0" />
+  </Style>
+  <Style Selector="FlyoutPresenter.molaflyout /template/ ScrollViewer /template/ ScrollContentPresenter">
+    <Setter Property="Background" Value="{x:Null}" />
   </Style>
   <Style Selector="Border.flyoutsurface">
     <Setter Property="Background" Value="{DynamicResource Brush.Bg.Elevated}" />
@@ -1196,6 +1191,27 @@
          A shorter shadow that renders whole reads as more elevation than a tall
          one with its falloff sliced off. -->
     <Setter Property="BoxShadow" Value="0 4 14 0 #3D16202A" />
+  </Style>
+
+  <!-- Rows of the composer's menus. The project menu also opens from the start
+       page's title, where styles kept in ComposerView would not reach it. -->
+  <Style Selector="Border.approvalpanel">
+    <Setter Property="Padding" Value="6" />
+  </Style>
+  <Style Selector="Button.modeoption">
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Primary}" />
+    <Setter Property="BorderThickness" Value="0" />
+    <Setter Property="Padding" Value="10,8" />
+    <Setter Property="CornerRadius" Value="{DynamicResource Radius.Sm}" />
+    <Setter Property="HorizontalAlignment" Value="Stretch" />
+    <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+  </Style>
+  <Style Selector="Button.modeoption:pointerover /template/ Border#PART_Root, Button.modeoption:focus-visible /template/ Border#PART_Root">
+    <Setter Property="Background" Value="{DynamicResource Brush.Bg.HoverOverlay}" />
+  </Style>
+  <Style Selector="Button.modeoption:disabled">
+    <Setter Property="Opacity" Value="0.6" />
   </Style>
 
   <!-- =============================== Menus =============================== -->
@@ -1306,6 +1322,26 @@
   </Style>
   <Style Selector="ToolTip TextBlock">
     <Setter Property="TextWrapping" Value="Wrap" />
+  </Style>
+
+  <!-- ============================ Code blocks ============================ -->
+  <Style Selector="Border.codepanel">
+    <Setter Property="Background" Value="{DynamicResource Brush.Bg.Tertiary}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="{DynamicResource Radius.Sm}" />
+    <Setter Property="Margin" Value="0,4,0,12" />
+    <Setter Property="ClipToBounds" Value="True" />
+  </Style>
+  <Style Selector="ScrollViewer.codescroll">
+    <Setter Property="VerticalScrollBarVisibility" Value="Disabled" />
+  </Style>
+  <Style Selector="SelectableTextBlock.code, r|CodeTextBlock.code">
+    <Setter Property="FontFamily" Value="{DynamicResource Font.Mono}" />
+    <Setter Property="FontSize" Value="13" />
+    <Setter Property="LineHeight" Value="20" />
+    <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Primary}" />
+    <Setter Property="TextWrapping" Value="NoWrap" />
   </Style>
 
   <!-- ============================= ScrollBar ============================ -->

@@ -74,6 +74,7 @@ public static class UserQuestionHistory
                 return new("已处理。", []);
 
             var source = ReadString(root, "source");
+            var agent = ReadString(root, "agent") ?? "MolaGPT";
             var caption = source == "timeout" ? "等待超时" : "问答记录";
             // Never pair by position: saved results may be in a different order.
             var byId = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
@@ -100,7 +101,7 @@ public static class UserQuestionHistory
                 var outcome = state switch
                 {
                     UserQuestionAnswerStatus.Skipped => source == "timeout" ? "已超时 · 跳过" : "已跳过",
-                    UserQuestionAnswerStatus.Delegated => source == "timeout" ? "已超时 · 交给 MolaGPT 决定" : "交给 MolaGPT 决定",
+                    UserQuestionAnswerStatus.Delegated => (source == "timeout" ? "已超时 · " : "") + $"交给 {agent} 决定",
                     UserQuestionAnswerStatus.Answered when source != "timeout" => AnswerText(question, answer, out other),
                     _ => null
                 };

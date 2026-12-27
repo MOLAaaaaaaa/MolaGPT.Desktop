@@ -6,6 +6,7 @@ using System.Text.RegularExpressions;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using MolaGPT.Core.Chat;
+using MolaGPT.Core.Chat.Agents.External;
 using MolaGPT.Core.Chat.Tools;
 using MolaGPT.Core.Chat.Tools.ComputerUse;
 using MolaGPT.Core.Chat.Tasks;
@@ -94,9 +95,11 @@ public sealed partial class MessageViewModel : ObservableObject, IDisposable
     [ObservableProperty] private string? _modelLabel;
     [ObservableProperty] private string? _providerLabel;
     internal string? RoutesModelKey { get; set; }
+    internal string? RoutesModelName { get; set; }
     [ObservableProperty] private Usage? _usage;
     [ObservableProperty] private IReadOnlyList<SourceReference>? _sources;
     [ObservableProperty] private JsonObject? _serverSubagents;
+    [ObservableProperty] private IReadOnlyList<(string? ToolId, SubagentViewModel Agent)> _inlineAgents = [];
     [ObservableProperty] private IReadOnlyList<AttachmentChip>? _attachments;
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(HasArtifactRefs))]
@@ -144,13 +147,14 @@ public sealed partial class MessageViewModel : ObservableObject, IDisposable
         if (_disposed) return;
         if (value)
         {
-            PendingLabel = "停止待确认";
-            PendingDetail = "等待网络恢复";
+            // Only a turn run on the server can lose touch with whoever has to confirm.
+            PendingLabel = StreamRunId is null ? "正在停止" : "停止待确认";
+            PendingDetail = StreamRunId is null ? string.Empty : "等待网络恢复";
             IsPending = true;
             _explicitStatusUntil = DateTimeOffset.MaxValue;
             _pendingTimer?.Change(Timeout.Infinite, Timeout.Infinite);
         }
-        else if (string.Equals(PendingLabel, "停止待确认", StringComparison.Ordinal))
+        else if (PendingLabel is "停止待确认" or "正在停止")
         {
             _explicitStatusUntil = null;
             if (HasVisibleOutput || !IsStreaming)
@@ -382,7 +386,8 @@ public sealed partial class MessageViewModel : ObservableObject, IDisposable
     /// and nothing in the text says the model had more to write.</summary>
     public bool ShowOutputLimitNotice => FinishReason == "length" && !IsStreaming && !IsPending;
 
-    public bool HasResponseStats => Usage is not null || !string.IsNullOrWhiteSpace(ModelLabel);
+    public bool HasResponseStats => Usage is not null || !string.IsNullOrWhiteSpace(ModelLabel)
+        || RoutesModelName is not null || RoutesModelKey is not null;
     public bool HasAttachments => Attachments is { Count: > 0 };
     public bool HasArtifactRefs => ArtifactRefs is { Count: > 0 };
     public bool HasSources => Sources is { Count: > 0 };
@@ -390,6 +395,28 @@ public sealed partial class MessageViewModel : ObservableObject, IDisposable
     /// "everything this turn searched", not "what the answer cited" — the inline
     /// pills carry that — so it is worth one line, not twenty numbered chips.</summary>
     public string SourcesLabel => $"{Sources?.Count ?? 0} 个来源";
+
+    /// <summary>The files an external agent changed in this reply, each with its totals.</summary>
+    public IReadOnlyList<AgentFileTotalsViewModel> FileChanges { get; private set; } = [];
+    public bool HasFileChanges => FileChanges.Count > 0;
+    public string FileChangesLabel => $"改动 {FileChanges.Count} 个文件";
+    public string FileChangesAdded => $"+{FileChanges.Sum(f => f.Added)}";
+    public string FileChangesRemoved => $"−{FileChanges.Sum(f => f.Removed)}";
+
+    private void RefreshFileChanges()
+    {
+        FileChanges = ToolCalls
+            .Where(tool => tool.Name == AgentTools.Edit && tool.IsCompleted)
+            .SelectMany(tool => AgentFileChange.FromArguments(tool.ArgumentsJson))
+            .GroupBy(change => change.Path, StringComparer.OrdinalIgnoreCase)
+            .Select(file => new AgentFileTotalsViewModel(file.Key, file.Sum(c => c.Added), file.Sum(c => c.Removed)))
+            .ToArray();
+        OnPropertyChanged(nameof(FileChanges));
+        OnPropertyChanged(nameof(HasFileChanges));
+        OnPropertyChanged(nameof(FileChangesLabel));
+        OnPropertyChanged(nameof(FileChangesAdded));
+        OnPropertyChanged(nameof(FileChangesRemoved));
+    }
     public bool HasToolCalls => ToolCalls.Count > 0;
 
     /// <summary>
@@ -1083,7 +1110,7 @@ public sealed partial class MessageViewModel : ObservableObject, IDisposable
             GenerationSeconds,
             PersonaId,
             PersonaName,
-            FinishReason, (JsonObject?)ServerSubagents?.DeepClone(), RequestError, RoutesModelKey);
+            FinishReason, (JsonObject?)ServerSubagents?.DeepClone(), RequestError, RoutesModelKey, RoutesModelName);
     }
 
     [RelayCommand(CanExecute = nameof(CanPreviousAttempt))]
@@ -1123,6 +1150,7 @@ public sealed partial class MessageViewModel : ObservableObject, IDisposable
         Thinking = attempt.Thinking;
         ModelLabel = attempt.ModelLabel;
         RoutesModelKey = attempt.RoutesModelKey;
+        RoutesModelName = attempt.RoutesModelName;
         PersonaId = attempt.PersonaId;
         PersonaName = attempt.PersonaName;
         Usage = attempt.Usage;
@@ -1203,6 +1231,7 @@ public sealed partial class MessageViewModel : ObservableObject, IDisposable
         }
 
         existing.Apply(delta);
+        if (existing.Name == AgentTools.Edit && existing.IsCompleted) RefreshFileChanges();
         if (existing.Origin == ToolCallOrigin.Arguments)
         {
             foreach (var segment in ThinkingSegments) ApplyServerToolMarkers(segment.Source);
@@ -1699,7 +1728,8 @@ public sealed record MessageAttempt(
     string? FinishReason = null,
     JsonObject? Subagents = null,
     ChatRequestError? Error = null,
-    string? RoutesModelKey = null);
+    string? RoutesModelKey = null,
+    string? RoutesModelName = null);
 /// <summary>
 /// Lightweight representation of a sent attachment, kept on the message
 /// view-model after the original <see cref="MolaGPT.Core.Models.Attachment"/>
@@ -1845,7 +1875,7 @@ public sealed partial class ToolGroupViewModel : ObservableObject
 
     public string IconGlyph => ToolCallViewModel.IconGlyphFor(Name);
     public string Label => Name == SubagentTool.ToolName
-        ? $"{(IsRunning ? "派发" : "已派发")} {Count} 个子 Agent"
+        ? $"{(IsRunning ? "派发" : "已派发")} {Count} 个子代理"
         : ToolCallViewModel.LabelFor(Name);
     public int Count => Items.Count;
 
@@ -2003,12 +2033,29 @@ public sealed partial class ToolCallViewModel : ObservableObject
     /// fall back to it.
     /// </summary>
     public bool ShowArgumentsFold => HasArguments && !IsKnownBuiltInTool;
+
+    /// <summary>A row of an external agent, which shows what the tool printed as text
+    /// instead of the raw result.</summary>
+    public bool IsAgentTool => Name.StartsWith("agent_", StringComparison.Ordinal);
+    private bool _isPlainResult;
+    public bool ShowResultFold => HasResultPreview && !IsAgentTool && !_isPlainResult;
+    public string? AgentOutput => !IsAgentTool && !_isPlainResult ? null
+        : !string.IsNullOrEmpty(_cardResultOutput) ? _cardResultOutput
+        : _exitCode is { } code and not 0 ? $"退出码 {code}" : null;
+    public bool HasAgentOutput => AgentOutput is not null;
+    public IReadOnlyList<AgentFileChangeViewModel> FileChanges { get; private set; } = [];
+    public bool HasFileChanges => FileChanges.Count > 0;
+    private long? _exitCode;
     public string? DisplayArgumentsJson => FormatDisplayJson(ArgumentsJson);
     public string? DisplayResultPreviewJson => FormatDisplayJson(ResultPreviewJson);
     public bool IsCompleted => ComputerStatus is null && Status.Equals("completed", StringComparison.OrdinalIgnoreCase) && !_resultFailed;
     public bool IsError => ComputerStatus is null && (Status.Equals("error", StringComparison.OrdinalIgnoreCase)
                            || Status.Equals("failed", StringComparison.OrdinalIgnoreCase) || _resultFailed);
     public bool IsInFlight => Status is "preparing" or "running";
+
+    /// <summary>When the call was first seen under way (<see cref="System.Diagnostics.Stopwatch"/>
+    /// ticks); null for one that arrived finished.</summary>
+    public long? InFlightSince { get; private set; }
     public bool IsSearch => Name.Equals("search_web", StringComparison.OrdinalIgnoreCase)
                             || Name.Equals("web_search", StringComparison.OrdinalIgnoreCase);
     public bool IsUserQuestion => Name == UserQuestionDefaults.ToolName;
@@ -2051,6 +2098,7 @@ public sealed partial class ToolCallViewModel : ObservableObject
         "grep_files" => true,
         SubagentTool.ToolName or TaskTools.StatusToolName or TaskTools.StopToolName => true,
         "send_agent_message" or "followup_agent" or "wait_agents" => true,
+        AgentTools.Command or AgentTools.Edit or AgentTools.Task or AgentTools.Todo or AgentTools.Mode => true,
         _ => false
     };
 
@@ -2191,6 +2239,26 @@ public sealed partial class ToolCallViewModel : ObservableObject
         if (QuestionReview is { } review) return $"{review.Items.Count} 题";
         if (ComputerUseOptions.TryStripPrefix(Name, out _)) return string.Empty;
         var view = ArgsView;
+        if (Name == AgentTools.Edit)
+            return FileChanges.Count switch
+            {
+                0 => string.Empty,
+                1 => FileChanges[0] is var file ? $"{Clip(file.FileName, HeaderArgMaxLength)}  {file.AddedText} {file.RemovedText}" : string.Empty,
+                var count => $"{count} 个文件"
+            };
+        if (Name == AgentTools.Mode)
+        {
+            var values = view.KeyValueArgs?.ToDictionary(item => item.Key, item => item.Value) ?? [];
+            var mode = values.GetValueOrDefault("mode") switch
+            {
+                nameof(ToolPermissionMode.FullAccess) => "完全权限",
+                nameof(ToolPermissionMode.AutoReview) => "自动审批",
+                _ => "按需审批"
+            };
+            return values.ContainsKey("from") ? $"下一轮切换为{mode}" : $"已切换为{mode}";
+        }
+        if (Name == AgentTools.Todo && Detail is { } todos)
+            return $"{todos.Split('\n').Count(line => line.StartsWith('✓'))}/{todos.Split('\n').Length}";
 
         // "加载技能 · browser-use" beats the absolute path it came from: the path
         // is ours, not something the user picked, and the name is the only part
@@ -2260,6 +2328,11 @@ public sealed partial class ToolCallViewModel : ObservableObject
         "wait_agents" => "\uE916",
         TaskTools.StatusToolName => "\uE916",
         TaskTools.StopToolName => "\uE71A",
+        AgentTools.Command => "\uE756",
+        AgentTools.Edit => "\uE70F",
+        AgentTools.Task => "\uE716",
+        AgentTools.Todo => "\uE73A",
+        AgentTools.Mode => "\uEA18",
         _ => "\uE90F"
     };
     private string? _approvalNote;
@@ -2289,7 +2362,10 @@ public sealed partial class ToolCallViewModel : ObservableObject
             "preparing" => "准备调用",
             "running" => "运行中",
             "completed" => "已完成",
+            "cancelled" when IsAgentTool => "已中断",
             "cancelled" => "已停止",
+            "declined" => "已拒绝",
+            "info" when Name == AgentTools.Mode => string.Empty,
             "info" => "信息",
             "error" => "出错",
             "failed" => "失败",
@@ -2307,6 +2383,7 @@ public sealed partial class ToolCallViewModel : ObservableObject
     /// Python run sent to the background (or timed out into it) and for a sub-agent.
     /// The call itself completes at once; the card then follows the task.
     /// </summary>
+    public string? SpawnedAgentId => Name == SubagentTool.ToolName ? _cardResultAgentId : null;
     public string? BackgroundTaskId { get; private set; }
 
     /// <summary>The task's state as the registry reports it; null when this session
@@ -2352,6 +2429,8 @@ public sealed partial class ToolCallViewModel : ObservableObject
         _cardResultAgentId = null;
         _cardResultOutput = null;
         _cardItems = [];
+        _exitCode = null;
+        _isPlainResult = false;
         if (string.IsNullOrWhiteSpace(resultJson)) return;
         if (ComputerUseOptions.TryStripPrefix(Name, out _) && resultJson.StartsWith("同批前序操作失败或效果未确认"))
         {
@@ -2377,6 +2456,8 @@ public sealed partial class ToolCallViewModel : ObservableObject
             if (ComputerUseOptions.TryStripPrefix(Name, out _)) ComputerStatus = ComputerUseOutcome.Status(root);
             _resultFailed = root.TryGetProperty("success", out var success)
                             && success.ValueKind == JsonValueKind.False;
+            _exitCode = root.TryGetProperty("exit_code", out var exit) && exit.TryGetInt64(out var code) ? code : null;
+            _isPlainResult = root.TryGetProperty("plain", out var plain) && plain.ValueKind == JsonValueKind.True;
             _cardResultLabel = CardString(root, "label");
             _cardResultModel = CardString(root, "model");
             _cardResultAgentId = CardString(root, "agent_id");
@@ -2440,6 +2521,9 @@ public sealed partial class ToolCallViewModel : ObservableObject
         OnPropertyChanged(nameof(HasTaskCardItems));
         OnPropertyChanged(nameof(TaskCardOutput));
         OnPropertyChanged(nameof(HasTaskCardOutput));
+        OnPropertyChanged(nameof(AgentOutput));
+        OnPropertyChanged(nameof(HasAgentOutput));
+        OnPropertyChanged(nameof(ShowResultFold));
         OnPropertyChanged(nameof(TaskCardTaskStatus));
         OnPropertyChanged(nameof(HasTaskCardTaskStatus));
         OnPropertyChanged(nameof(TaskCardTaskStatusText));
@@ -2463,6 +2547,7 @@ public sealed partial class ToolCallViewModel : ObservableObject
             delta = delta with { Activity = null };
         }
         Status = delta.Status;
+        if (IsInFlight) InFlightSince ??= System.Diagnostics.Stopwatch.GetTimestamp();
         if (delta.Activity is not null || Status != "running") _activity = delta.Activity;
 
         if (IsPlaceholderToolName(Name) && !IsPlaceholderToolName(delta.Name))
@@ -2535,12 +2620,22 @@ public sealed partial class ToolCallViewModel : ObservableObject
     }
     partial void OnLabelChanged(string value) => OnPropertyChanged(nameof(DisplayLabel));
     partial void OnSummaryChanged(string? value) => OnPropertyChanged(nameof(HasSummary));
-    partial void OnDetailChanged(string? value) => OnPropertyChanged(nameof(HasDetail));
+    partial void OnDetailChanged(string? value)
+    {
+        OnPropertyChanged(nameof(HasDetail));
+        if (Name == AgentTools.Todo) OnPropertyChanged(nameof(HeaderArgPreview));
+    }
     partial void OnArgumentsJsonChanged(string? value)
     {
         OnPropertyChanged(nameof(HasArguments));
         OnPropertyChanged(nameof(DisplayArgumentsJson));
         ArgsView = ToolArgsExtractor.Extract(Name, value);
+        if (Name == AgentTools.Edit)
+        {
+            FileChanges = AgentFileChange.FromArguments(value).Select(c => new AgentFileChangeViewModel(c, null)).ToArray();
+            OnPropertyChanged(nameof(FileChanges));
+            OnPropertyChanged(nameof(HasFileChanges));
+        }
         RefreshQuestionReview();
         RefreshArgDerived();
         RefreshTaskCard();
@@ -2603,12 +2698,18 @@ public sealed partial class ToolCallViewModel : ObservableObject
         UserQuestionDefaults.ToolName => "向你提问",
         MemoryTools.RecallToolName => "检索记忆",
         MemoryTools.WriteToolName => "更新记忆",
-        SubagentTool.ToolName => "派发子 Agent",
+        SubagentTool.ToolName => "派发子代理",
         "send_agent_message" => "发送消息",
-        "followup_agent" => "继续派活",
-        "wait_agents" => "等待子 Agent",
+        "followup_agent" => "追加任务",
+        "wait_agents" => "等待子代理",
         TaskTools.StatusToolName => "查看任务",
         TaskTools.StopToolName => "停止任务",
+        AgentTools.Command => "运行命令",
+        AgentTools.Edit => "修改文件",
+        AgentTools.Task => "子代理",
+        AgentTools.Todo => "任务列表",
+        AgentTools.Mode => "审批模式",
+        AgentTools.Other => "使用工具",
         // Claude Code / Codex agent tools (PascalCase). Friendly labels so the
         // console cards read naturally instead of bare English tool names.
         "Read" => "读取文件",

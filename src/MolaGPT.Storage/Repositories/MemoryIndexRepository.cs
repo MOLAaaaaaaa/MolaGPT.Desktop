@@ -1,6 +1,7 @@
 using Dapper;
 using Microsoft.Data.Sqlite;
 using MolaGPT.Core.Chat;
+using MolaGPT.Core.Chat.Agents.External;
 
 namespace MolaGPT.Storage.Repositories;
 
@@ -310,6 +311,7 @@ public sealed class MemoryIndexRepository
               FROM conversations c
               WHERE c.deleted_at IS NULL
                 AND c.provider_id IS NOT NULL AND c.provider_id <> @proxy COLLATE NOCASE
+                AND c.provider_id NOT IN @agents
                 AND (c.memory_enabled IS NULL OR c.memory_enabled = 1)
                 AND (c.persona_id IS NULL OR c.persona_id NOT IN @excluded)
                 AND EXISTS (
@@ -320,7 +322,11 @@ public sealed class MemoryIndexRepository
                     AND m.role = 'user')
               ORDER BY c.updated_at DESC
               LIMIT @limit",
-            new { notBefore, limit, proxy = MolaGptProviderIds.Proxy, excluded }).ToList();
+            new
+            {
+                notBefore, limit, proxy = MolaGptProviderIds.Proxy, excluded,
+                agents = new[] { ExternalAgents.ClaudeCodeProviderId, ExternalAgents.CodexProviderId }
+            }).ToList();
     }
 
     public long GetWatermark(string conversationId)

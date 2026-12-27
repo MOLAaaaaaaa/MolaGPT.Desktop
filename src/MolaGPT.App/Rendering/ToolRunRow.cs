@@ -21,6 +21,7 @@ public sealed class ToolRunRow : TranscriptRow, INotifyPropertyChanged, IDisposa
         : base(message, $"{message.RowKey()}:tool-run:{firstToolId}") { }
 
     public ObservableCollection<ToolRow> Entries { get; } = new();
+    public bool IsWorking => Entries.Any(entry => entry.IsShimmering);
     // 只有归档条数 ≥ 2 时才折叠出汇总行；单条工具本身已是一行紧凑折叠控件，
     // 外层再套一层「已完成 xxx」既省不下高度又多一次无意义点击。
     public bool HasSummary => Entries.Count(entry => entry.IsArchived) >= 2;

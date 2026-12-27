@@ -1,14 +1,15 @@
 using System.Text.Json.Nodes;
 using MolaGPT.Core.Chat;
+using MolaGPT.Core.Chat.Agents.External;
 using MolaGPT.Core.Chat.Tasks;
+using MolaGPT.Core.Models;
 
 namespace MolaGPT.App.Remote;
 
 /// <summary>
 /// A conversation's background work as a phone receives it: the tasks still running,
 /// drawn as chips above its input, and every sub-agent with what it has been doing,
-/// for its sub-agent page. Sub-agent activity lives in memory only, so after a
-/// restart an agent is gone here; its card in the conversation keeps the result.
+/// for its sub-agent page. After a restart only saved task and report text remain.
 /// </summary>
 internal static class RemoteTasks
 {
@@ -16,8 +17,7 @@ internal static class RemoteTasks
     private const int FailureLimit = 2000;
     private const int TextLimit = 32 * 1024;
     private const int CompactTextLimit = 2 * 1024;
-    private const int ArgumentsLimit = 2 * 1024;
-    private const int ResultLimit = 4 * 1024;
+    private const int SummaryLimit = 2 * 1024;
     public const int MaxActivities = 200;
     private const int ActivityBudget = 400 * 1024;
 
@@ -41,7 +41,7 @@ internal static class RemoteTasks
         foreach (var agent in registry.ListAgents(conversationId))
         {
             var task = agent.LatestTaskId is { } taskId ? registry.Find(conversationId, taskId) : null;
-            // Restored handles contain a terminal summary, not the live activity history.
+            // Historical summaries are scoped to the open branch in RemoteControlHost.
             if (task is { IsRestored: true }) continue;
             var item = new JsonObject
             {
@@ -132,19 +132,42 @@ internal static class RemoteTasks
             provider = delta.Provider ?? provider;
         }
         var last = deltas[deltas.Count - 1];
-        return new JsonObject
+        var tool = new JsonObject
         {
             ["id"] = last.Id,
             ["name"] = last.Name,
             ["status"] = last.Status,
             ["label"] = Head(label, ActionLimit),
-            ["summary"] = Head(summary, ArgumentsLimit),
-            ["detail"] = compact ? null : Head(detail, ResultLimit),
-            ["arguments_json"] = compact ? null : Head(arguments, ArgumentsLimit),
-            ["result_preview_json"] = compact ? null : Head(result, ResultLimit),
+            ["summary"] = Head(summary, SummaryLimit),
+            ["detail"] = detail,
+            ["arguments_json"] = arguments,
+            ["result_preview_json"] = result,
             ["provider"] = Head(provider, ActionLimit)
         };
+        RemoteProjection.TrimTool(tool, compact ? RemoteProjection.Detail.Compact : RemoteProjection.Detail.Normal);
+        return tool;
     }
+
+    /// <summary>An external child thread, in the shape of the agents above.</summary>
+    public static JsonObject ExternalAgent(string id, JsonObject agent)
+    {
+        var started = Milliseconds(agent, "started_at");
+        var status = ServerSubagents.Text(agent, "status");
+        var ended = Milliseconds(agent, "ended_at")
+                    ?? (status == "running" ? DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() : null);
+        return new JsonObject
+        {
+            ["id"] = id,
+            ["label"] = ServerSubagents.Text(agent, "label"),
+            ["model"] = ServerSubagents.Text(agent, "model"),
+            ["currentAction"] = Head(ServerSubagents.Text(agent, "step"), ActionLimit),
+            ["status"] = status == "stopped" ? "cancelled" : status,
+            ["elapsedMs"] = Math.Max(0, ended - started ?? 0) is > 0 and var elapsed ? elapsed : null
+        };
+    }
+
+    private static long? Milliseconds(JsonObject agent, string name) =>
+        agent[name] is JsonValue value && value.TryGetValue<long>(out var number) ? number : null;
 
     private static string? Head(string? text, int limit) =>
         text is null || text.Length <= limit ? text : text[..limit] + "…";

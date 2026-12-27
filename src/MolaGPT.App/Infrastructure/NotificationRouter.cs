@@ -27,6 +27,7 @@ internal sealed class NotificationRouter : IDisposable
     private MolaWindow _hostWindow;
     private readonly Func<string?> _currentConversationId;
     private readonly UserQuestionCardViewModel _questions;
+    private readonly AgentApprovalCardViewModel _approvals;
     private readonly Func<string, string> _conversationTitle;
     private readonly List<AppNotification> _queued = new();
     /// <summary>Conversations whose latest Windows toast is a question still waiting.</summary>
@@ -42,6 +43,7 @@ internal sealed class NotificationRouter : IDisposable
         MolaWindow window,
         Func<string?> currentConversationId,
         UserQuestionCardViewModel questions,
+        AgentApprovalCardViewModel approvals,
         Func<string, string> conversationTitle)
     {
         _center = center;
@@ -53,6 +55,7 @@ internal sealed class NotificationRouter : IDisposable
         _hostWindow = window;
         _currentConversationId = currentConversationId;
         _questions = questions;
+        _approvals = approvals;
         _conversationTitle = conversationTitle;
 
         _center.Published += OnPublished;
@@ -60,6 +63,7 @@ internal sealed class NotificationRouter : IDisposable
         _backgroundStreams.TaskCompleted += OnStreamCompleted;
         _backgroundStreams.TaskFailed += OnStreamFailed;
         _questions.PendingChanged += OnQuestionPendingChanged;
+        _approvals.PendingChanged += OnQuestionPendingChanged;
         MolaWindow.AnyWindowActivated += OnWindowActivated;
     }
 
@@ -203,12 +207,14 @@ internal sealed class NotificationRouter : IDisposable
     }
 
     /// <summary>
-    /// Shares the turn's key, so the answer that follows replaces the question.
+    /// A question from the model or an approval an external agent waits for. Shares the
+    /// turn's key, so the answer that follows replaces it.
     /// </summary>
     private void OnQuestionPendingChanged(string conversationId)
     {
         var key = "answer-" + conversationId;
-        if (!_questions.HasPending(conversationId))
+        var approving = _approvals.HasPending(conversationId);
+        if (!approving && !_questions.HasPending(conversationId))
         {
             _center.Dismiss(key);
             Dispatcher.UIThread.Post(() =>
@@ -222,7 +228,7 @@ internal sealed class NotificationRouter : IDisposable
         {
             Key = key,
             Kind = NotifyKind.Info,
-            Title = $"「{_conversationTitle(conversationId)}」等待你回答",
+            Title = $"「{_conversationTitle(conversationId)}」{(approving ? "待审批" : "待回答")}",
             ConversationId = conversationId,
             IsAwaitingAnswer = true
         });
@@ -310,6 +316,7 @@ internal sealed class NotificationRouter : IDisposable
         _backgroundStreams.TaskCompleted -= OnStreamCompleted;
         _backgroundStreams.TaskFailed -= OnStreamFailed;
         _questions.PendingChanged -= OnQuestionPendingChanged;
+        _approvals.PendingChanged -= OnQuestionPendingChanged;
         MolaWindow.AnyWindowActivated -= OnWindowActivated;
         _hostWindow.Closed -= OnHostWindowClosed;
     }

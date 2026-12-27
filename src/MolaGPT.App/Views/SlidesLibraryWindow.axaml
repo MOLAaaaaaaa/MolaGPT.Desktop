@@ -39,7 +39,7 @@
           <StackPanel Classes="inlinerow" Orientation="Horizontal">
             <TextBlock Classes="icon" Text="&#xE898;" FontSize="12" Margin="0,0,6,0" />
             <TextBlock Name="PART_ImportMenuLabel" Text="导入" FontSize="13" />
-            <TextBlock Classes="icon" Text="&#xE70D;" FontSize="9" Margin="6,1,0,0" Opacity="0.65" />
+            <TextBlock Classes="icon" Text="&#xE70D;" FontSize="9" Margin="6,0,0,0" Opacity="0.65" />
           </StackPanel>
           <Button.Flyout>
             <Flyout Placement="BottomEdgeAlignedRight" FlyoutPresenterClasses="molaflyout">

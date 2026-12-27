@@ -1,5 +1,7 @@
 using System.Collections.ObjectModel;
 using System.ComponentModel;
+using System.Diagnostics;
+using Avalonia.Threading;
 using MolaGPT.ViewModels;
 using MolaGPT.Presentation;
 
@@ -7,11 +9,16 @@ namespace MolaGPT.App.Rendering;
 
 public sealed class ToolRow : TranscriptRow, INotifyPropertyChanged, IDisposable
 {
+    /// <summary>How long a call is shown under way at the least. Codex reports a command only
+    /// after it has run for a moment, which leaves a short one a few frames before it is done.</summary>
+    private static readonly TimeSpan MinimumRun = TimeSpan.FromMilliseconds(600);
+
     private IReadOnlyList<ToolCallViewModel> _tools = [];
     private bool _isExpanded;
     private bool _bodyLoaded;
     private bool _isArchived;
     private HeaderState? _header;
+    private IDisposable? _hold;
     private MarkupUnitBlock? _markup;
     private IReadOnlyDictionary<string, MarkupUnitBlock> _markups = new Dictionary<string, MarkupUnitBlock>();
 
@@ -29,7 +36,7 @@ public sealed class ToolRow : TranscriptRow, INotifyPropertyChanged, IDisposable
     public ToolCallViewModel Tool => _tools[0];
     public MarkupUnitBlock? Markup => _markup;
     public bool HasMarkup => _markup is not null;
-    public bool ShowStandardBody => !Tool.HasQuestionReview && (!HasMarkup || Tool.HasArguments || Tool.HasResultPreview);
+    public bool ShowStandardBody => !Tool.HasQuestionReview && (!HasMarkup || Tool.HasArguments || Tool.HasResultPreview || Tool.HasDetail);
     public void SetMarkups(IReadOnlyDictionary<string, MarkupUnitBlock> markups)
     {
         _markups = markups;
@@ -84,7 +91,11 @@ public sealed class ToolRow : TranscriptRow, INotifyPropertyChanged, IDisposable
 
     // A call still executing in the live turn. Gated on the message so a call left
     // "running" by an interrupted turn does not animate in the history forever.
-    private bool IsInFlight => (Message.IsStreaming || Message.IsPending) && _tools.Any(tool => tool.IsInFlight);
+    private bool IsInFlight => (Message.IsStreaming || Message.IsPending) && _tools.Any(tool => tool.IsInFlight || IsHeld(tool));
+
+    /// <summary>Done, but not shown under way for long enough yet.</summary>
+    private bool IsHeld(ToolCallViewModel tool) => Message.IsStreaming && !tool.IsInFlight
+        && tool.InFlightSince is { } since && Stopwatch.GetElapsedTime(since) < MinimumRun;
 
     /// <summary>The ring means the work went to the background and the reply is
     /// not waiting on it; whatever the reply is waiting on sweeps its row instead.
@@ -110,6 +121,7 @@ public sealed class ToolRow : TranscriptRow, INotifyPropertyChanged, IDisposable
     {
         get
         {
+            if (!IsGroup && IsHeld(Tool)) return "运行中";
             if (IsComputerGroup && !_tools.Any(t => t.IsInFlight))
                 return ToolGroupViewModel.ComputerGroupStatus(_tools);
             if (IsError) return IsGroup ? $"{_tools.Count(IsToolError)} 失败" : "失败";
@@ -220,10 +232,10 @@ public sealed class ToolRow : TranscriptRow, INotifyPropertyChanged, IDisposable
         }
     }
 
-    private static bool IsToolSuccessful(ToolCallViewModel tool) => tool.IsCompleted
+    private bool IsToolSuccessful(ToolCallViewModel tool) => tool.IsCompleted && !IsHeld(tool)
         && (tool.BackgroundTaskId is null || tool.TaskState == "completed");
-    private static bool IsToolError(ToolCallViewModel tool) => tool.IsError
-        || tool.TaskState is "failed" or "interrupted";
+    private bool IsToolError(ToolCallViewModel tool) => !IsHeld(tool)
+        && (tool.IsError || tool.TaskState is "failed" or "interrupted");
 
     private bool _reviewShown;
     private void UpdateQuestionBody()
@@ -255,6 +267,8 @@ public sealed class ToolRow : TranscriptRow, INotifyPropertyChanged, IDisposable
 
     private void Refresh()
     {
+        if (_hold is null && _tools.FirstOrDefault(IsHeld) is { InFlightSince: { } since })
+            _hold = DispatcherTimer.RunOnce(() => { _hold = null; Refresh(); }, MinimumRun - Stopwatch.GetElapsedTime(since));
         var next = new HeaderState(DisplayLabel, HeaderArgPreview, CountText, StatusText,
             IsSuccessful, IsError, IsBackgroundRunning, CanStop, IconGlyph, IsGroup, ErrorDetail,
             IsShimmering, ShowsSpinner);
@@ -279,6 +293,7 @@ public sealed class ToolRow : TranscriptRow, INotifyPropertyChanged, IDisposable
 
     public void Dispose()
     {
+        _hold?.Dispose();
         Message.PropertyChanged -= OnMessageChanged;
         foreach (var tool in _tools) tool.PropertyChanged -= OnToolChanged;
         foreach (var child in GroupItems) child.Dispose();

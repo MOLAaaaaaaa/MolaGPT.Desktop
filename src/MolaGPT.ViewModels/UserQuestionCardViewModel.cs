@@ -110,9 +110,10 @@ public sealed partial class UserQuestionCardViewModel : ObservableObject
     public event Action? StateChanged;
 
     public UserQuestionCardViewModel(UserQuestionService? service, Action<Action>? dispatch = null,
-        TimeProvider? uiClock = null)
+        TimeProvider? uiClock = null, Func<string>? agentName = null)
     {
         _service = service;
+        _agentName = agentName;
         var sync = SynchronizationContext.Current;
         _dispatch = dispatch ?? (action =>
         {
@@ -140,6 +141,8 @@ public sealed partial class UserQuestionCardViewModel : ObservableObject
     [ObservableProperty] private bool _isCountdownCritical;
     [ObservableProperty] private bool _showCustomInput;
     [ObservableProperty] private bool _showOtherButton;
+    private readonly Func<string>? _agentName;
+    [ObservableProperty] private string _delegateLabel = "交给 MolaGPT 决定";
     [ObservableProperty] private string _timeoutLabel = string.Empty;
     [ObservableProperty] private string _customPlaceholder = "其他（可填写自己的回答）";
     [ObservableProperty] private bool _isCurrentMultiSelect;
@@ -371,6 +374,14 @@ public sealed partial class UserQuestionCardViewModel : ObservableObject
         OnPropertyChanged(nameof(HasOptions));
     }
 
+    internal void RefreshDelegateLabel()
+    {
+        if (_pending is not { } pending) return;
+        DelegateLabel = $"交给 {_agentName?.Invoke() ?? "MolaGPT"} 决定";
+        TimeoutLabel = pending.TimeoutPolicy == UserQuestionTimeoutPolicy.Skipped
+            ? "超时后跳过" : "超时后" + DelegateLabel;
+    }
+
     private void LoadCurrent()
     {
         if (_pending is not { } pending || _draft is not { } group) return;
@@ -396,8 +407,7 @@ public sealed partial class UserQuestionCardViewModel : ObservableObject
         HasPreviousQuestion = group.Index > 0;
         ProgressText = pending.Questions.Count > 1 ? $"{group.Index + 1} / {pending.Questions.Count}" : string.Empty;
         SelectionLabel = IsCurrentTextOnly ? "文字回答" : IsCurrentMultiSelect ? "可多选" : "单选";
-        TimeoutLabel = pending.TimeoutPolicy == UserQuestionTimeoutPolicy.Skipped
-            ? "超时后跳过" : "超时后交给 MolaGPT 决定";
+        RefreshDelegateLabel();
         IsLastQuestion = group.Index == pending.Questions.Count - 1;
         ErrorText = null;
         RefreshState();

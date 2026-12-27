@@ -26,8 +26,6 @@
              fill the box rather than generating, so it stays an edit. -->
         <StackPanel Name="PART_EmptyResults" MaxWidth="560" Margin="0,20,0,0"
                     HorizontalAlignment="Center" VerticalAlignment="Center">
-          <!-- Same shape and wording as the transcript's welcome screen:
-               a 20px line, one Body-size subtitle at 0.75, then hintchips. -->
           <TextBlock Text="准备好了。"
                      FontSize="20" FontWeight="Medium"
                      HorizontalAlignment="Center"
@@ -222,7 +220,7 @@
                 <TextBlock Classes="icon" Text="&#xE799;" FontSize="12" VerticalAlignment="Center" />
                 <TextBlock Name="PART_SizeChipLabel" Text="画幅" TextWrapping="NoWrap" VerticalAlignment="Center" />
                 <TextBlock Classes="icon" Text="&#xE70D;" FontSize="8" Opacity="0.5"
-                           Margin="0,1,0,0" VerticalAlignment="Center" />
+                           VerticalAlignment="Center" />
               </StackPanel>
               <Button.Flyout>
                 <Flyout Placement="TopEdgeAlignedLeft" FlyoutPresenterClasses="molaflyout">
@@ -249,7 +247,7 @@
                 <TextBlock Classes="icon" Text="&#xE790;" FontSize="12" VerticalAlignment="Center" />
                 <TextBlock Name="PART_StyleChipLabel" Text="风格" TextWrapping="NoWrap" VerticalAlignment="Center" />
                 <TextBlock Classes="icon" Text="&#xE70D;" FontSize="8" Opacity="0.5"
-                           Margin="0,1,0,0" VerticalAlignment="Center" />
+                           VerticalAlignment="Center" />
               </StackPanel>
               <Button.Flyout>
                 <Flyout Placement="TopEdgeAlignedLeft" FlyoutPresenterClasses="molaflyout">
@@ -276,7 +274,7 @@
                 <TextBlock Classes="icon" Text="&#xE80A;" FontSize="11" VerticalAlignment="Center" />
                 <TextBlock Name="PART_CountChipLabel" Text="1 张" TextWrapping="NoWrap" VerticalAlignment="Center" />
                 <TextBlock Classes="icon" Text="&#xE70D;" FontSize="8" Opacity="0.5"
-                           Margin="0,1,0,0" VerticalAlignment="Center" />
+                           VerticalAlignment="Center" />
               </StackPanel>
               <Button.Flyout>
                 <Flyout Placement="TopEdgeAlignedLeft" FlyoutPresenterClasses="molaflyout">

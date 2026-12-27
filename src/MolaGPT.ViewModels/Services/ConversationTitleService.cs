@@ -199,7 +199,7 @@ public sealed class ConversationTitleService
         // A stale/manually-edited setting must never route BYOK conversation text
         // through either MolaGPT account provider.
         if (MolaGptProviderIds.IsMolaGptAccount(target.Value.Provider.Id)
-            || target.Value.Provider.Kind == ProviderKind.MolaGptProxy)
+            || target.Value.Provider.Kind is ProviderKind.MolaGptProxy or ProviderKind.ExternalAgent)
         {
             return null;
         }

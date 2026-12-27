@@ -31,9 +31,10 @@ public sealed record ChatRequest(
     string? WorkResumeEntryId = null,
     IProgress<PendingStatusDelta>? WorkStatus = null,
     Action<string>? ResolvedEndpoint = null,
-    Action<string>? ResolvedRoutesModelKey = null,
+    Action<string, string>? ResolvedRoutesModel = null,
     SlidesChatMode? SlidesMode = null,
-    bool VisualAnswers = true);
+    bool VisualAnswers = true,
+    Agents.External.ExternalAgentTurnOptions? Agent = null);
 
 public sealed record SlidesChatMode(string? StyleId = null, bool Brand = true);
 

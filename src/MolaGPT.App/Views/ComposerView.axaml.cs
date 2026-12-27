@@ -1,11 +1,13 @@
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Media.Imaging;
 using Avalonia.Platform.Storage;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
+using MolaGPT.Core.Chat.Agents.External;
 using MolaGPT.Core.Chat.Agents.Pi;
 using MolaGPT.Core.Chat.Attachments;
 using MolaGPT.Core.Chat.Tools;
@@ -30,7 +32,10 @@ public partial class ComposerView : UserControl
         // saw the key at all: "Enter 发送" was on, and Enter still broke the line.
         // This is the phase WPF's PreviewKeyDown gave for free.
         PART_Input.AddHandler(KeyDownEvent, OnInputKeyDown, RoutingStrategies.Tunnel);
-        PART_Questions.PropertyChanged += (_, e) =>
+        PART_Approvals.ModePicked += mode => _ = PickApprovalModeAsync(mode);
+        PART_Questions.PropertyChanged += OnCardVisibilityChanged;
+        PART_Approvals.PropertyChanged += OnCardVisibilityChanged;
+        void OnCardVisibilityChanged(object? sender, AvaloniaPropertyChangedEventArgs e)
         {
             if (e.Property != IsVisibleProperty) return;
             Dispatcher.UIThread.Post(() =>
@@ -39,7 +44,7 @@ public partial class ComposerView : UserControl
                 var focused = window.FocusManager?.GetFocusedElement() as Visual;
                 if (focused is null || this.IsVisualAncestorOf(focused)) FocusInput();
             }, DispatcherPriority.Loaded);
-        };
+        }
         PART_Input.AddHandler(TextInputEvent, (_, e) =>
         {
             if (string.IsNullOrWhiteSpace(PART_Input.Text) && !string.IsNullOrWhiteSpace(e.Text)
@@ -50,6 +55,36 @@ public partial class ComposerView : UserControl
         {
             if (DataContext is ComposerViewModel vm) _ = PrewarmProviderAsync(vm);
         };
+        PART_ToolArea.SizeChanged += (_, e) =>
+        {
+            var width = e.NewSize.Width;
+            PART_Tools.Classes.Set("compact", width < 460);
+            // Reserve space for attachment, folder, effort and plan before sizing the project label.
+            PART_ProjectChevron.IsVisible = width >= 380;
+            PART_ProjectName.MaxWidth = Math.Clamp(width - (PART_ProjectChevron.IsVisible ? 240 : 226), 0, 140);
+            PART_ProjectName.IsVisible = width >= 276;
+            PART_PlanName.IsVisible = width >= 276;
+        };
+        PART_HintSpace.SizeChanged += (_, e) =>
+            PART_Hint.IsVisible = e.NewSize.Width >= 160
+                || (!PART_Project.IsVisible && DataContext is not ComposerViewModel { IsInjectAvailable: true });
+        PART_WorkOptions.SizeChanged += (_, e) =>
+        {
+            var compact = e.NewSize.Width < 555;
+            PART_Engines.Classes.Set("compact", compact);
+            PART_PersonaName.IsVisible = !compact;
+            PART_PersonaIcon.Margin = compact ? default : new Thickness(0, 0, 6, 0);
+        };
+        // The start page has its free space below the composer, a conversation has it above.
+        foreach (var chip in new[] { PART_Persona, PART_ApprovalMode, PART_Effort,
+                     PART_SearchProvider, PART_MoreTools, PART_Project })
+        {
+            var menu = (PopupFlyoutBase)chip.Flyout!;
+            menu.Opening += (_, _) => menu.Placement = DataContext is ComposerViewModel { IsStartPage: true }
+                ? PlacementMode.BottomEdgeAlignedLeft : PlacementMode.TopEdgeAlignedLeft;
+        }
+        PART_Model.Flyout!.Opened += (_, _) => PART_ModelMenu.Open();
+        PART_ModelMenu.Picked += _ => PART_Model.Flyout.Hide();
         PART_Attach.Click += OnAttachClick;
         PART_SlidesExit.Click += (_, _) =>
         {
@@ -136,6 +171,28 @@ public partial class ComposerView : UserControl
         AddHandler(KeyDownEvent, OnVoiceKeyDown, RoutingStrategies.Tunnel);
     }
 
+    internal WorkEnginePicker Engines => PART_Engines;
+    internal ModelMenuView Models => PART_ModelMenu;
+    internal void ShowModels(Button header)
+    {
+        var button = DataContext is ComposerViewModel { Chat.IsExternalAgent: true } ? PART_AgentModel : PART_Model;
+        var flyout = (Flyout)button.Flyout!;
+        if (flyout.Content is Control panel) panel.DataContext = DataContext;
+        flyout.ShowAt(button.IsVisible ? button : header);
+    }
+    internal async void ShowProjects(Button anchor)
+    {
+        if (PART_Project.Flyout is not Flyout flyout) return;
+        if (flyout.Content is Control panel) panel.DataContext = DataContext;
+        flyout.ShowAt(anchor);
+        if (DataContext is not ComposerViewModel vm) return;
+        try { await vm.RefreshAgentProjectsAsync(); }
+        catch (Exception ex)
+        {
+            (TopLevel.GetTopLevel(this) as MainWindow)?.NotificationCenter.Error("无法读取项目", ex.Message, "agent-projects");
+        }
+    }
+
     public event EventHandler? ApprovalSettingsRequested;
 
     public event EventHandler? ProjectFolderRequested;
@@ -152,10 +209,26 @@ public partial class ComposerView : UserControl
     private void OnPickProject(object? sender, RoutedEventArgs e)
     {
         // Read before the flyout closes and takes the row's data context with it.
-        var project = (sender as Control)?.DataContext as ProjectItemViewModel;
+        var choice = (sender as Control)?.DataContext;
         PART_Project.Flyout?.Hide();
-        if (DataContext is ComposerViewModel { CanChooseProject: true } vm)
-            vm.Chat.ActiveProjectId = project?.Id;
+        if (DataContext is not ComposerViewModel { CanChooseProject: true } vm) return;
+        try
+        {
+            vm.Chat.ActiveProjectId = choice is ExternalAgentProject project
+                ? vm.Chat.Projects!.Add(project.Path, project.Name).Id
+                : (choice as ProjectItemViewModel)?.Id;
+        }
+        catch (InvalidOperationException ex)
+        {
+            (TopLevel.GetTopLevel(this) as MainWindow)?.NotificationCenter.Error("无法使用这个文件夹", ex.Message, "project");
+        }
+    }
+
+    private void OnPickAgentModel(object? sender, RoutedEventArgs e)
+    {
+        var model = ((sender as Control)?.DataContext as AgentModelItem)?.Model;
+        PART_AgentModel.Flyout?.Hide();
+        if (DataContext is ComposerViewModel vm) vm.AgentModel = model;
     }
 
     private void OnPickProjectFolder(object? sender, RoutedEventArgs e)
@@ -195,14 +268,16 @@ public partial class ComposerView : UserControl
         ApprovalSettingsRequested?.Invoke(this, EventArgs.Empty);
     }
 
-    private async void OnPickApprovalMode(object? sender, RoutedEventArgs e)
+    private void OnPickApprovalMode(object? sender, RoutedEventArgs e)
     {
-        if (sender is not Control { Tag: string tag }
-            || !Enum.TryParse<ToolPermissionMode>(tag, out var mode)
-            || DataContext is not ComposerViewModel vm) return;
-
+        if (sender is not Control { Tag: string tag } || !Enum.TryParse<ToolPermissionMode>(tag, out var mode)) return;
         PART_ApprovalMode.Flyout?.Hide();
-        if (mode == vm.ApprovalMode) return;
+        _ = PickApprovalModeAsync(mode);
+    }
+
+    private async Task PickApprovalModeAsync(ToolPermissionMode mode)
+    {
+        if (DataContext is not ComposerViewModel vm || mode == vm.ApprovalMode) return;
         if (mode == ToolPermissionMode.FullAccess)
         {
             if (TopLevel.GetTopLevel(this) is not Window owner) return;
@@ -214,6 +289,7 @@ public partial class ComposerView : UserControl
     private void OnFocusRequested() => Dispatcher.UIThread.Post(() =>
     {
         if (PART_Questions.IsVisible) { PART_Questions.FocusAnswer(); return; }
+        if (PART_Approvals.IsVisible) { PART_Approvals.Focus(); return; }
         PART_Input.Focus();
         PART_Input.CaretIndex = PART_Input.Text?.Length ?? 0;
     });
@@ -223,6 +299,7 @@ public partial class ComposerView : UserControl
     public void FocusInput()
     {
         if (PART_Questions.IsVisible) PART_Questions.FocusAnswer();
+        else if (PART_Approvals.IsVisible) PART_Approvals.Focus();
         else PART_Input.Focus();
     }
 
@@ -304,7 +381,7 @@ public partial class ComposerView : UserControl
         }
     }
 
-    private void PickPersona(string id)
+    internal void PickPersona(string id)
     {
         if (DataContext is not ComposerViewModel vm) return;
 

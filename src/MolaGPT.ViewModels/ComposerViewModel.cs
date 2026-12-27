@@ -8,6 +8,8 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using MolaGPT.Core.Auth;
 using MolaGPT.Core.Chat;
+using MolaGPT.Core.Chat.Agents;
+using MolaGPT.Core.Chat.Agents.External;
 using MolaGPT.Core.Chat.Agents.Pi;
 using MolaGPT.Core.Chat.Attachments;
 using MolaGPT.Core.Chat.LocalTools;
@@ -221,8 +223,10 @@ public sealed partial class ComposerViewModel : ObservableObject
     /// <summary>True iff persona / system-prompt controls should be visible;
     /// BYOK provider active. MolaGptProxy mode hides them entirely so the
     /// client doesn't override server-side prompts (chator.php has its own).</summary>
-    public bool IsPersonaPickerVisible =>
-        _chat.ActiveProvider is not null && _chat.ActiveProvider.Kind != ProviderKind.MolaGptProxy;
+    public bool IsPersonaPickerVisible => _chat.ActiveProvider is not null && _chat.IsRoleChat;
+
+    /// <summary>The composer sits under the start page's title. Creating slides has a page of its own.</summary>
+    public bool IsStartPage => _chat.IsStart && !IsSlidesModeActive;
 
     public ComposerViewModel(ChatViewModel chat, BackgroundStreamService? backgroundStreams = null, SettingsViewModel? settings = null)
         : this(chat, backgroundStreams, settings, null, null) { }
@@ -247,7 +251,8 @@ public sealed partial class ComposerViewModel : ObservableObject
         IActivityTracker? activity = null,
         Action<string>? slidesLog = null,
         UserQuestionService? userQuestions = null,
-        Action<Action>? uiDispatch = null)
+        Action<Action>? uiDispatch = null,
+        AgentApprovalService? agentApprovals = null)
     {
         _chat = chat;
         _backgroundStreams = backgroundStreams;
@@ -260,9 +265,12 @@ public sealed partial class ComposerViewModel : ObservableObject
         _activity = activity ?? NullActivityTracker.Instance;
         _slidesLog = slidesLog;
         _userQuestions = userQuestions;
-        UserQuestions = new UserQuestionCardViewModel(userQuestions, uiDispatch);
+        UserQuestions = new UserQuestionCardViewModel(userQuestions, uiDispatch, agentName: () => ActiveAgent?.DisplayName ?? "MolaGPT");
         UserQuestions.StateChanged += OnUserQuestionStateChanged;
         UserQuestions.ShowConversation(_chat.ConversationId);
+        Approvals = new AgentApprovalCardViewModel(agentApprovals, uiDispatch);
+        Approvals.StateChanged += OnUserQuestionStateChanged;
+        Approvals.ShowConversation(_chat.ConversationId);
         _skills = skills;
         _memory = memory;
         _consolidator = consolidator;
@@ -277,6 +285,8 @@ public sealed partial class ComposerViewModel : ObservableObject
         WireContextGauge();
         _chat.PropertyChanged += (_, e) =>
         {
+            if (e.PropertyName == nameof(ChatViewModel.IsStart))
+                OnPropertyChanged(nameof(IsStartPage));
             if (e.PropertyName == nameof(ChatViewModel.IsConversationLoading))
             {
                 SendCommand.NotifyCanExecuteChanged();
@@ -299,6 +309,7 @@ public sealed partial class ComposerViewModel : ObservableObject
             {
                 if (SlidesMode is not null && _slidesConversation != _chat.ConversationId)
                     ExitSlidesMode();
+                IsImageGenerationMode = false;
                 PruneOrphanedArtifactContexts();
                 ArtifactReferences.Clear();
                 Quote = null;
@@ -312,13 +323,21 @@ public sealed partial class ComposerViewModel : ObservableObject
                 OnPropertyChanged(nameof(MemoryOnForConversation));
                 OnPropertyChanged(nameof(CanChooseProject));
                 UserQuestions.ShowConversation(_chat.ConversationId);
+                Approvals.ShowConversation(_chat.ConversationId);
             }
+            if (e.PropertyName is nameof(ChatViewModel.RoleContext) or nameof(ChatViewModel.ConversationId)
+                or nameof(ChatViewModel.ActiveProject) or nameof(ChatViewModel.ActiveProvider) or nameof(ChatViewModel.ActiveModel))
+                RaiseAgentStateChanged();
             if (e.PropertyName is nameof(ChatViewModel.ConversationId) or nameof(ChatViewModel.ActiveProject)
                 or nameof(ChatViewModel.ActiveProvider) or nameof(ChatViewModel.ActiveModel)
                 or nameof(ChatViewModel.IsAtmosphereMode))
+            {
                 OnPropertyChanged(nameof(IsProjectVisible));
+                OnPropertyChanged(nameof(SubjectProject));
+            }
             if (e.PropertyName is nameof(ChatViewModel.ActiveProvider) or nameof(ChatViewModel.ActiveModel))
             {
+                if (e.PropertyName == nameof(ChatViewModel.ActiveProvider)) UserQuestions.RefreshDelegateLabel();
                 if (_chat.ActiveProvider?.Kind != ProviderKind.MolaGptProxy) ExitSlidesMode();
                 OnPropertyChanged(nameof(IsSlidesMenuVisible));
                 // The gauge is only actionable on providers that own an agent loop,
@@ -364,6 +383,7 @@ public sealed partial class ComposerViewModel : ObservableObject
                 var newLevels = AvailableEffortLevels;
                 var modelDefault = _chat.ActiveModel?.ThinkingConfig?.DefaultEffort;
                 if (_chat.ActiveProvider?.Kind == ProviderKind.MolaGptProxy) RestoreOfficialThinking();
+                else if (_chat.IsExternalAgent) RestoreAgentOptions();
                 else if (!string.IsNullOrEmpty(modelDefault) && newLevels.Contains(modelDefault))
                     ReasoningEffort = modelDefault!;
                 else if (!newLevels.Contains(ReasoningEffort))
@@ -404,6 +424,8 @@ public sealed partial class ComposerViewModel : ObservableObject
                     OnPropertyChanged(nameof(RunningSendHint));
                     OnPropertyChanged(nameof(ComposerHint));
                     OnPropertyChanged(nameof(DefaultInjectionTooltip));
+                    OnPropertyChanged(nameof(DefaultInjectionLabel));
+                    OnPropertyChanged(nameof(SwitchRunningDefaultLabel));
                 }
 
                 if (e.PropertyName is nameof(SettingsViewModel.ImageGenerationEnabled)
@@ -560,7 +582,8 @@ public sealed partial class ComposerViewModel : ObservableObject
     /// 写入校验的每一条，拦不住就会变成用户本人的身份事实。想让角色知道该怎么
     /// 称呼你，走身份下拉的「沿用个人资料」——那是一个字段，不是一段记忆。
     /// </summary>
-    private bool MemoryAppliesHere => _memory is not null && !SubjectAtmosphere;
+    private bool MemoryAppliesHere => _memory is not null && !SubjectAtmosphere
+        && SubjectProvider?.Kind != ProviderKind.ExternalAgent;
 
     /// <summary>
     /// This conversation's override. Turning it off turns recall off with it —
@@ -640,6 +663,7 @@ public sealed partial class ComposerViewModel : ObservableObject
         {
             if (string.IsNullOrEmpty(value) || value == ReasoningEffort || !AvailableEffortLevels.Contains(value)) return;
             ReasoningEffort = value;
+            if (_chat.IsExternalAgent) _chat.ApplyAgentState(_chat.ConversationId, new(ReasoningEffort: value));
             RememberOfficialThinking();
         }
     }
@@ -775,6 +799,7 @@ public sealed partial class ComposerViewModel : ObservableObject
         OnPropertyChanged(nameof(SlidesModeStyleName));
         OnPropertyChanged(nameof(SlidesModeLabel));
         OnPropertyChanged(nameof(IsSlidesModeActive));
+        OnPropertyChanged(nameof(IsStartPage));
         OnPropertyChanged(nameof(SlidesActiveChipLabel));
         OnPropertyChanged(nameof(SlidesActiveChipToolTip));
         OnPropertyChanged(nameof(SlidesAllowedModels));
@@ -800,12 +825,14 @@ public sealed partial class ComposerViewModel : ObservableObject
     /// 音视频等）——只有 Python 工具可用时它们才有意义。MolaGPT 代理模式走沙箱
     /// 上传，不受此限制。</summary>
     public bool CanProcessOpaqueFiles =>
-        _chat.ActiveProvider?.Kind == ProviderKind.MolaGptProxy
+        _chat.ActiveProvider?.Kind is ProviderKind.MolaGptProxy or ProviderKind.ExternalAgent
         || CanUseByokPythonTool;
     public bool AreNetworkToolsEnabled =>
         SubjectProvider?.Kind == ProviderKind.MolaGptProxy || SubjectModel?.SupportsToolCalling == true;
     public bool IsPythonToolVisible => CanUseByokPythonTool;
-    public ToolPermissionMode ApprovalMode => _approvalMode?.Mode ?? ApprovalModeState.Default;
+    /// <summary>The conversation's own mode on an external agent, the app's otherwise.</summary>
+    public ToolPermissionMode ApprovalMode => AgentState?.ApprovalMode ?? AppApprovalMode;
+    public ToolPermissionMode AppApprovalMode => _approvalMode?.Mode ?? ApprovalModeState.Default;
     public bool IsApprovalModeManual => ApprovalMode == ToolPermissionMode.Approval;
     public bool IsApprovalModeAuto => ApprovalMode == ToolPermissionMode.AutoReview;
     public bool IsApprovalModeFull => ApprovalMode == ToolPermissionMode.FullAccess;
@@ -824,7 +851,9 @@ public sealed partial class ComposerViewModel : ObservableObject
         _ => ""                              // Shield
     };
 
-    public bool IsReviewModelMissing => _settings?.IsReviewModelMissing ?? true;
+    /// <summary>An external agent brings its own reviewer.</summary>
+    public bool IsReviewModelMissing => !_chat.IsExternalAgent && IsAppReviewModelMissing;
+    public bool IsAppReviewModelMissing => _settings?.IsReviewModelMissing ?? true;
     public bool ShowsReviewModelWarning => IsApprovalModeAuto && IsReviewModelMissing;
     public string? ReviewModelLabel => _settings?.SelectedReviewProviderModel?.Label;
     public string ReviewModelMissingText =>
@@ -840,10 +869,10 @@ public sealed partial class ComposerViewModel : ObservableObject
 
     /// <summary>Local tools run only for BYOK models that call tools.</summary>
     public bool IsApprovalModeVisible =>
-        SubjectProvider?.Kind != ProviderKind.MolaGptProxy
-        && SubjectModel?.SupportsToolCalling == true;
+        SubjectProvider?.Kind == ProviderKind.ExternalAgent
+        || SubjectProvider?.Kind != ProviderKind.MolaGptProxy && SubjectModel?.SupportsToolCalling == true;
 
-    private ProjectItemViewModel? SubjectProject =>
+    public ProjectItemViewModel? SubjectProject =>
         SubjectProvider?.Kind == ProviderKind.MolaGptProxy || SubjectAtmosphere ? null
         : _subject is { } s ? _chat.Projects?.Find(s.Row.ProjectId)
         : _chat.ActiveProject;
@@ -868,6 +897,16 @@ public sealed partial class ComposerViewModel : ObservableObject
     /// <summary>Full access is confirmed by the view before it gets here.</summary>
     public void SetApprovalMode(ToolPermissionMode mode)
     {
+        if (ActiveAgent is { } agent)
+        {
+            SetAgentApprovalMode(_chat.ConversationId, agent, mode);
+            return;
+        }
+        SetAppApprovalMode(mode);
+    }
+
+    public void SetAppApprovalMode(ToolPermissionMode mode)
+    {
         if (_approvalMode is not null) _approvalMode.Mode = mode;
     }
 
@@ -885,6 +924,9 @@ public sealed partial class ComposerViewModel : ObservableObject
         OnPropertyChanged(nameof(ReviewModelMissingText));
         OnPropertyChanged(nameof(IsAutoReviewSelectable));
         OnPropertyChanged(nameof(ApprovalModeToolTip));
+        OnPropertyChanged(nameof(ApprovalModeManualHint));
+        OnPropertyChanged(nameof(ApprovalModeAutoHint));
+        OnPropertyChanged(nameof(ApprovalModeFullHint));
     }
 
     /// <summary>
@@ -1236,6 +1278,7 @@ public sealed partial class ComposerViewModel : ObservableObject
         }
         if (!isDirect)
         {
+            if (isMolaGptImageGenerationSend) IsImageGenerationMode = false;
             Text = string.Empty;
             ArtifactReferences.Clear();
             Quote = null;
@@ -1258,7 +1301,9 @@ public sealed partial class ComposerViewModel : ObservableObject
             var referencePrompt = artifactReferences.Count > 0
                 ? ArtifactReferencePrompt.Build(artifactReferences, _chat.Messages, userMsg, SubjectProject is not null) : null;
             var backfillHistory = provider.Kind != ProviderKind.MolaGptProxy;
-            var prior = _chat.Messages
+            // An external agent has the history itself, and its own instructions and tools.
+            var agentTurn = provider is ExternalAgentProvider ? BuildAgentTurn(conversationId) : null;
+            var prior = agentTurn is not null ? [] : _chat.Messages
                 .Where(m => !m.IsStreaming && m != userMsg && m != assistantMsg)
                 .Select(m => new ChatMessage(
                     m.Role, BuildContentForHistory(m),
@@ -1269,10 +1314,13 @@ public sealed partial class ComposerViewModel : ObservableObject
             var maxTokens = ResolveRoleMaxTokens(model);
             var role = PrepareRolePrompt(assistantMsg, generationId, false, maxTokens);
             streamContext.RoleStates = role?.Lore.States;
-            var systemPrompt = ResolveSystemPrompt(role?.SystemPrompt);
+            var systemPrompt = agentTurn is null ? ResolveSystemPrompt(role?.SystemPrompt) : null;
             if (!string.IsNullOrWhiteSpace(systemPrompt)) prior.Insert(0, new ChatMessage(ChatMessage.RoleSystem, systemPrompt));
-            var extras = BuildExtras();
-            var request = ApplyRoleRequestOptions(new ChatRequest(
+            var extras = agentTurn is null ? BuildExtras() : [];
+            var request = agentTurn is not null ? new ChatRequest(
+                ModelId: model.Id, Messages: prior, ConversationId: conversationId, SessionId: generationId,
+                ReasoningEffort: IsReasoningEffortVisible ? ReasoningEffort : null, Agent: agentTurn)
+                : ApplyRoleRequestOptions(new ChatRequest(
                 ModelId: model.Id, Messages: prior, ConversationId: conversationId, SessionId: generationId,
                 UseThinking: IsThinkingEnabled, ReasoningEffort: IsReasoningEffortVisible ? ReasoningEffort : null,
                 ExtraBody: extras, ThinkingBudgetTokens: IsThinkingEnabled ? ThinkingBudgetTokens : null,
@@ -1454,7 +1502,7 @@ public sealed partial class ComposerViewModel : ObservableObject
 
         var assistant = turn.AssistantMessage;
         assistant.MarkRequestStarted();
-        var projectFolder = LocalToolOptions.FromExtraBody(request.ExtraBody).ProjectRoot;
+        var projectFolder = request.Agent?.WorkingDirectory ?? LocalToolOptions.FromExtraBody(request.ExtraBody).ProjectRoot;
         RememberArtifactContext(assistant, PythonArtifactMarkdownRewriter.CreateWorkspaceContext(request.ConversationId, projectFolder));
         var ct = turn.Cts.Token;
         using var checkpointCancellation = new CancellationTokenSource();
@@ -1468,11 +1516,13 @@ public sealed partial class ComposerViewModel : ObservableObject
             {
                 if (chunk.PromptTrace is { } trace)
                     _chat.SetRolePromptTrace(turn.ConversationId, trace);
+                if (chunk.AgentState is { } agentState)
+                    _chat.ApplyAgentState(turn.ConversationId, agentState);
                 turn.HasUnsavedChanges = true;
                 if (chunk.Injected is { } injected)
                 {
                     RecordSlidesTools(turn, "continued");
-                    assistant = await SplitAtInjectionAsync(turn, assistant, injected.Text);
+                    assistant = await SplitAtInjectionAsync(turn, assistant, injected);
                     RememberArtifactContext(assistant, PythonArtifactMarkdownRewriter.CreateWorkspaceContext(request.ConversationId, projectFolder));
                     continue;
                 }
@@ -2454,6 +2504,8 @@ public sealed partial class ComposerViewModel : ObservableObject
         {
             _userQuestions?.CancelConversation(stream.ConversationId, turn);
             _chat.Tasks?.StopTurn(stream.ConversationId, turn);
+            // The turn ends once the agent confirms, which can take a moment.
+            if (stream.ProviderKind == ProviderKind.ExternalAgent) stream.AssistantMessage.IsStopPending = true;
         }
         _activeTask?.Cts.Cancel();
         NotifyInjectState();
@@ -2482,6 +2534,23 @@ public sealed partial class ComposerViewModel : ObservableObject
             return;
         var assistant = _chat.BeginAssistantMessage();
         await GenerateAgainAsync(assistant, false, newReply: true);
+    }
+
+    private async Task RunAgentRetryAsync(ExternalAgentProvider agent, ChatRequest request, BackgroundStreamTask turn)
+    {
+        if (request.Agent is { SessionId: { } session } options)
+        {
+            var history = _chat.ConversationId == turn.ConversationId
+                ? _chat.GetStoredHistory() : _chat.ReadStoredMessages(turn.ConversationId);
+            var prompts = history.Where(m => m.Role == ChatMessage.RoleUser)
+                .Select(m => m.Content).ToArray();
+            var (fork, pending) = await agent.ForkAsync(options.WorkingDirectory, session, options.PendingFork,
+                prompts, retry: true, turn.Cts.Token);
+            if (fork is not null && fork != session)
+                _chat.ApplyAgentState(turn.ConversationId, new(SessionId: fork, PendingFork: pending));
+            request = request with { Agent = options with { SessionId = fork, PendingFork = pending } };
+        }
+        await RunStreamLoopAsync(agent, request, turn);
     }
 
     private async Task GenerateAgainAsync(MessageViewModel? assistantMsg, bool continuation, bool newReply = false)
@@ -2533,10 +2602,10 @@ public sealed partial class ComposerViewModel : ObservableObject
         // active *now*, not whatever produced the previous attempt — the
         // floating model name above the message must reflect the live model
         // during the retry stream and freeze on that value when committed.
-        assistantMsg.ModelLabel = activeModel.DisplayName;
-        assistantMsg.PersonaId = _chat.CurrentMode.IsLocalAgent() ? _chat.ActivePersonaId : null;
-        assistantMsg.PersonaName = _chat.CurrentMode.IsLocalAgent() ? _chat.ActivePersona?.Name : null;
-        assistantMsg.PersonaAvatar = _chat.CurrentMode.IsLocalAgent() ? _chat.ActivePersona?.Avatar : null;
+        assistantMsg.ModelLabel = ChatViewModel.MessageModelLabel(activeProvider, activeModel);
+        assistantMsg.PersonaId = _chat.IsRoleChat ? _chat.ActivePersonaId : null;
+        assistantMsg.PersonaName = _chat.IsRoleChat ? _chat.ActivePersona?.Name : null;
+        assistantMsg.PersonaAvatar = _chat.IsRoleChat ? _chat.ActivePersona?.Avatar : null;
         assistantMsg.ProviderLabel = activeProvider.DisplayName;
         assistantMsg.IsStreaming = true;
         assistantMsg.StartPending(IsRoutesModel(activeModel));
@@ -2601,6 +2670,18 @@ public sealed partial class ComposerViewModel : ObservableObject
 
         try
         {
+            if (activeProvider is ExternalAgentProvider external && !newReply)
+            {
+                var options = BuildAgentTurn(conversationId);
+                var input = new ChatMessage(ChatMessage.RoleUser, previousUser!.Content,
+                    Attachments: BuildHistoryAttachments(previousUser));
+                var effort = IsReasoningEffortVisible ? ReasoningEffort : null;
+                var retry = new ChatRequest(ModelId: activeModel.Id, Messages: [input], ConversationId: conversationId,
+                    SessionId: sessionId, ReasoningEffort: effort, Agent: options);
+                await RunAgentRetryAsync(external, retry, streamContext);
+                return;
+            }
+
             // Providers that keep the transcript themselves have to be told this is
             // a do-over. Pruning the message list below does nothing for them: they
             // read only the newest turn and answer from their own history, which
@@ -2699,6 +2780,7 @@ public sealed partial class ComposerViewModel : ObservableObject
         var error = ex switch
         {
             ChatRequestException request => request.Error,
+            ExternalAgentException => new ChatRequestError("external_agent", ex.Message),
             MolaGptAuthExpiredException => new ChatRequestError("auth_expired", "登录状态已失效，请重新登录。", Reauth: true),
             HttpRequestException => new ChatRequestError("network", "无法连接服务，请检查网络后重试。", Retryable: true),
             IOException => new ChatRequestError("interrupted", "连接中断，回答没有完成。", Retryable: true),
@@ -2716,7 +2798,7 @@ public sealed partial class ComposerViewModel : ObservableObject
 
     /// <summary>An answered card is still a running Work turn. Ordinary composer
     /// sends and injections stay paused while this is true; Stop remains available.</summary>
-    public bool IsWaitingForAnswer => UserQuestions.IsVisible;
+    public bool IsWaitingForAnswer => UserQuestions.IsVisible || Approvals.IsVisible;
 
     private void OnUserQuestionStateChanged()
     {
@@ -2789,7 +2871,7 @@ public sealed partial class ComposerViewModel : ObservableObject
 
     private bool CanContinue(MessageViewModel? message)
     {
-        if (!CanGenerateReply(message) || !_chat.CurrentMode.IsLocalAgent()) return false;
+        if (_chat.IsExternalAgent || !CanGenerateReply(message) || !_chat.CurrentMode.IsLocalAgent()) return false;
         if (message!.RequestError is { IsPausedWork: true } error)
             return CanResumeRestrictedWork && error.WorkResumeEntryId is not null
                 && (error.NextAction != "switch_model" || _chat.ActiveModel?.DisplayName != message.ModelLabel)
@@ -2829,6 +2911,8 @@ public sealed partial class ComposerViewModel : ObservableObject
             assistantMsg.ApplyToolDelta(tool);
             var executionCompleted = tool.Origin == ToolCallOrigin.Execution
                 && string.Equals(tool.Status, "completed", StringComparison.OrdinalIgnoreCase);
+            if (isCurrentConversation && tool.Name == SubagentTool.ToolName && tool.ResultPreviewJson is not null)
+                _chat.RefreshServerSubagents();
             if (executionCompleted && isCurrentConversation && tool.Name == TaskTools.StatusToolName)
                 _chat.ApplyTaskStates();
             if (executionCompleted
@@ -3103,6 +3187,7 @@ public sealed partial class ComposerViewModel : ObservableObject
         var saved = false;
         try
         {
+            if (turn.ProviderKind == ProviderKind.ExternalAgent) turn.AssistantMessage.IsStopPending = false;
             failureMessage ??= turn.AssistantMessage.RequestError?.Message;
             if (turn.IsOfficialV2)
                 await PrepareOfficialFinalizationAsync(turn, cancelled, failureMessage);
@@ -3278,6 +3363,7 @@ public sealed partial class ComposerViewModel : ObservableObject
 
     partial void OnTextChanged(string value)
     {
+        OnPropertyChanged(nameof(ShowRunningSend));
         OnPropertyChanged(nameof(IsComposerPlaceholderVisible));
         SendCommand.NotifyCanExecuteChanged();
         SendDuringTaskCommand.NotifyCanExecuteChanged();
@@ -3286,11 +3372,7 @@ public sealed partial class ComposerViewModel : ObservableObject
     }
     partial void OnIsSendingChanged(bool value)
     {
-        OnPropertyChanged(nameof(IsInjectAvailable));
-        SendDuringTaskCommand.NotifyCanExecuteChanged();
-        SteerCommand.NotifyCanExecuteChanged();
-        QueueCommand.NotifyCanExecuteChanged();
-        SendCommand.NotifyCanExecuteChanged();
+        NotifyInjectState();
         StopCommand.NotifyCanExecuteChanged();
         RetryCommand.NotifyCanExecuteChanged();
         ContinueCommand.NotifyCanExecuteChanged();
@@ -3367,33 +3449,15 @@ public sealed partial class ComposerViewModel : ObservableObject
             .Select(a => a.RemoteUrl)
             .FirstOrDefault(url => !string.IsNullOrWhiteSpace(url));
 
-        if (!string.IsNullOrWhiteSpace(referenceImageUrl))
-        {
-            var editRatioHint = !string.IsNullOrWhiteSpace(imageAspectRatio) && imageAspectRatio != "1:1"
-                ? $"，编辑结果保持 aspect_ratio=\"{imageAspectRatio}\""
-                : string.Empty;
-            var editStyleHint = !string.IsNullOrWhiteSpace(imageStyle)
-                ? $"，编辑风格使用 style=\"{imageStyle}\""
-                : string.Empty;
-            return AppendHiddenSystemHint(
-                userText,
-                BuildHiddenSystemHint($"[重要提示: 用户已上传参考图片，公网访问地址为: {referenceImageUrl}。若需编辑此图片，请调用 image_generation_and_editing 工具时使用 action=\"edit\" 并将此 URL 作为 image_url 参数传递{editRatioHint}{editStyleHint}]"));
-        }
-
         var prompt = string.IsNullOrWhiteSpace(sandboxHint)
             ? userText
             : AppendHiddenSystemHint(userText, sandboxHint!);
-
-        var ratioHint = !string.IsNullOrWhiteSpace(imageAspectRatio) && imageAspectRatio != "1:1"
-            ? $"，必须使用 aspect_ratio=\"{imageAspectRatio}\""
-            : string.Empty;
-        var styleHint = !string.IsNullOrWhiteSpace(imageStyle)
-            ? $"，必须使用 style=\"{imageStyle}\""
-            : string.Empty;
-
-        return AppendHiddenSystemHint(
-            prompt,
-            BuildHiddenSystemHint($"[提示：可以使用 image_generation_and_editing 工具创建图片。工具支持 action=\"generate\"（生成新图片）和 action=\"edit\"（编辑现有图片）。生成时可指定 style（风格）和 aspect_ratio（宽高比）{ratioHint}{styleHint}。]"));
+        var action = string.IsNullOrWhiteSpace(referenceImageUrl)
+            ? "action=\"generate\""
+            : $"action=\"edit\"，image_url=\"{referenceImageUrl}\"";
+        var style = string.IsNullOrWhiteSpace(imageStyle) ? string.Empty : $"，style=\"{imageStyle}\"";
+        return AppendHiddenSystemHint(prompt, BuildHiddenSystemHint(
+            $"[提示：请调用 image_generation_and_editing 工具，使用 {action}，aspect_ratio=\"{imageAspectRatio ?? "1:1"}\"{style}。]"));
     }
 }
 

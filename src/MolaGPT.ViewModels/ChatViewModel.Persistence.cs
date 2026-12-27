@@ -145,6 +145,7 @@ public sealed partial class ChatViewModel
         var meta = new JsonObject();
         if (!string.IsNullOrWhiteSpace(current.ModelLabel)) meta["model"] = current.ModelLabel;
         if (!string.IsNullOrWhiteSpace(current.RoutesModelKey)) meta["routed_model_key"] = current.RoutesModelKey;
+        if (!string.IsNullOrWhiteSpace(current.RoutesModelName)) meta["routed_model"] = current.RoutesModelName;
         if (!string.IsNullOrWhiteSpace(snapshot.ProviderLabel)) meta["provider"] = snapshot.ProviderLabel;
         if (!string.IsNullOrWhiteSpace(current.Thinking)) meta["thinking"] = current.Thinking;
         if (!string.IsNullOrEmpty(current.PersonaId)) meta["persona_id"] = current.PersonaId;

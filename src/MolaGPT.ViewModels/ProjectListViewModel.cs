@@ -3,6 +3,7 @@ using System.Collections.ObjectModel;
 using System.Text.Json;
 using CommunityToolkit.Mvvm.ComponentModel;
 using MolaGPT.Core.Chat;
+using MolaGPT.Core.Chat.Agents.External;
 using MolaGPT.Core.Chat.Tools;
 using MolaGPT.Storage;
 using MolaGPT.Storage.Repositories;
@@ -80,7 +81,7 @@ public sealed class ProjectListViewModel
 
     /// <summary>The project whose main folder this is: the one already there, removed or
     /// not, or a new one named after it.</summary>
-    public ProjectItemViewModel Add(string path)
+    public ProjectItemViewModel Add(string path, string? name = null)
     {
         var folder = Resolve(path);
         var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
@@ -95,7 +96,7 @@ public sealed class ProjectListViewModel
         var item = new ProjectItemViewModel(new ProjectRow
         {
             Id = Guid.NewGuid().ToString("N"),
-            Name = Path.GetFileName(folder),
+            Name = string.IsNullOrWhiteSpace(name) ? Path.GetFileName(folder) : name,
             Path = folder,
             CreatedAt = now,
             UpdatedAt = now
@@ -104,6 +105,14 @@ public sealed class ProjectListViewModel
         _byId[item.Id] = item;
         Projects.Insert(0, item);
         return item;
+    }
+
+    /// <summary>The projects an agent knows that could be added here. It also remembers
+    /// folders that never can be, such as the one a conversation without a project runs in.</summary>
+    public IReadOnlyList<ExternalAgentProject> NotYetAdded(IEnumerable<ExternalAgentProject> projects)
+    {
+        var known = Projects.Select(p => Path.TrimEndingDirectorySeparator(p.Path)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return projects.Where(p => Refusal(p.Path) is null && known.Add(Path.TrimEndingDirectorySeparator(p.Path))).ToArray();
     }
 
     /// <param name="folders">The main folder first. Two projects cannot share that one;

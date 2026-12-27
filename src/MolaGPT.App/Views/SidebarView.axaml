@@ -1,6 +1,7 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:vm="clr-namespace:MolaGPT.ViewModels;assembly=MolaGPT.ViewModels"
+             xmlns:views="clr-namespace:MolaGPT.App.Views"
              xmlns:r="clr-namespace:MolaGPT.App.Rendering"
              x:Class="MolaGPT.App.Views.SidebarView"
              x:DataType="vm:ConversationListViewModel">
@@ -135,7 +136,7 @@
               Name="PART_NewImageTask"
               Classes="pillcompanion"
               Margin="8,0,0,0"
-              ToolTip.Tip="新建图像任务：在图像工作台里生成、编辑和管理作品">
+              ToolTip.Tip="生成图像">
         <StackPanel Classes="inlinerow" Orientation="Horizontal">
           <TextBlock Classes="icon" Text="&#xE91B;" FontSize="13" Margin="0,0,6,0"
                      VerticalAlignment="Center" />
@@ -355,10 +356,11 @@
       <Grid ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto" Background="Transparent"
             ContextFlyout="{StaticResource SharedConversationFlyout}">
 
-        <!-- Under a project the icon only keeps its place, so the title lines up
-             with the project's name. -->
+        <Image Width="15" Height="15" Margin="0,0,8,0" IsVisible="{Binding IsExternalAgent}"
+               Source="{Binding AgentId, Converter={x:Static views:WorkEnginePicker.IconConverter}}"
+               RenderOptions.BitmapInterpolationMode="HighQuality" />
         <Panel Grid.Column="0" Grid.Row="0"
-               Classes="rowicon" Classes.blank="{Binding IsUnderProject}"
+               Classes="rowicon" IsVisible="{Binding !IsExternalAgent}"
                Width="13" Height="15"
                ClipToBounds="False"
                VerticalAlignment="Center"
@@ -394,7 +396,7 @@
               <StackPanel.IsVisible>
                 <MultiBinding Converter="{x:Static BoolConverters.And}">
                   <Binding Path="IsGenerating" />
-                  <Binding Path="!IsAwaitingQuestion" />
+                  <Binding Path="!IsAwaiting" />
                 </MultiBinding>
               </StackPanel.IsVisible>
               <Ellipse Width="4" Height="4" Fill="{DynamicResource Brush.Primary}" Margin="0,0,3,0" Opacity="0.6" />
@@ -402,7 +404,7 @@
               <Ellipse Width="4" Height="4" Fill="{DynamicResource Brush.Primary}" Opacity="0.6" />
             </StackPanel>
 
-            <TextBlock Text="待回答" IsVisible="{Binding IsAwaitingQuestion}"
+            <TextBlock Text="{Binding AwaitingLabel}" IsVisible="{Binding IsAwaiting}"
                        FontSize="{DynamicResource Font.Size.XSmall}"
                        Foreground="{DynamicResource Brush.Warning}"
                        Margin="6,0,0,0" VerticalAlignment="Center" />
@@ -471,9 +473,6 @@
     </Style>
     <Style Selector="Panel.rowicon">
       <Setter Property="Opacity" Value="0.7" />
-    </Style>
-    <Style Selector="Panel.rowicon.blank">
-      <Setter Property="Opacity" Value="0" />
     </Style>
     <Style Selector="Border.rowtag">
       <Setter Property="Background" Value="{DynamicResource Brush.Bg.Tertiary}" />

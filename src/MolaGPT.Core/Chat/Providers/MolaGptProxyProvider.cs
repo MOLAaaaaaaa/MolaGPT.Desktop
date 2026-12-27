@@ -566,7 +566,8 @@ public sealed class MolaGptProxyProvider : IChatProvider
             var previousModel = request.Messages.LastOrDefault(message => message.Role == ChatMessage.RoleAssistant)?.RoutesModelKey;
             var route = await ResolveAutoRouteAsync(baseUri, apiUrlRel, bodyDict, previousModel, jwt, ct).ConfigureAwait(false);
             ApplyAutoRoute(bodyDict, route);
-            request.ResolvedRoutesModelKey?.Invoke(route.ModelKey);
+            request.ResolvedRoutesModel?.Invoke(route.ModelKey,
+                string.IsNullOrWhiteSpace(route.DisplayName) ? route.ModelName : route.DisplayName);
             apiUrlRel = route.ApiUrl;
             yield return new ChatChunk(Pending: new PendingStatusDelta(
                 "已选择模型",

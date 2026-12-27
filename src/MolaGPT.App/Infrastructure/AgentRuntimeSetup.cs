@@ -1,4 +1,5 @@
 using MolaGPT.Core.Chat;
+using MolaGPT.Core.Chat.Agents.Pi;
 using MolaGPT.Core.Models;
 using MolaGPT.Desktop.Services;
 using MolaGPT.ViewModels;
@@ -22,7 +23,7 @@ internal sealed class AgentRuntimeSetup(
 
     public bool IsCompatible => locator.TryResolve() is not null;
     private bool IsInstalling => _installation is { IsCompleted: false };
-    private bool HasAgentProvider => providers.Providers.Any(provider => provider.Kind != ProviderKind.MolaGptProxy);
+    private bool HasAgentProvider => providers.Providers.OfType<PiWorkProvider>().Any();
 
     public async Task<bool> EnsureUsableAsync()
     {

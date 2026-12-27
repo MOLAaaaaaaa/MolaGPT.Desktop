@@ -1008,6 +1008,8 @@ public sealed class ChatToolHost : IChatToolHost
             var task = StartAgentTurn(reservation!, agent, request);
             if (!args.Background)
             {
+                // Foreground dispatch waits for the report. Link the row as soon as the task starts.
+                context.ReportActivity?.Invoke(ToolActivity.SpawnedAgentPrefix + agent.Id);
                 await WaitForTaskAsync(task, ct).ConfigureAwait(false);
                 _tasks.MarkDelivered(task);
                 return JsonSerializer.Serialize(new { success = task.Status == AgentTaskStatus.Completed,

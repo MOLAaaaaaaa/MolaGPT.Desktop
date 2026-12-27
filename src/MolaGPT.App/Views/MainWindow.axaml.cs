@@ -17,9 +17,11 @@ using MolaGPT.App.Rendering;
 using MolaGPT.App.Remote;
 using MolaGPT.Core.Auth;
 using MolaGPT.Core.Chat;
+using MolaGPT.Core.Chat.Agents.External;
 using MolaGPT.Core.Models;
 using MolaGPT.Desktop.Services;
 using MolaGPT.Storage;
+using MolaGPT.Presentation.Artifacts;
 using MolaGPT.ViewModels;
 using MolaGPT.ViewModels.Services;
 
@@ -63,12 +65,10 @@ public partial class MainWindow : MolaWindow
     internal string? DisplayedImageTaskId => _main.IsImageWorkbenchVisible ? _imageWorkbench?.ConversationId : null;
     private int _compactionTokensBeforeAtStart;
     private readonly Transitions _artifactPanelTransitions = new();
-    private readonly SlidingSegmentThumb _artifactViewThumb;
-    private readonly SlidingSegmentThumb _artifactSectionThumb;
     private bool _artifactResizeActive;
     private Point _artifactResizeStart;
     private double _artifactResizeStartWidth;
-    private double _artifactCanvasWidth = 480;
+    private double _drawerWidth = 406;
 
     /// <summary>Shared so that flipping sides twice in a row replaces the banner
     /// instead of stacking two.</summary>
@@ -135,6 +135,40 @@ public partial class MainWindow : MolaWindow
         PART_Sidebar.DataContext = _conversations;
         PART_Transcript.DataContext = _chat;
         PART_Transcript.AttachAttachmentStore(attachmentStore);
+        PART_AgentStart.Attach(_main);
+        PART_AgentStart.ImageRequested += OnImageRequested;
+        PART_AgentStart.SessionPicked += OnAgentSessionPicked;
+        PART_AgentStart.RolePicked += PART_Composer.PickPersona;
+        PART_AgentStart.SlidesRequested += async () => await EnterSlidesModeAsync();
+        PART_ProjectPath.Click += (_, _) => PART_Composer.ShowProjects(PART_ProjectPath);
+        PART_Composer.Models.Attach(providers, _main);
+        PART_Composer.Engines.EngineRequested += id =>
+        {
+            var agent = id is null ? null : providers.GetById(id) as ExternalAgentProvider;
+            if (id is not null && agent?.Status.Availability != ExternalAgentAvailability.Ready)
+            {
+                OpenSettings(window => window.OpenExternalAgentsPage());
+                return;
+            }
+            if (!_main.TrySelectWorkEngine(agent))
+            {
+                if (id is null && !_chat.IsConversationLoading) OpenProviderSettings();
+                return;
+            }
+            PART_Composer.FocusInput();
+        };
+        void RefreshEngines() => PART_Composer.Engines.Refresh(_chat, providers);
+        void ProvidersChanged(object? sender, EventArgs e) => RefreshEngines();
+        providers.Changed += ProvidersChanged;
+        Closed += (_, _) => providers.Changed -= ProvidersChanged;
+        _chat.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName is nameof(ChatViewModel.ActiveProvider) or nameof(ChatViewModel.ConversationId))
+                RefreshEngines();
+            if (e.PropertyName == nameof(ChatViewModel.ConversationId))
+                PART_ComposerOverlay.Offset = default;
+        };
+        RefreshEngines();
         PART_Composer.DataContext = _composer;
         PART_Composer.ProjectFolderRequested += OnProjectFolderRequested;
         PART_Composer.EditProjectRequested += OnEditProjectRequested;
@@ -154,8 +188,8 @@ public partial class MainWindow : MolaWindow
         PART_TitleBar.SetRemotePhoneConnected(_remoteWork.PhoneConnected);
         _remoteWork.PropertyChanged += OnRemoteWorkPropertyChanged;
 
-        PART_Header.AttachProviders(providers);
         PART_Header.AttachMain(_main);
+        PART_Header.ModelSelector.Click += (_, _) => PART_Composer.ShowModels(PART_Header.ModelSelector);
         PART_Transcript.Bind(TranscriptView.AllowMessageEditingProperty, new Avalonia.Data.Binding("CanEditHistory") { Source = _chat });
         PART_Transcript.Bind(TranscriptView.IsRoleChatProperty, new Avalonia.Data.Binding("IsRoleChat") { Source = _chat });
         PART_TitleBar.SettingsRequested += (_, _) => OpenSettings();
@@ -206,16 +240,6 @@ public partial class MainWindow : MolaWindow
         });
         PART_ArtifactCard.Transitions = _artifactPanelTransitions;
         PART_ArtifactGap.Transitions = _artifactPanelTransitions;
-        _artifactViewThumb = new SlidingSegmentThumb(
-            PART_ArtifactViewThumb,
-            () => PART_ArtifactListTab.IsChecked == true ? PART_ArtifactListTab
-                : PART_ArtifactCanvasTab.IsChecked == true ? PART_ArtifactCanvasTab : null,
-            PART_ArtifactListTab, PART_ArtifactCanvasTab);
-        _artifactSectionThumb = new SlidingSegmentThumb(
-            PART_ArtifactSectionThumb,
-            () => PART_SectionArtifactsTab.IsVisible && PART_SectionArtifactsTab.IsChecked == true ? PART_SectionArtifactsTab
-                : PART_SectionSubagentsTab.IsChecked == true ? PART_SectionSubagentsTab : null,
-            PART_SectionArtifactsTab, PART_SectionSubagentsTab);
         _main.PropertyChanged += OnMainPropertyChanged;
         PART_SubagentScroll.ScrollChanged += OnSubagentScrollChanged;
         PART_SubagentScroll.PointerWheelChanged += (_, e) =>
@@ -238,7 +262,7 @@ public partial class MainWindow : MolaWindow
         PART_Sidebar.NewProjectConversationRequested += OnNewProjectConversationRequested;
         PART_Sidebar.EditProjectRequested += OnEditProjectRequested;
         PART_Sidebar.RemoveProjectRequested += OnRemoveProjectRequested;
-        PART_Sidebar.NewImageTaskRequested += (_, _) => _main.OpenImageWorkbenchTask();
+        PART_Sidebar.NewImageTaskRequested += (_, _) => OnImageRequested();
         PART_TitleBar.ModeRequested += (_, mode) => SwitchMode(mode);
 
         // Picking a model from the other side of the Chat ↔ local-agent boundary
@@ -247,17 +271,13 @@ public partial class MainWindow : MolaWindow
         // on the picker's footer button, the consequence read as that button's.
         // Not raised for the title-bar segments — there the user watched the mode
         // move, and a banner restating it is noise.
-        PART_Header.ModeBoundaryCrossed += (_, mode) =>
+        PART_Composer.Models.Picked += target =>
         {
+            if (target is null) return;
             _notifications.Info(
-                $"已切换到 {ModelSelectorRow.SideLabel(mode)}",
+                $"已切换到 {target}",
                 "已为你新建一个对话",
                 key: ModeSwitchNotificationKey);
-        };
-        PART_Transcript.HintChosen += (_, text) =>
-        {
-            _composer.Text = text;
-            PART_Composer.FocusInput();
         };
         PART_Transcript.QuoteRequested += (_, text) => _composer.SetQuote(text);
         PART_Transcript.RetryRequested += (_, message) =>
@@ -318,7 +338,7 @@ public partial class MainWindow : MolaWindow
             switch (message.ErrorAction)
             {
                 case MessageErrorAction.SwitchModel:
-                    PART_Header.OpenModelSelector();
+                    PART_Composer.ShowModels(PART_Header.ModelSelector);
                     break;
                 case MessageErrorAction.Retry:
                     if (_composer.RetryCommand.CanExecute(message)) await _composer.RetryAsync(message);
@@ -563,7 +583,12 @@ public partial class MainWindow : MolaWindow
         PART_TitleBar.SetMode(
             !inWorkbench && mode == AppMode.Chat,
             !inWorkbench && mode is AppMode.Work or AppMode.Byok);
-        PART_Header.SetModeLabel(_chat.ActiveModeLabel);
+    }
+
+    private async void OnAgentSessionPicked(ExternalAgentSession session)
+    {
+        try { await _main.ContinueAgentSessionAsync(session); }
+        catch (Exception ex) { _notifications.Error("终端会话读取失败", ex.Message, "agent-session"); }
     }
 
     private void SetSidebarCollapsed(bool collapsed, bool isAutomatic = false)
@@ -595,14 +620,20 @@ public partial class MainWindow : MolaWindow
         PART_Header.SetSidebarCollapsed(collapsed);
     }
 
-    /// <summary>Compact list width. Canvas width is user-resizable.</summary>
-    private const double ArtifactPanelWidth = 300;
     private const double ArtifactPanelGap = 16;
     private const double SidebarOccupiedWidth = 280 + 16;
 
     private void OnMainPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
+        if (e.PropertyName is nameof(MainViewModel.SelectedSubagent))
+        {
+            _subagentFollowBottom = _main.SelectedSubagent is { IsRunning: true, IsServer: false };
+            PART_SubagentScroll.ScrollToHome();
+            if (_subagentFollowBottom) QueueSubagentScrollToEnd();
+        }
+
         if (e.PropertyName is nameof(MainViewModel.ArtifactPanelVisible)
+            or nameof(MainViewModel.SubagentPanelSelected)
             or nameof(MainViewModel.IsArtifactPanelAvailable)
             or nameof(MainViewModel.ArtifactCanvasVisible)
             or nameof(MainViewModel.ArtifactCanvasMaximized))
@@ -637,11 +668,13 @@ public partial class MainWindow : MolaWindow
     private void SyncArtifactPanel()
     {
         var open = _main.ArtifactPanelVisible && _main.IsArtifactPanelAvailable;
-        var canvas = open && _main.IsArtifactPanelSelected && _main.ArtifactCanvasVisible;
+        var canvas = open && _main.IsArtifactPreviewVisible;
         var maximized = canvas && _main.ArtifactCanvasMaximized;
+        PART_ResizeGrip.IsVisible = open && !maximized;
+        PART_Transcript.SetDrawerHandlesVisible(_main.IsArtifactHandleVisible);
 
         if (!open) _userExpandedInNarrow = false;
-        ApplyResponsiveSidebarCollapse(open, canvas, maximized);
+        ApplyResponsiveSidebarCollapse(open, maximized);
 
         PART_MainCard.IsVisible = !maximized;
         Grid.SetColumn(PART_ArtifactCard, maximized ? 2 : 4);
@@ -662,9 +695,9 @@ public partial class MainWindow : MolaWindow
         else
         {
             PART_ArtifactCard.Transitions = _artifactResizeActive ? null : _artifactPanelTransitions;
-            width = open ? canvas ? ClampArtifactCanvasWidth(_artifactCanvasWidth) : ArtifactPanelWidth : 0;
+            width = open ? ClampArtifactCanvasWidth(_drawerWidth) : 0;
             // Apply the shrink limit immediately, even while Width is animating.
-            PART_ArtifactCard.MaxWidth = canvas ? width : double.PositiveInfinity;
+            PART_ArtifactCard.MaxWidth = open ? width : double.PositiveInfinity;
             PART_ArtifactCard.Width = width;
             PART_ArtifactGap.Width = open ? ArtifactPanelGap : 0;
         }
@@ -695,12 +728,12 @@ public partial class MainWindow : MolaWindow
     private const double MinCanvasWidth = 360;
     private const double MinChatWidth = 420;
 
-    private void ApplyResponsiveSidebarCollapse(bool panelOpen, bool canvasOpen, bool maximized)
+    private void ApplyResponsiveSidebarCollapse(bool panelOpen, bool maximized)
     {
         var bodyWidth = PART_BodyGrid.Bounds.Width;
         if (bodyWidth <= 0) return;
 
-        var rightWidth = (canvasOpen ? MinCanvasWidth : ArtifactPanelWidth) + ArtifactPanelGap;
+        var rightWidth = MinCanvasWidth + ArtifactPanelGap;
         var needsCollapse = panelOpen && !maximized && (bodyWidth - SidebarOccupiedWidth - rightWidth) < MinChatWidth;
 
         if (needsCollapse)
@@ -722,7 +755,7 @@ public partial class MainWindow : MolaWindow
 
     private void OnArtifactResizePressed(object? sender, PointerPressedEventArgs e)
     {
-        if (!_main.ArtifactCanvasVisible || _main.ArtifactCanvasMaximized) return;
+        if (!PART_ResizeGrip.IsVisible || _main.ArtifactCanvasMaximized) return;
         _artifactResizeActive = true;
         _artifactResizeStart = e.GetPosition(PART_BodyGrid);
         _artifactResizeStartWidth = PART_ArtifactCard.Bounds.Width;
@@ -737,7 +770,7 @@ public partial class MainWindow : MolaWindow
     {
         if (!_artifactResizeActive) return;
         var position = e.GetPosition(PART_BodyGrid);
-        _artifactCanvasWidth = ClampArtifactCanvasWidth(_artifactResizeStartWidth + _artifactResizeStart.X - position.X);
+        _drawerWidth = ClampArtifactCanvasWidth(_artifactResizeStartWidth + _artifactResizeStart.X - position.X);
         SyncArtifactPanel();
         e.Handled = true;
     }
@@ -935,6 +968,18 @@ public partial class MainWindow : MolaWindow
         var client = new MolaGPT.Core.Chat.OneShotCompletionClient(http);
         await new ConversationRoleWindow().ShowForAsync(_chat, client, _notifications, this);
         PART_Header.RefreshSecondaryUi();
+    }
+
+    private void OnImageRequested()
+    {
+        if (_chat.IsWork || _main.IsImageWorkbenchVisible)
+        {
+            _main.OpenImageWorkbenchTask();
+            return;
+        }
+
+        _composer.ToggleImageGenerationMode();
+        PART_Composer.FocusInput();
     }
 
     private void OpenImageWorkbench(string? conversationId)
@@ -1225,6 +1270,58 @@ public partial class MainWindow : MolaWindow
         }
     }
 
+    private void OnDrawerKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Escape || !_main.ArtifactPanelVisible) return;
+        if (_main.IsArtifactPreviewVisible) _main.ShowArtifactListCommand.Execute(null);
+        else if (_main.IsSubagentDetailVisible) _main.ShowSubagentListCommand.Execute(null);
+        else _main.ToggleArtifactPanelCommand.Execute(null);
+        e.Handled = true;
+    }
+
+    private async void OnSaveArtifact(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
+    {
+        if (_main.SelectedArtifact is not { IsComplete: true } item) return;
+        var text = item.Content;
+        var source = item.FullPath;
+        if (source is null && text is null) return;
+        try
+        {
+            var name = Path.GetFileName(item.FileName);
+            if (source is null)
+            {
+                var extension = item.RenderKind switch
+                {
+                    ArtifactRenderKind.Html => ".html", ArtifactRenderKind.Svg => ".svg",
+                    ArtifactRenderKind.Mermaid => ".mmd", ArtifactRenderKind.Table => ".csv",
+                    ArtifactRenderKind.Markdown => ".md", _ => ".txt"
+                };
+                var invalid = Path.GetInvalidFileNameChars();
+                var title = new string(item.FileName.Take(100).Select(c => invalid.Contains(c) ? '_' : c).ToArray());
+                name = item.DeclaredName is null ? title + extension : Path.ChangeExtension(title, extension);
+            }
+            var file = await StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
+            {
+                Title = "交付物另存为", SuggestedFileName = name,
+                DefaultExtension = Path.GetExtension(name).TrimStart('.'),
+                FileTypeChoices = [FilePickerFileTypes.All], ShowOverwritePrompt = true
+            });
+            if (file is null) return;
+            if (file.TryGetLocalPath() is not { } destination)
+                throw new IOException("请选择本地保存位置。");
+            if (source is not null)
+            {
+                if (string.Equals(source, destination, StringComparison.OrdinalIgnoreCase)) return;
+                await Task.Run(() => File.Copy(source, destination, overwrite: true));
+            }
+            else await File.WriteAllTextAsync(destination, text!);
+        }
+        catch (Exception ex)
+        {
+            _notifications.Error("交付物保存失败", ex.Message, "artifact-save");
+        }
+    }
+
     private void OnArtifactClick(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
     {
         if (sender is Control { Tag: ArtifactItemViewModel artifact }
@@ -1267,15 +1364,13 @@ public partial class MainWindow : MolaWindow
     {
         if (sender is not Control { Tag: SubagentViewModel agent }) return;
         _main.OpenSubagent(agent);
-        _subagentFollowBottom = true;
-        QueueSubagentScrollToEnd();
     }
 
     private void OnSubagentScrollChanged(object? sender, ScrollChangedEventArgs e)
     {
         if (e.OffsetDelta.Y < -0.5)
             _subagentFollowBottom = false;
-        if (PART_SubagentScroll.Offset.Y >= PART_SubagentScroll.Extent.Height
+        if (e.OffsetDelta.Y > 0 && PART_SubagentScroll.Offset.Y >= PART_SubagentScroll.Extent.Height
             - PART_SubagentScroll.Viewport.Height - 24)
             _subagentFollowBottom = true;
         if (_subagentFollowBottom && e.ExtentDelta.Y > 0.5)
@@ -1289,7 +1384,7 @@ public partial class MainWindow : MolaWindow
         Dispatcher.UIThread.Post(() =>
         {
             _subagentScrollQueued = false;
-            if (_subagentFollowBottom) PART_SubagentScroll.ScrollToEnd();
+            if (_subagentFollowBottom && _main.SelectedSubagent?.IsRunning == true) PART_SubagentScroll.ScrollToEnd();
         });
     }
 }

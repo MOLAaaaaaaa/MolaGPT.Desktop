@@ -1,7 +1,10 @@
 using MolaGPT.Core.Chat;
+using MolaGPT.Core.Chat.Agents;
+using MolaGPT.Core.Chat.Agents.External;
 using MolaGPT.Core.Chat.Agents.Pi;
 using MolaGPT.Core.Chat.Attachments;
 using MolaGPT.Core.Chat.Tasks;
+using MolaGPT.Core.Chat.Tools;
 using MolaGPT.Core.Models;
 using MolaGPT.ViewModels.Services;
 
@@ -13,7 +16,8 @@ public enum RemoteSendStatus
     Started,
 
     /// <summary>The conversation was already answering; the message went into that turn.</summary>
-    Steered
+    Steered,
+    Queued
 }
 
 /// <param name="MessageId">The user message the turn answers, when the turn wrote one.</param>
@@ -105,7 +109,7 @@ public sealed partial class ComposerViewModel
     private (bool Images, bool OpaqueFiles) SubjectAttachmentRules() =>
         (SubjectModel?.SupportsVision == true
          || _settings?.IsVisionProxyAvailableFor(SubjectProvider?.Kind, SubjectModel) == true,
-         CanUseByokPythonTool);
+         CanUseByokPythonTool || SubjectProvider?.Kind == ProviderKind.ExternalAgent);
 
     /// <summary>
     /// Run <paramref name="text"/> in <paramref name="conversationId"/> as the user's
@@ -118,19 +122,21 @@ public sealed partial class ComposerViewModel
     /// intake as the attach button.</param>
     public RemoteSendOutcome SendFromRemote(
         string conversationId, string text, IReadOnlyList<Attachment>? attachments = null,
-        bool userQuestionsV1 = false) =>
-        SendFromRemote(conversationId, text, attachments, firstTurn: false, userQuestionsV1);
+        bool userQuestionsV1 = false, bool followUp = false) =>
+        SendFromRemote(conversationId, text, attachments, firstTurn: false, userQuestionsV1, followUp);
 
     /// <param name="firstTurn">The conversation's first message: its title is generated
     /// once the answer is in, as for a conversation started on the desktop.</param>
     private RemoteSendOutcome SendFromRemote(
         string conversationId, string text, IReadOnlyList<Attachment>? attachments, bool firstTurn,
-        bool userQuestionsV1)
+        bool userQuestionsV1, bool followUp = false)
     {
         text = text.Trim();
         attachments ??= [];
         if (_userQuestions?.GetPending(conversationId) is not null)
             throw new RemoteSendRefusedException("question_pending", "请先在电脑或支持问答的手机上处理待答问题");
+        if (Approvals.HasPending(conversationId))
+            throw new RemoteSendRefusedException("approval_pending", "请先处理待审批的操作");
         if (text.Length == 0 && attachments.Count == 0) throw new RemoteSendRefusedException("empty", "消息不能为空");
 
         if (StreamFor(conversationId) is { } running)
@@ -139,7 +145,7 @@ public sealed partial class ComposerViewModel
                 throw new RemoteSendRefusedException("busy", "当前轮次尚未结束，请稍后重试");
             if (attachments.Count > 0)
                 throw new RemoteSendRefusedException("busy", "正在回答，附件请在回答结束后发送");
-            return SteerFromRemote(running, text);
+            return EnqueueFromRemote(running, text, followUp);
         }
 
         var stored = _chat.ReadStoredConversation(conversationId)
@@ -150,7 +156,7 @@ public sealed partial class ComposerViewModel
         if (attached && IsSending)
             throw new RemoteSendRefusedException("busy", "正在发送消息，请稍后重试");
         var provider = attached ? _chat.ActiveProvider : stored.Provider;
-        if (provider is not PiWorkProvider)
+        if (provider is not IAgentRunProvider)
             throw new RemoteSendRefusedException("unsupported", "此对话不支持手机端操作");
         if (attached ? _chat.IsAtmosphereMode : stored.IsAtmosphereMode)
             throw new RemoteSendRefusedException("read_only", "角色扮演对话仅支持在电脑端继续");
@@ -191,7 +197,8 @@ public sealed partial class ComposerViewModel
         string? effort,
         string text,
         IReadOnlyList<Attachment>? attachments = null,
-        bool userQuestionsV1 = false)
+        bool userQuestionsV1 = false,
+        ToolPermissionMode? agentApproval = null, bool plan = false)
     {
         if (_chat.ConversationExists(conversationId))
             throw new RemoteSendRefusedException("conflict", "对话已存在");
@@ -216,8 +223,13 @@ public sealed partial class ComposerViewModel
             context.EnableWebFetch = on;
         }
         if (thinking is { } wanted) context.EnableThinking = wanted;
-        if (!string.IsNullOrEmpty(effort) && ReasoningFor(draft.Model, context, draft.Persona).Levels.Contains(effort))
-            context.ReasoningEffort = effort;
+        if (!string.IsNullOrEmpty(effort) && ReasoningFor(draft.Provider, draft.Model, context, draft.Persona).Levels.Contains(effort))
+            StoreEffort(draft.Provider, context, effort);
+        if (draft.Provider is ExternalAgentProvider)
+        {
+            (context.Agent ??= new()).ApprovalMode = agentApproval ?? default;
+            context.Agent.PlanMode = plan;
+        }
 
         _chat.CreateStoredConversation(draft, ConversationTitleText.GenerateTitle(text));
         try
@@ -231,20 +243,15 @@ public sealed partial class ComposerViewModel
         }
     }
 
-    private RemoteSendOutcome SteerFromRemote(BackgroundStreamTask stream, string text)
+    private RemoteSendOutcome EnqueueFromRemote(BackgroundStreamTask stream, string text, bool followUp)
     {
         if (stream.IsRegeneration || stream.IsContinuation)
             throw new RemoteSendRefusedException("busy", "正在重新生成，请稍后重试");
         if (TemplateProvider(stream.ConversationId) is not { } agent)
-            throw new RemoteSendRefusedException("busy", "当前回答暂不支持补充消息");
+            throw new RemoteSendRefusedException("busy", "当前任务暂不支持在运行时发送消息");
 
-        var item = new PendingInjectionViewModel(text, followUp: false);
-        stream.Injections.Add(item);
-        if (ReferenceEquals(stream, _activeTask)) PendingInjections.Add(item);
-        // Like a message typed on the desktop: a refusal means the turn is settling,
-        // and what is still waiting when it ends goes out as the next message.
-        agent.TryEnqueue(stream.ConversationId, text, followUp: false);
-        return new RemoteSendOutcome(RemoteSendStatus.Steered, null, stream.Completion);
+        EnqueueInput(stream, agent, new(text, followUp));
+        return new RemoteSendOutcome(followUp ? RemoteSendStatus.Queued : RemoteSendStatus.Steered, null, stream.Completion);
     }
 
     /// <summary>The request the conversation's next turn is sent with. On screen
@@ -256,6 +263,18 @@ public sealed partial class ComposerViewModel
         {
             var provider = SubjectProvider!;
             var model = SubjectModel!;
+            if (provider is ExternalAgentProvider)
+            {
+                var r = ReasoningFor(provider, model, SubjectRoleContext, null);
+                return new TurnTemplate(provider, model,
+                    new ChatRequest(model.Id, [], ConversationId: stored.Row.Id,
+                        ReasoningEffort: model.SupportsReasoningEffort ? r.Effort : null, Agent: BuildAgentTurn(stored.Row.Id)),
+                    new MessageViewModel(ChatMessage.RoleAssistant, string.Empty, DateTimeOffset.UtcNow)
+                    {
+                        ModelLabel = ChatViewModel.MessageModelLabel(provider, model),
+                        ProviderLabel = provider.DisplayName
+                    });
+            }
             var messages = new List<ChatMessage>();
             if (ResolveSystemPrompt(userQuestionsAllowed: userQuestionsV1) is { Length: > 0 } systemPrompt)
                 messages.Add(new ChatMessage(ChatMessage.RoleSystem, systemPrompt));
@@ -304,7 +323,7 @@ public sealed partial class ComposerViewModel
     private static (bool, string?, int?, ThinkingParamKind?) StoredThinking(StoredConversation stored)
     {
         var model = stored.Model;
-        var r = ReasoningFor(model, stored.RoleContext, stored.Persona);
+        var r = ReasoningFor(stored.Provider, model, stored.RoleContext, stored.Persona);
         var effortVisible = r.Enabled && (model.SupportsReasoningEffort || r.Budget);
         ThinkingParamKind? paramKind = (!r.Toggle && !effortVisible) || r.Kind == ThinkingParamKind.None ? null : r.Kind;
         return (r.Enabled, effortVisible ? r.Effort : null,
@@ -319,7 +338,8 @@ public sealed partial class ComposerViewModel
 
     /// <summary>A conversation's reasoning as the composer derives it on opening:
     /// what the conversation stored, else the persona's default, else the model's.</summary>
-    private static Reasoning ReasoningFor(ProviderModel model, ConversationRoleContext context, PersonaItemViewModel? persona)
+    private static Reasoning ReasoningFor(
+        IChatProvider provider, ProviderModel model, ConversationRoleContext context, PersonaItemViewModel? persona)
     {
         var mandatory = model.ThinkingConfig?.Mandatory == true;
         var toggleVisible = model.SupportsThinking && !mandatory;
@@ -335,12 +355,54 @@ public sealed partial class ComposerViewModel
             levels = ["none", .. levels];
         var effort = new[]
             {
-                context.ReasoningEffort, persona?.DefaultReasoningEffort,
+                provider is ExternalAgentProvider ? context.Agent?.ReasoningEffort : context.ReasoningEffort,
+                persona?.DefaultReasoningEffort,
                 model.ThinkingConfig?.DefaultEffort, "medium"
             }
             .FirstOrDefault(level => !string.IsNullOrEmpty(level) && levels.Contains(level))
             ?? levels.FirstOrDefault() ?? "medium";
         return new Reasoning(toggleVisible, enabled, budgetKind, levels, effort, kind);
+    }
+
+    private StoredConversation IdleAgent(string id)
+    {
+        if (_chat.ReadStoredConversation(id) is not { Provider: ExternalAgentProvider } stored)
+            throw new RemoteSendRefusedException("not_found", "对话不存在或 Agent 不可用");
+        if (IsConversationBusy(id) || Approvals.HasPending(id) || _userQuestions?.GetPending(id) is not null
+            || (_chat.ConversationId == id && (IsSending || _chat.IsConversationLoading)))
+            throw new RemoteSendRefusedException("busy", "请等待当前回答结束");
+        if (stored.Row.ProjectId is { } projectId &&
+            (_chat.Projects?.Find(projectId) is not { IsRemoved: false } project || !Directory.Exists(project.Path)))
+            throw new RemoteSendRefusedException("unsupported", "项目不可用，请在电脑端检查");
+        return stored;
+    }
+
+    public async Task<ConversationBranch?> BranchAgentFromRemoteAsync(string id, string messageId)
+    {
+        var stored = IdleAgent(id);
+        var row = _chat.ReadStoredMessages(id).FirstOrDefault(m => m.Id == messageId);
+        if (row?.Role != ChatMessage.RoleAssistant || stored.RoleContext.Agent?.SessionId is null)
+            throw new RemoteSendRefusedException("unsupported", "无法从这条消息建立分支");
+        var branch = await _chat.BranchFromAsync(id, _chat.RemoteMessage(id, row), CancellationToken.None);
+        if (branch is not null) _chat.NotifyRemoteBranch(branch);
+        return branch;
+    }
+
+    public RemoteSendOutcome RetryAgentFromRemote(string id, string messageId)
+    {
+        var stored = IdleAgent(id);
+        var history = _chat.ReadStoredMessages(id);
+        if (history.LastOrDefault() is not { Role: ChatMessage.RoleAssistant } answer || answer.Id != messageId
+            || history.LastOrDefault(m => m.Role == ChatMessage.RoleUser) is not { } prompt)
+            throw new RemoteSendRefusedException("unsupported", "只能重试最后一条回答");
+        var attached = _chat.ConversationId == id;
+        var template = BuildRemoteTemplate(stored, attached, true);
+        var user = _chat.RemoteMessage(id, prompt);
+        var assistant = _chat.RemoteMessage(id, answer);
+        var attachments = BuildHistoryAttachments(user) ?? [];
+        var completion = RunRemoteTurnAsync(id, user, user.Content, attachments, false, template, null, null,
+            [], [], attached, false, assistant);
+        return new RemoteSendOutcome(RemoteSendStatus.Started, user.MessageId, completion);
     }
 
     private RemoteSendOutcome StartRemoteTurn(
@@ -393,11 +455,20 @@ public sealed partial class ComposerViewModel
         List<AgentTask> summarizedTasks,
         List<AgentMessage> agentMessages,
         bool attached,
-        bool firstTurn)
+        bool firstTurn, MessageViewModel? retry = null)
     {
         using var remoteTurnLease = _activity.Acquire("chat-turn-remote");
         var labels = template.Labels;
-        var assistantMsg = _chat.BeginAssistantMessageFor(conversationId, user, labels);
+        var assistantMsg = retry ?? _chat.BeginAssistantMessageFor(conversationId, user, labels);
+        if (retry is not null)
+        {
+            assistantMsg.BeginRetryAttempt();
+            assistantMsg.ModelLabel = labels.ModelLabel;
+            assistantMsg.ProviderLabel = labels.ProviderLabel;
+            assistantMsg.IsStreaming = true;
+            assistantMsg.StartPending(false);
+            if (attached) _chat.RefreshServerSubagents();
+        }
         labels.Dispose();
 
         var cts = new CancellationTokenSource();
@@ -414,6 +485,8 @@ public sealed partial class ComposerViewModel
             Cts = cts,
             SessionId = generationId,
             IsRemoteTurn = true,
+            IsRegeneration = retry is not null,
+            RunKind = retry is null ? "turn" : "retry",
             IsDetached = !attached,
             GenerateTitleOnCompletion = firstTurn
         };
@@ -432,6 +505,16 @@ public sealed partial class ComposerViewModel
         string? failureMessage = null;
         try
         {
+            if (retry is not null)
+            {
+                var requestForRetry = template.Request with
+                {
+                    Messages = [new ChatMessage(ChatMessage.RoleUser, outgoing, Attachments: attachments)],
+                    SessionId = generationId
+                };
+                await RunAgentRetryAsync((ExternalAgentProvider)template.Provider, requestForRetry, streamContext);
+                return;
+            }
             var prepared = await PrepareRemoteAttachmentsAsync(
                 conversationId, user, assistantMsg, attachments, copyImages, attached, cts.Token);
             var requestAttachments = BuildRequestAttachments(template.Provider, template.Model, prepared);
@@ -547,12 +630,12 @@ public sealed partial class ComposerViewModel
     {
         var provider = attached ? _chat.ActiveProvider : stored.Provider;
         var model = attached ? _chat.ActiveModel : stored.Model;
-        if (provider is not PiWorkProvider || model is null) return null;
+        if (provider is not IAgentRunProvider || model is null) return null;
         if (attached ? _chat.IsAtmosphereMode : stored.IsAtmosphereMode) return null;
         var persona = attached ? _chat.ActivePersona : stored.Persona;
         var context = attached ? _chat.RoleContext : stored.RoleContext;
 
-        var r = ReasoningFor(model, context, persona);
+        var r = ReasoningFor(provider, model, context, persona);
         // Budget models are adjusted with a slider on the desktop; a phone gets the switch only.
         IReadOnlyList<string> levels = model.SupportsReasoningEffort && !r.Budget
             ? r.Levels.Where(level => level != "none").ToList()
@@ -570,12 +653,34 @@ public sealed partial class ComposerViewModel
             EffortLevels: levels,
             Effort: levels.Contains(r.Effort) ? r.Effort : levels.FirstOrDefault(),
             AcceptsImages: rules.Images,
-            AcceptsOpaqueFiles: rules.OpaqueFiles);
+            AcceptsOpaqueFiles: rules.OpaqueFiles,
+            AgentApproval: provider is ExternalAgentProvider ? context.Agent?.ApprovalMode ?? default : null,
+            Plan: context.Agent?.PlanMode == true,
+            CanBranch: context.Agent?.SessionId is not null);
     }
 
-    /// <summary>Models a phone may switch a Work or BYOK conversation to.</summary>
-    public IReadOnlyList<(IChatProvider Provider, ProviderModel Model)> RemoteModelChoices() =>
-        _chat.AgentModels().Where(choice => choice.Provider is PiWorkProvider).ToList();
+    /// <summary>Models a phone may use in <paramref name="conversationId"/>, or in a
+    /// conversation it is drafting when that is null.</summary>
+    public IReadOnlyList<(IChatProvider Provider, ProviderModel Model)> RemoteModelChoices(string? conversationId) =>
+        _chat.AgentModels()
+            .Where(choice => choice.Provider is PiWorkProvider or ExternalAgentProvider { Status.Availability: ExternalAgentAvailability.Ready })
+            .Where(choice => conversationId is null || _chat.CanContinueWith(conversationId, choice.Provider))
+            .ToList();
+
+    /// <summary>Change the approval mode a conversation's external agent runs under,
+    /// also for the turn it is running.</summary>
+    public void SetAgentApprovalFromRemote(string conversationId, ToolPermissionMode mode)
+    {
+        if (_chat.ReadStoredConversation(conversationId)?.Provider is not ExternalAgentProvider agent)
+            throw new RemoteSendRefusedException("not_found", "对话不存在或 Agent 不可用");
+        SetAgentApprovalMode(conversationId, agent, mode);
+    }
+
+    private static void StoreEffort(IChatProvider provider, ConversationRoleContext context, string effort)
+    {
+        if (provider is ExternalAgentProvider) (context.Agent ??= new()).ReasoningEffort = effort;
+        else context.ReasoningEffort = effort;
+    }
 
     /// <summary>
     /// Apply a phone's change to <paramref name="conversationId"/>. On screen the change
@@ -592,7 +697,7 @@ public sealed partial class ComposerViewModel
         var attached = _chat.ConversationId == conversationId;
         if (attached && (_chat.IsConversationLoading || IsSending))
             throw new RemoteSendRefusedException("busy", "正在发送消息，请稍后重试");
-        if ((attached ? _chat.ActiveProvider : stored.Provider) is not PiWorkProvider)
+        if ((attached ? _chat.ActiveProvider : stored.Provider) is not IAgentRunProvider)
             throw new RemoteSendRefusedException("unsupported", "此对话不支持手机端操作");
         if (attached ? _chat.IsAtmosphereMode : stored.IsAtmosphereMode)
             throw new RemoteSendRefusedException("read_only", "角色扮演对话仅支持在电脑端继续");
@@ -601,7 +706,7 @@ public sealed partial class ComposerViewModel
         var switching = providerId is not null && modelId is not null;
         if (switching)
         {
-            target = RemoteModelChoices().FirstOrDefault(c => c.Provider.Id == providerId && c.Model.Id == modelId);
+            target = RemoteModelChoices(conversationId).FirstOrDefault(c => c.Provider.Id == providerId && c.Model.Id == modelId);
             if (target.Provider is null) throw new RemoteSendRefusedException("not_found", "模型不可用");
         }
 
@@ -615,7 +720,7 @@ public sealed partial class ComposerViewModel
             }
             if (network is { } on) EnableNetwork = on;
             if (thinking is { } wanted && IsThinkingVisible) EnableThinking = wanted;
-            if (!string.IsNullOrEmpty(effort) && AvailableEffortLevels.Contains(effort)) ReasoningEffort = effort;
+            if (!string.IsNullOrEmpty(effort)) SelectedReasoningEffort = effort;
             return;
         }
 
@@ -626,8 +731,8 @@ public sealed partial class ComposerViewModel
             context.EnableWebFetch = enable;
         }
         if (thinking is { } turnOn) context.EnableThinking = turnOn;
-        if (!string.IsNullOrEmpty(effort) && ReasoningFor(target.Model, context, stored.Persona).Levels.Contains(effort))
-            context.ReasoningEffort = effort;
+        if (!string.IsNullOrEmpty(effort) && ReasoningFor(target.Provider, target.Model, context, stored.Persona).Levels.Contains(effort))
+            StoreEffort(target.Provider, context, effort);
         _chat.SaveStoredSettings(conversationId, target.Provider.Id, target.Model.Id, context);
     }
 }
@@ -639,6 +744,8 @@ public sealed partial class ComposerViewModel
 /// <param name="AcceptsImages">The model sees images, itself or through the vision proxy.</param>
 /// <param name="AcceptsOpaqueFiles">Files no text can be pulled from are accepted, for
 /// the Python tool. Text, PDF and Office documents always are.</param>
+/// <param name="AgentApproval">The mode of a conversation that runs on an external
+/// agent; null where the app's own approval mode applies.</param>
 public sealed record RemoteConversationSettings(
     IChatProvider Provider,
     ProviderModel Model,
@@ -649,4 +756,5 @@ public sealed record RemoteConversationSettings(
     IReadOnlyList<string> EffortLevels,
     string? Effort,
     bool AcceptsImages,
-    bool AcceptsOpaqueFiles);
+    bool AcceptsOpaqueFiles,
+    ToolPermissionMode? AgentApproval = null, bool Plan = false, bool CanBranch = false);

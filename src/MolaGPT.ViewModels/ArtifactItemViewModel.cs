@@ -93,6 +93,14 @@ public sealed partial class ArtifactItemViewModel : ObservableObject
 
     /// <summary>Kept for the list template, which predates versions.</summary>
     public string FileName => Title;
+    public bool IsTable => RenderKind == ArtifactRenderKind.Table;
+    public string FileIcon => RenderKind switch
+    {
+        ArtifactRenderKind.Table => "\uE80A",
+        ArtifactRenderKind.Svg or ArtifactRenderKind.Image => "\uEB9F",
+        ArtifactRenderKind.Html or ArtifactRenderKind.Code => "\uE943",
+        _ => "\uE8A5"
+    };
 
     public string RelativePath { get; }
     public string? FullPath { get; }
@@ -117,7 +125,7 @@ public sealed partial class ArtifactItemViewModel : ObservableObject
     [NotifyPropertyChangedFor(nameof(CanSelectPreviousVersion))]
     [NotifyPropertyChangedFor(nameof(CanSelectNextVersion))]
     [NotifyPropertyChangedFor(nameof(RenderToken))]
-    [NotifyPropertyChangedFor(nameof(SizeLabel))]
+    [NotifyPropertyChangedFor(nameof(SizeLabel), nameof(PreviewSubtitle))]
     [NotifyPropertyChangedFor(nameof(FenceLanguage))]
     private int _currentVersionIndex = -1;
 
@@ -147,6 +155,11 @@ public sealed partial class ArtifactItemViewModel : ObservableObject
 
     public long Bytes => Kind == ArtifactItemKind.Physical ? _physicalBytes : CurrentVersion?.Bytes ?? 0;
 
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(PreviewSubtitle))]
+    private string? _tableDimensions;
+    public string PreviewSubtitle => TableDimensions ?? SizeLabel;
+
     public string SizeLabel => Kind == ArtifactItemKind.Fence && CurrentVersion is { IsComplete: false } live
         ? $"生成中 · {live.LineCount} 行"
         : FormatSize(Bytes);
@@ -154,12 +167,13 @@ public sealed partial class ArtifactItemViewModel : ObservableObject
     /// <summary>Row subtitle in the list: size, plus the version count.</summary>
     public string ListSubtitle => HasVersions ? $"{LatestVersionLabel} · {FormatSize(LatestVersion?.Bytes ?? 0)}" : SizeLabel;
 
-    public bool CanReveal => Kind == ArtifactItemKind.Physical && !string.IsNullOrEmpty(FullPath);
+    public bool IsTemporaryPreview { get; init; }
+    public bool CanReveal => Kind == ArtifactItemKind.Physical && !IsTemporaryPreview && !string.IsNullOrEmpty(FullPath);
     public bool CanCopy => Kind == ArtifactItemKind.Fence || IsText;
     public bool CanShowSource => CanCopy;
     public bool CanRevise => Kind == ArtifactItemKind.Fence || IsText;
 
-    public string ToolTip => Kind == ArtifactItemKind.Physical
+    public string ToolTip => IsTemporaryPreview ? $"{Title}\n{SizeLabel}" : Kind == ArtifactItemKind.Physical
         ? $"{Title}\n{FormatSize(_physicalBytes)}\n{FullPath}"
         : $"{Title}\n{FenceArtifactCapture.KindLabel(RenderKind)}{(HasVersions ? $" · {_versions.Count} 个版本" : string.Empty)}";
 
@@ -172,6 +186,7 @@ public sealed partial class ArtifactItemViewModel : ObservableObject
         OnPropertyChanged(nameof(RenderToken));
         OnPropertyChanged(nameof(Bytes));
         OnPropertyChanged(nameof(SizeLabel));
+        OnPropertyChanged(nameof(PreviewSubtitle));
         OnPropertyChanged(nameof(ListSubtitle));
         OnPropertyChanged(nameof(ToolTip));
         return true;
@@ -207,6 +222,7 @@ public sealed partial class ArtifactItemViewModel : ObservableObject
             OnPropertyChanged(nameof(IsComplete));
             OnPropertyChanged(nameof(RenderToken));
             OnPropertyChanged(nameof(SizeLabel));
+            OnPropertyChanged(nameof(PreviewSubtitle));
             OnPropertyChanged(nameof(FenceLanguage));
         }
 

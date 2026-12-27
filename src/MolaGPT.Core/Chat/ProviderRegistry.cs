@@ -1,3 +1,4 @@
+using MolaGPT.Core.Chat.Agents.External;
 using MolaGPT.Core.Models;
 
 namespace MolaGPT.Core.Chat;
@@ -77,6 +78,10 @@ public sealed class ProviderRegistry
     {
         if (GetById(providerId) is not { } provider) return null;
         var model = provider.Models.FirstOrDefault(m => m.Id == modelId);
+        // An external agent lists its models only once it has been looked up, and a
+        // conversation may keep one that is no longer listed; the agent decides.
+        if (model is null && provider.Kind == ProviderKind.ExternalAgent)
+            model = modelId == ExternalAgents.DefaultModelId ? provider.Models[0] : new ProviderModel(modelId, modelId, SupportsVision: true);
         return model is null ? null : (provider, model);
     }
 }

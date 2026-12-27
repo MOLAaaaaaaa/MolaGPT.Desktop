@@ -13,8 +13,9 @@ using System.Threading.Channels;
 using MolaGPT.Core.Auth;
 using MolaGPT.Core.Models;
 using MolaGPT.Core.Chat;
+using MolaGPT.Core.Chat.Agents;
+using MolaGPT.Core.Chat.Agents.External;
 using MolaGPT.Core.Chat.Agents.Pi;
-using MolaGPT.Core.Chat.Agents.Relay;
 using MolaGPT.Core.Chat.Attachments;
 using MolaGPT.Core.Chat.Tools;
 using MolaGPT.Core.Remote;
@@ -84,7 +85,7 @@ public sealed partial class RemoteControlHost : IRemoteApprovalChannel, IAsyncDi
     private readonly string _machineId;
     private readonly string _machineName;
     private readonly string _appVersion;
-    private readonly RelayCommandJournal _journal;
+    private readonly RemoteCommandJournal _journal;
     private readonly AnonApiClient? _anonApi;
     private readonly IToolGrantStore? _grantStore;
     private readonly BackgroundStreamService? _backgroundStreams;
@@ -171,7 +172,8 @@ public sealed partial class RemoteControlHost : IRemoteApprovalChannel, IAsyncDi
         IToolGrantStore? grantStore = null,
         BackgroundStreamService? backgroundStreams = null,
         IActivityTracker? activity = null,
-        UserQuestionService? userQuestions = null)
+        UserQuestionService? userQuestions = null,
+        AgentApprovalService? agentApprovals = null)
     {
         _http = http;
         _proxy = proxy;
@@ -193,12 +195,13 @@ public sealed partial class RemoteControlHost : IRemoteApprovalChannel, IAsyncDi
         _backgroundStreams = backgroundStreams;
         _activity = activity ?? NullActivityTracker.Instance;
         _userQuestions = userQuestions;
+        _agentApprovals = agentApprovals;
         _composerSending = composer.IsSending;
         _appVersion = typeof(RemoteControlHost).Assembly
             .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion?.Split('+')[0] ?? "0";
         var journalDirectory = Path.Combine(dataRoot, "remote-command-journal");
         PruneJournal(journalDirectory);
-        _journal = new RelayCommandJournal(journalDirectory);
+        _journal = new RemoteCommandJournal(journalDirectory);
         _uploadDirectory = Path.Combine(dataRoot, "remote-uploads");
         ClearUploadDirectory();
 
@@ -221,6 +224,8 @@ public sealed partial class RemoteControlHost : IRemoteApprovalChannel, IAsyncDi
             if (e.PropertyName is nameof(ComposerViewModel.EnableNetwork) or nameof(ComposerViewModel.EnableThinking)
                 or nameof(ComposerViewModel.ReasoningEffort))
                 PushSettingsOnScreen();
+            if (e.PropertyName == nameof(ComposerViewModel.QueueDuringTaskByDefault))
+                foreach (var id in WatchedConversations()) PushPendingInputs(id);
             // The approval mode is one for the whole app, so every watched conversation hears it.
             if (e.PropertyName == nameof(ComposerViewModel.ApprovalMode)) PushSettingsToAll();
         };
@@ -246,6 +251,9 @@ public sealed partial class RemoteControlHost : IRemoteApprovalChannel, IAsyncDi
             tasks.Changed += _onAgentTaskChanged;
         }
         if (_userQuestions is not null) _userQuestions.Changed += OnUserQuestionChanged;
+        _chat.AgentSettingsChanged += PushAgentSettings;
+        _composer.PendingInputsChanged += PushPendingInputs;
+        if (_agentApprovals is not null) _agentApprovals.Changed += OnAgentApprovalsChanged;
     }
 
     // One queued signal covers all changes until the next snapshot.
@@ -391,6 +399,9 @@ public sealed partial class RemoteControlHost : IRemoteApprovalChannel, IAsyncDi
         if (_chat.Tasks is { } tasks && _onAgentTaskChanged is not null)
             tasks.Changed -= _onAgentTaskChanged;
         if (_userQuestions is not null) _userQuestions.Changed -= OnUserQuestionChanged;
+        _chat.AgentSettingsChanged -= PushAgentSettings;
+        _composer.PendingInputsChanged -= PushPendingInputs;
+        if (_agentApprovals is not null) _agentApprovals.Changed -= OnAgentApprovalsChanged;
         await StopAccountAsync().ConfigureAwait(false);
         await StopAnonymousAsync().ConfigureAwait(false);
     }
@@ -789,11 +800,21 @@ public sealed partial class RemoteControlHost : IRemoteApprovalChannel, IAsyncDi
                     "upload_cancel" => (UploadCancel(pairId, args), null),
                     "stop" => (await StopTurnAsync(args).ConfigureAwait(false), null),
                     "stop_task" => (await StopTaskAsync(args).ConfigureAwait(false), null),
-                    "agent_open" => (AgentOpen(peer, args), null),
+                    "agent_open" => (await AgentOpenAsync(peer, args).ConfigureAwait(false), null),
                     "agent_close" => (AgentClose(peer), null),
                     "approve" => (Approve(args), null),
                     "answer_question" => (AnswerQuestion(peer, args), null),
-                    "models" => (await ModelsAsync().ConfigureAwait(false), null),
+                    "models" => (await ModelsAsync(args).ConfigureAwait(false), null),
+                    "agent_retry" => (await RunMessageAsync(pairId, RequiredConversation(args), args,
+                        (id, _, _) => _composer.RetryAgentFromRemote(id, RequiredMessage(args))).ConfigureAwait(false), null),
+                    "agent_branch" => (await BranchAgentAsync(args).ConfigureAwait(false), null),
+                    "input_default" => (await SetInputDefaultAsync(peer, args).ConfigureAwait(false), null),
+                    "input_withdraw" or "input_steer" => (await ChangeInputAsync(peer, args, op == "input_steer").ConfigureAwait(false), null),
+                    "agent_plan" => (await AgentPlanAsync(args).ConfigureAwait(false), null),
+                    "agent_sessions" => (await AgentSessionsAsync(args).ConfigureAwait(false), null),
+                    "agent_continue" => (await AgentContinueAsync(args).ConfigureAwait(false), null),
+                    "agent_projects" => (await AgentProjectsAsync(args).ConfigureAwait(false), null),
+                    "file" => (await FileAsync(args).ConfigureAwait(false), null),
                     "configure" => (await ConfigureAsync(args).ConfigureAwait(false), null),
                     "approval_mode" => (await ApprovalModeAsync(args).ConfigureAwait(false), null),
                     _ => throw new RemoteError("unknown_op", "电脑端版本不支持此操作，请更新")
@@ -907,7 +928,16 @@ public sealed partial class RemoteControlHost : IRemoteApprovalChannel, IAsyncDi
         {
             var info = await DescribeAsync(conversationId).ConfigureAwait(false);
             var rows = await Task.Run(() => _messages.List(conversationId)).ConfigureAwait(false);
-            var (messages, hasOlder) = Page(rows, rows.Count, limit, TaskStates(conversationId));
+            var (messages, hasOlder) = Page(rows, rows.Count, limit, new MessageProjector(this, conversationId, () => rows));
+            TrackExternalAgents(conversationId, rows, live: info.Busy, reload: true);
+            var family = info.Json["settings"]?["family"]?.GetValue<string>();
+            if (family == "agent") _ = DiscoverExternalAgentsAsync(conversationId);
+            var summaries = family is "work" or "byok" ? ChatViewModel.ReadStoredSubagents(rows) : null;
+            lock (_gate)
+            {
+                if (summaries is { Count: > 0 }) _workHistory[conversationId] = summaries;
+                else _workHistory.Remove(conversationId);
+            }
             lock (_gate) _busy[conversationId] = info.Busy;
             var pendingQuestion = questionsV1 ? _userQuestions?.GetPending(conversationId) : null;
             var serverNowMs = _userQuestions?.UtcNowMs ?? DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
@@ -960,7 +990,7 @@ public sealed partial class RemoteControlHost : IRemoteApprovalChannel, IAsyncDi
         var limit = Math.Clamp(Int(args, "limit") ?? 30, 1, 60);
         var rows = await Task.Run(() => _messages.List(conversationId)).ConfigureAwait(false);
         var end = rows.ToList().FindIndex(row => row.Id == before);
-        var (messages, hasOlder) = end < 0 ? (new JsonArray(), false) : Page(rows, end, limit, TaskStates(conversationId));
+        var (messages, hasOlder) = end < 0 ? (new JsonArray(), false) : Page(rows, end, limit, new MessageProjector(this, conversationId, () => rows));
         return new JsonObject { ["messages"] = messages, ["hasOlder"] = hasOlder };
     }
 
@@ -971,12 +1001,16 @@ public sealed partial class RemoteControlHost : IRemoteApprovalChannel, IAsyncDi
         var row = await Task.Run(() => _messages.Get(messageId)).ConfigureAwait(false);
         if (row is null || row.ConversationId != conversationId)
             throw new RemoteError("not_found", "消息不存在");
-        return new JsonObject { ["message"] = RemoteProjection.Message(row, RemoteProjection.Detail.Full, TaskStates(conversationId)) };
+        return new JsonObject
+        {
+            ["message"] = new MessageProjector(this, conversationId, () => _messages.List(conversationId))
+                .Message(row, RemoteProjection.Detail.Full)
+        };
     }
 
     /// <summary>Newest first until the budget is spent, then previews for the rest.</summary>
     private static (JsonArray Messages, bool HasOlder) Page(IReadOnlyList<MessageRow> rows, int end, int limit,
-        Func<string, string?>? taskState)
+        MessageProjector projector)
     {
         var start = Math.Max(0, end - limit);
         var items = new List<JsonObject>();
@@ -984,7 +1018,7 @@ public sealed partial class RemoteControlHost : IRemoteApprovalChannel, IAsyncDi
         for (var i = end - 1; i >= start; i--)
         {
             var detail = used > RemoteProjection.SnapshotBudget ? RemoteProjection.Detail.Compact : RemoteProjection.Detail.Normal;
-            var item = RemoteProjection.Message(rows[i], detail, taskState);
+            var item = projector.Message(rows[i], detail);
             used += RemoteProjection.Size(item);
             items.Add(item);
         }
@@ -1001,7 +1035,7 @@ public sealed partial class RemoteControlHost : IRemoteApprovalChannel, IAsyncDi
             var row = stored?.Row ?? _conversations.Get(conversationId);
             if (row is not { DeletedAt: null }) throw new RemoteError("not_found", "对话不存在");
             var readOnly = stored is null ? "对话模型不可用"
-                : stored.Provider is not PiWorkProvider ? "此对话不支持远程操作"
+                : stored.Provider is not IAgentRunProvider ? "此对话不支持远程操作"
                 : stored.IsAtmosphereMode ? "角色扮演对话仅支持在电脑端继续"
                 : null;
             var pendingQuestions = _userQuestions?.GetPendingCount(conversationId) ?? 0;
@@ -1011,11 +1045,13 @@ public sealed partial class RemoteControlHost : IRemoteApprovalChannel, IAsyncDi
             {
                 ["id"] = conversationId,
                 ["title"] = TitleOf(row),
-                ["modelLabel"] = settings?.Model.DisplayName ?? stored?.Model.DisplayName ?? row.ModelId,
+                ["modelLabel"] = ChatViewModel.MessageModelLabel(stored?.Provider, settings?.Model ?? stored?.Model) ?? row.ModelId,
                 ["providerLabel"] = settings?.Provider.DisplayName ?? stored?.Provider.DisplayName,
                 ["projectName"] = _chat.Projects?.Find(row.ProjectId)?.Name,
                 ["busy"] = busy,
                 ["pendingQuestions"] = pendingQuestions,
+                ["pendingInputs"] = PendingInputsJson(conversationId),
+                ["queueDefault"] = _composer.QueueDuringTaskByDefault,
                 ["readOnly"] = readOnly,
                 ["settings"] = SettingsJson(settings)
             }, busy);
@@ -1111,8 +1147,10 @@ public sealed partial class RemoteControlHost : IRemoteApprovalChannel, IAsyncDi
                     if (!HasSubscribers(conversationId)) continue;
                     try
                     {
-                        if (_messages.Get(messageId) is { } row)
-                            Push(conversationId, "upsert", RemoteProjection.Message(row, taskState: TaskStates(conversationId)));
+                        if (_messages.Get(messageId) is not { } row) continue;
+                        Push(conversationId, "upsert",
+                            new MessageProjector(this, conversationId, () => _messages.List(conversationId)).Message(row));
+                        TrackExternalAgents(conversationId, [row], live: true);
                     }
                     catch (Exception ex) { Log($"project: {ex.Message}"); }
                 }
@@ -1137,6 +1175,11 @@ public sealed partial class RemoteControlHost : IRemoteApprovalChannel, IAsyncDi
 
     private void OnConversationRewritten(string conversationId)
     {
+        lock (_gate)
+        {
+            _externalAgents.Remove(conversationId);
+            _workHistory.Remove(conversationId);
+        }
         if (HasSubscribers(conversationId)) Push(conversationId, "reset", new JsonObject());
         ScheduleList(ListDebounce);
     }
@@ -1242,7 +1285,7 @@ public sealed partial class RemoteControlHost : IRemoteApprovalChannel, IAsyncDi
         var questionsV1 = UserQuestionWire.DeclaresV1(args);
         return RunMessageAsync(pairId, RequiredConversation(args), args,
             (conversationId, text, attachments) => _composer.SendFromRemote(
-                conversationId, text, attachments, userQuestionsV1: questionsV1));
+                conversationId, text, attachments, userQuestionsV1: questionsV1, followUp: Bool(args, "followUp") == true));
     }
 
     /// <summary>A conversation the phone drafted, started with its first message. The
@@ -1255,9 +1298,9 @@ public sealed partial class RemoteControlHost : IRemoteApprovalChannel, IAsyncDi
         var questionsV1 = UserQuestionWire.DeclaresV1(args);
         var reply = await RunMessageAsync(pairId, conversationId, args,
             (id, text, attachments) => _composer.CreateFromRemote(
-                id, Text(args, "providerId"), Text(args, "modelId"), Text(args, "personaId"), Text(args, "projectId"),
+                id, Text(args, "providerId"), Text(args, "modelId"), Text(args, "personaId"), RegisteredProject(Text(args, "projectId")),
                 Bool(args, "network"), Bool(args, "thinking"), Text(args, "effort"), text, attachments,
-                questionsV1)).ConfigureAwait(false);
+                questionsV1, ModeOf(Text(args, "approvalMode")), Bool(args, "plan") == true)).ConfigureAwait(false);
         reply["conversationId"] = conversationId;
         ScheduleList(TimeSpan.Zero);
         return reply;
@@ -1279,10 +1322,10 @@ public sealed partial class RemoteControlHost : IRemoteApprovalChannel, IAsyncDi
             var personaId = Text(args, "personaId");
             var settings = _composer.DescribeNewRemoteConversation(Text(args, "providerId"), Text(args, "modelId"), personaId)
                            ?? throw new RemoteError("not_found", "该模型不能在电脑上新建对话");
-            var personas = _chat.RemotePersonas();
+            var personas = settings.AgentApproval is null ? _chat.RemotePersonas() : [];
             var picked = _chat.DraftConversation(string.Empty, settings.Provider.Id, settings.Model.Id, personaId)?.Persona;
             // As in the composer: a project is offered only to a model that can use its files.
-            var projects = settings.Model.SupportsToolCalling ? _chat.Projects?.Projects : null;
+            var projects = settings.Model.SupportsToolCalling || settings.AgentApproval is not null ? _chat.Projects?.Projects : null;
             reply = new JsonObject
             {
                 ["settings"] = SettingsJson(settings),
@@ -1331,7 +1374,7 @@ public sealed partial class RemoteControlHost : IRemoteApprovalChannel, IAsyncDi
             if (_userQuestions?.GetPending(conversationId) is not null)
                 throw new RemoteError("question_pending", "请先在电脑或支持问答的手机上处理待答问题");
             (uploadIds, attachments) = StagedAttachments(pairId, conversationId, args);
-            _journal.Write(conversationId, commandId, new RelayCommandJournal.Entry(null, null));
+            _journal.Write(conversationId, commandId, new RemoteCommandJournal.Entry(null, null));
         }
 
         RemoteSendOutcome? outcome = null;
@@ -1349,22 +1392,27 @@ public sealed partial class RemoteControlHost : IRemoteApprovalChannel, IAsyncDi
             if (refused.Code == "question_pending")
                 _journal.RemovePending(conversationId, commandId);
             else
-                _journal.Write(conversationId, commandId, new RelayCommandJournal.Entry(false, refused.Message));
+                _journal.Write(conversationId, commandId, new RemoteCommandJournal.Entry(false, refused.Message));
             throw new RemoteError(refused.Code, refused.Message);
         }
         catch (Exception ex)
         {
-            _journal.Write(conversationId, commandId, new RelayCommandJournal.Entry(false, ex.Message));
+            _journal.Write(conversationId, commandId, new RemoteCommandJournal.Entry(false, ex.Message));
             throw;
         }
-        _journal.Write(conversationId, commandId, new RelayCommandJournal.Entry(true, null));
+        _journal.Write(conversationId, commandId, new RemoteCommandJournal.Entry(true, null));
         // Consumed only once sent: a refused message can go again with the same files.
         DropUploads(upload => uploadIds.Contains(upload.Id));
         TrackRemoteTurn(conversationId, outcome!.Completion);
         Log($"send {conversationId}: {outcome.Status}");
         return new JsonObject
         {
-            ["status"] = outcome.Status == RemoteSendStatus.Started ? "started" : "steered",
+            ["status"] = outcome.Status switch
+            {
+                RemoteSendStatus.Started => "started",
+                RemoteSendStatus.Queued => "queued",
+                _ => "steered"
+            },
             ["messageId"] = outcome.MessageId
         };
     }
@@ -1705,12 +1753,13 @@ public sealed partial class RemoteControlHost : IRemoteApprovalChannel, IAsyncDi
 
     // ---- model and switches ---------------------------------------------------
 
-    private async Task<JsonObject> ModelsAsync()
+    private async Task<JsonObject> ModelsAsync(JsonObject args)
     {
+        var conversationId = Text(args, "conversationId");
         var groups = new JsonArray();
         await _onUi(() =>
         {
-            foreach (var group in _composer.RemoteModelChoices().GroupBy(choice => choice.Provider.Id))
+            foreach (var group in _composer.RemoteModelChoices(conversationId).GroupBy(choice => choice.Provider.Id))
             {
                 var provider = group.First().Provider;
                 groups.Add(new JsonObject
@@ -1767,11 +1816,14 @@ public sealed partial class RemoteControlHost : IRemoteApprovalChannel, IAsyncDi
     }
 
     /// <summary>Runs on the UI thread.</summary>
+    private List<string> WatchedConversations()
+    {
+        lock (_gate) return _subscriptions.Values.SelectMany(mine => mine.Keys).Distinct(StringComparer.Ordinal).ToList();
+    }
+
     private void PushSettingsToAll()
     {
-        List<string> watched;
-        lock (_gate) watched = _subscriptions.Values.SelectMany(mine => mine.Keys).Distinct(StringComparer.Ordinal).ToList();
-        foreach (var conversationId in watched)
+        foreach (var conversationId in WatchedConversations())
         {
             try
             {
@@ -1783,24 +1835,28 @@ public sealed partial class RemoteControlHost : IRemoteApprovalChannel, IAsyncDi
     }
 
     /// <summary>
-    /// Sets the app-wide approval mode, as the composer's mode menu does. Full access is
+    /// Sets the approval mode of the conversation when it runs on an external agent, and
+    /// the app-wide one otherwise, as the composer's mode menu does. Full access is
     /// confirmed on the remote client before it is sent; automatic review needs a review model.
     /// </summary>
     private async Task<JsonObject> ApprovalModeAsync(JsonObject args)
     {
-        var mode = Text(args, "mode") switch
-        {
-            "approval" => ToolPermissionMode.Approval,
-            "auto" => ToolPermissionMode.AutoReview,
-            "full" => ToolPermissionMode.FullAccess,
-            _ => throw new RemoteError("bad_request", "未知的审批模式")
-        };
+        var mode = ModeOf(Text(args, "mode")) ?? throw new RemoteError("bad_request", "未知的审批模式");
         JsonObject? approval = null;
         await _onUi(() =>
         {
-            if (mode == ToolPermissionMode.AutoReview && !_composer.IsAutoReviewSelectable)
+            if (args.ContainsKey("conversationId"))
+            {
+                var id = RequiredConversation(args);
+                if (_chat.ReadStoredConversation(id)?.Provider is not ExternalAgentProvider)
+                    throw new RemoteError("not_found", "对话不存在或 Agent 不可用");
+                _composer.SetAgentApprovalFromRemote(id, mode);
+                approval = AgentApprovalJson(mode);
+                return Task.CompletedTask;
+            }
+            if (mode == ToolPermissionMode.AutoReview && !AutoReviewSelectable)
                 throw new RemoteError("no_reviewer", _composer.ReviewModelMissingText);
-            _composer.SetApprovalMode(mode);
+            _composer.SetAppApprovalMode(mode);
             approval = ApprovalJson(visible: true);
             return Task.CompletedTask;
         }).ConfigureAwait(false);
@@ -1808,19 +1864,35 @@ public sealed partial class RemoteControlHost : IRemoteApprovalChannel, IAsyncDi
         return new JsonObject { ["approval"] = approval };
     }
 
+    private static string ModeName(ToolPermissionMode mode) => mode switch
+    {
+        ToolPermissionMode.FullAccess => "full",
+        ToolPermissionMode.AutoReview => "auto",
+        _ => "approval"
+    };
+
+    /// <summary>The mode of one conversation. Its agent brings its own reviewer.
+    /// Clients that know <c>scope</c> show it regardless; the others would switch
+    /// the whole desktop's mode from here, so to them it reads as hidden.</summary>
+    private static JsonObject AgentApprovalJson(ToolPermissionMode mode) => new()
+    {
+        ["visible"] = false,
+        ["mode"] = ModeName(mode),
+        ["autoSelectable"] = true,
+        ["scope"] = "conversation"
+    };
+
     private JsonObject ApprovalJson(bool visible) => new()
     {
         ["visible"] = visible,
-        ["mode"] = _composer.ApprovalMode switch
-        {
-            ToolPermissionMode.FullAccess => "full",
-            ToolPermissionMode.AutoReview => "auto",
-            _ => "approval"
-        },
+        ["mode"] = ModeName(_composer.AppApprovalMode),
         ["reviewModel"] = _composer.ReviewModelLabel,
-        ["reviewMissing"] = _composer.IsReviewModelMissing ? _composer.ReviewModelMissingText : null,
-        ["autoSelectable"] = _composer.IsAutoReviewSelectable
+        ["reviewMissing"] = _composer.IsAppReviewModelMissing ? _composer.ReviewModelMissingText : null,
+        ["autoSelectable"] = AutoReviewSelectable
     };
+
+    private bool AutoReviewSelectable =>
+        !_composer.IsAppReviewModelMissing || _composer.AppApprovalMode == ToolPermissionMode.AutoReview;
 
     private JsonObject? SettingsJson(RemoteConversationSettings? settings) => settings is null ? null : new JsonObject
     {
@@ -1829,6 +1901,9 @@ public sealed partial class RemoteControlHost : IRemoteApprovalChannel, IAsyncDi
         ["model"] = settings.Model.DisplayName,
         ["provider"] = settings.Provider.DisplayName,
         ["family"] = Family(settings.Provider),
+        ["agentControls"] = settings.AgentApproval is not null,
+        ["plan"] = settings.Plan,
+        ["canBranch"] = settings.CanBranch,
         ["network"] = new JsonObject { ["available"] = settings.NetworkAvailable, ["on"] = settings.NetworkOn },
         ["thinking"] = new JsonObject
         {
@@ -1843,11 +1918,11 @@ public sealed partial class RemoteControlHost : IRemoteApprovalChannel, IAsyncDi
             ["files"] = settings.AcceptsOpaqueFiles
         },
         // Local tools, and so approvals, only run for models that call tools.
-        ["approval"] = ApprovalJson(settings.Model.SupportsToolCalling)
+        ["approval"] = settings.AgentApproval is { } mode ? AgentApprovalJson(mode) : ApprovalJson(settings.Model.SupportsToolCalling)
     };
 
     private static string Family(IChatProvider provider) =>
-        provider.ToAppMode() == AppMode.Work ? "work" : "byok";
+        provider.Kind == ProviderKind.ExternalAgent ? "agent" : provider.ToAppMode() == AppMode.Work ? "work" : "byok";
 
     /// <summary>Validate that this peer still has a capable subscription for this
     /// conversation, then hand raw answers to the same single coordinator the
@@ -1887,6 +1962,9 @@ public sealed partial class RemoteControlHost : IRemoteApprovalChannel, IAsyncDi
         public RemoteApprovalPrompt Prompt { get; } = prompt;
         public TaskCompletionSource<string> Tcs { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public Task<string> Answer => Tcs.Task;
+        /// <summary>Asked by an external agent; answered through <see cref="AgentApprovalService"/>.</summary>
+        public bool IsAgent { get; init; }
+        public string? PhoneDecision { get; set; }
         public void SettleOnDesktop(string decision) => host.Resolve(this, decision, "desktop");
         public void Abandon() => host.Resolve(this, RemoteApprovalDecisions.Deny, "cancelled");
     }
@@ -1912,14 +1990,13 @@ public sealed partial class RemoteControlHost : IRemoteApprovalChannel, IAsyncDi
     {
         var requestId = Text(args, "requestId") ?? throw new RemoteError("bad_request", "缺少审批标识");
         var decision = Text(args, "decision");
-        if (decision is not (RemoteApprovalDecisions.Once or RemoteApprovalDecisions.Session or RemoteApprovalDecisions.Deny))
-            throw new RemoteError("bad_request", "审批选项无效");
         PendingApproval? pending;
         lock (_gate) _approvals.TryGetValue(requestId, out pending);
         if (pending is null) throw new RemoteError("resolved", "审批已处理");
-        if (!pending.Prompt.Options.Contains(decision))
+        if (decision is null || !pending.Prompt.Options.Contains(decision))
             throw new RemoteError("bad_request", "不支持此审批选项");
-        Resolve(pending, decision, "phone");
+        if (pending.IsAgent) AnswerAgent(pending, decision, Text(args, "note"));
+        else Resolve(pending, decision, "phone");
         return new JsonObject();
     }
 
@@ -1951,8 +2028,8 @@ public sealed partial class RemoteControlHost : IRemoteApprovalChannel, IAsyncDi
     {
         lock (_gate)
         {
-            var all = _approvals.Values.ToList();
-            _approvals.Clear();
+            var all = _approvals.Values.Where(p => !p.IsAgent).ToList();
+            foreach (var pending in all) _approvals.Remove(pending.Prompt.RequestId);
             return all;
         }
     }
@@ -1970,7 +2047,12 @@ public sealed partial class RemoteControlHost : IRemoteApprovalChannel, IAsyncDi
         ["resolvedPath"] = prompt.ResolvedPath,
         ["capabilities"] = new JsonArray(prompt.Capabilities.Select(c => (JsonNode)c).ToArray()),
         ["options"] = new JsonArray(prompt.Options.Select(o => (JsonNode)o).ToArray()),
-        ["createdAtMs"] = prompt.CreatedAtMs
+        ["createdAtMs"] = prompt.CreatedAtMs,
+        ["changes"] = prompt.Changes?.DeepClone(),
+        ["sessionGrant"] = prompt.SessionGrant,
+        ["clipped"] = prompt.Clipped,
+        // Read back by the agent, which then tries something else instead of stopping.
+        ["note"] = prompt.Kind.StartsWith("agent_", StringComparison.Ordinal)
     };
 
     // ---- conversation list ----------------------------------------------------
@@ -2042,7 +2124,7 @@ public sealed partial class RemoteControlHost : IRemoteApprovalChannel, IAsyncDi
         if (!account && !anonymous) return;
         TaskCompletionSource? directoryReady;
         lock (_gate) directoryReady = _anonRoom?.DirectoryReady;
-        var providerIds = _providers.Providers.OfType<PiWorkProvider>().Select(p => p.Id).ToArray();
+        var providerIds = _providers.Providers.Where(p => p is IAgentRunProvider).Select(p => p.Id).ToArray();
         var rows = await Task.Run(() => _conversations.ListRecentForProviders(providerIds, ListLimit), ct).ConfigureAwait(false);
         var conversations = new JsonArray();
         var listed = new HashSet<string>(StringComparer.Ordinal);
@@ -2050,14 +2132,14 @@ public sealed partial class RemoteControlHost : IRemoteApprovalChannel, IAsyncDi
         {
             foreach (var row in rows)
             {
-                if (_providers.GetById(row.ProviderId ?? string.Empty) is not PiWorkProvider provider) continue;
+                if (_providers.GetById(row.ProviderId ?? string.Empty) is not (IAgentRunProvider and var provider)) continue;
                 var pendingQuestion = _userQuestions?.GetPending(row.Id);
                 var busy = _composer.IsConversationBusy(row.Id) || pendingQuestion is not null;
                 conversations.Add(new JsonObject
                 {
                     ["id"] = row.Id,
                     ["title"] = TitleOf(row),
-                    ["modelLabel"] = provider.Models.FirstOrDefault(m => m.Id == row.ModelId)?.DisplayName ?? row.ModelId,
+                    ["modelLabel"] = ChatViewModel.MessageModelLabel(provider, _providers.FindModel(provider.Id, row.ModelId ?? string.Empty)?.Model) ?? row.ModelId,
                     ["providerLabel"] = provider.DisplayName,
                     ["projectName"] = _chat.Projects?.Find(row.ProjectId)?.Name,
                     ["updatedAtMs"] = row.UpdatedAt,

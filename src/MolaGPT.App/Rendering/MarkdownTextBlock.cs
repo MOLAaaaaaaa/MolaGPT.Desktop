@@ -190,7 +190,9 @@ public sealed class MarkdownTextBlock : Avalonia.Controls.SelectableTextBlock
     {
         foreach (var (bounds, url) in _linkRects)
         {
-            if (bounds.Contains(point)) return url;
+            if (bounds.Contains(point) && (LinkLauncher.CanOpen(url)
+                || TopLevel.GetTopLevel(this) is Views.MainWindow { DataContext: ViewModels.MainViewModel { Chat.IsWork: true } }))
+                return url;
         }
 
         return null;
@@ -330,7 +332,7 @@ public sealed class MarkdownTextBlock : Avalonia.Controls.SelectableTextBlock
         // link is not a selection gesture, so it should not leave one behind.
         ClearSelection();
 
-        LinkLauncher.Open(url);
+        _ = LinkLauncher.OpenMarkdownAsync(this, url);
         e.Handled = true;
     }
 
@@ -803,7 +805,7 @@ public sealed class MarkdownTextBlock : Avalonia.Controls.SelectableTextBlock
     /// on what is live.</summary>
     private void Track(string? url, int start)
     {
-        if (_cursor <= start || !LinkLauncher.CanOpen(url)) return;
+        if (_cursor <= start || !(LinkLauncher.CanOpen(url) || LinkLauncher.IsLocalLink(url))) return;
         _links.Add(new LinkSpan(start, _cursor - start, url!));
     }
 

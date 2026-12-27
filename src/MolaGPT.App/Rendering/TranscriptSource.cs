@@ -4,6 +4,7 @@ using System.ComponentModel;
 using System.Text.RegularExpressions;
 using Avalonia;
 using Avalonia.Threading;
+using MolaGPT.Core.Chat;
 using MolaGPT.Core.Chat.Tools;
 using MolaGPT.Desktop.Services;
 using MolaGPT.Presentation;
@@ -34,6 +35,7 @@ public sealed class TranscriptSource : ObservableCollection<TranscriptRow>, IDis
 {
     private sealed class Segment
     {
+        public ActionRow? Actions;
         public int Start;
         public List<TranscriptRow> Rows = new();
         /// <summary>Last parse per text block index, so streaming can re-parse
@@ -255,6 +257,7 @@ public sealed class TranscriptSource : ObservableCollection<TranscriptRow>, IDis
     private static readonly string[] RebuildTriggers =
     {
         nameof(MessageViewModel.Content),
+        nameof(MessageViewModel.InlineAgents),
         nameof(MessageViewModel.IsStreaming),
         // Not for the rows it produces — it produces none — but because the
         // trailing fade is decided during the splice, and it has to be taken
@@ -544,9 +547,37 @@ public sealed class TranscriptSource : ObservableCollection<TranscriptRow>, IDis
             pendingSlides.Add(card);
         }
 
+        var placed = new HashSet<string>();
+        void AddAgents(string key, SubagentViewModel[] agents)
+        {
+            FlushProcess(hasFollowingBody: true);
+            precedingRun = null;
+            if (rows[^1] is SubagentRow previous)
+            {
+                agents = previous.Agents.Concat(agents).Distinct().ToArray();
+                rows.RemoveAt(rows.Count - 1);
+            }
+            rows.Add(new SubagentRow(message, key, agents));
+        }
+
         void AddPendingTools(IReadOnlyList<ToolCallViewModel> tools)
         {
             if (tools.Count == 0) return;
+            if (message.InlineAgents.Count == 0 || !tools.Any(t => message.InlineAgents.Any(a => a.ToolId == t.Id)))
+            {
+                QueueTools(tools);
+                return;
+            }
+            foreach (var tool in tools)
+            {
+                var agent = message.InlineAgents.FirstOrDefault(a => a.ToolId == tool.Id).Agent;
+                if (agent is null) QueueTools([tool]);
+                else if (placed.Add(agent.Id)) AddAgents(tool.Id, [agent]);
+            }
+        }
+
+        void QueueTools(IReadOnlyList<ToolCallViewModel> tools)
+        {
             // Questions and prerequisite skills must stay visible when adjacent thinking/tools fold.
             if (tools.Any(t => t.IsUserQuestion || t.SkillName is SkillsViewModel.BrowserSkillName or SkillsViewModel.ComputerUseSkillName))
             {
@@ -612,6 +643,31 @@ public sealed class TranscriptSource : ObservableCollection<TranscriptRow>, IDis
             }
         }
 
+        void AddTimeline(string key, bool hasFollowingBody)
+        {
+            var initial = !cachedTimelines.TryGetValue(key, out var timeline);
+            if (initial)
+            {
+                timeline = new ProcessTimelineRow(message, key);
+                timeline.Changed += OnProcessTimelineChanged;
+                cachedTimelines[key] = timeline;
+            }
+            _building = true;
+            try
+            {
+                timeline!.Sync(
+                    pendingProcess,
+                    animateNewEntries: !messageDone,
+                    markupTools,
+                    hasFollowingBody,
+                    settled: messageDone,
+                    initial);
+            }
+            finally { _building = false; }
+            seenTimelines.Add(key);
+            rows.Add(timeline!);
+        }
+
         void FlushProcess(bool hasFollowingBody)
         {
             if (pendingProcess.Count > 0)
@@ -624,27 +680,7 @@ public sealed class TranscriptSource : ObservableCollection<TranscriptRow>, IDis
                         ProcessToolInput tools when tools.Tools.Count > 0 => $"g:{tools.Tools[0].Id}",
                         _ => $"i:{rows.Count}"
                     };
-                    var initial = !cachedTimelines.TryGetValue(firstKey, out var timeline);
-                    if (initial)
-                    {
-                        timeline = new ProcessTimelineRow(message, firstKey);
-                        timeline.Changed += OnProcessTimelineChanged;
-                        cachedTimelines[firstKey] = timeline;
-                    }
-                    _building = true;
-                    try
-                    {
-                        timeline!.Sync(
-                            pendingProcess,
-                            animateNewEntries: !messageDone,
-                            markupTools,
-                            hasFollowingBody,
-                            settled: messageDone,
-                            initial);
-                    }
-                    finally { _building = false; }
-                    seenTimelines.Add(firstKey);
-                    rows.Add(timeline!);
+                    AddTimeline(firstKey, hasFollowingBody);
                     precedingRun = null;
                     pendingProcess.Clear();
                 }
@@ -704,6 +740,17 @@ public sealed class TranscriptSource : ObservableCollection<TranscriptRow>, IDis
                     IReadOnlyList<IReadOnlyList<ToolCallViewModel>> lastPendingTools =
                         pendingProcess.LastOrDefault() is ProcessToolInput lastTools ? [lastTools.Tools] : [];
                     if (WebToolPresentation.HandleSpecial(renderBlock, lastPendingTools, markupTools)) continue;
+                    if (message.InlineAgents.Count > 0 && renderBlock is MarkupUnitBlock subagent
+                        && ServerSubagents.Batch(subagent.Unit.Source) is { } batch)
+                    {
+                        var agents = message.InlineAgents.Select(a => a.Agent)
+                            .Where(a => a.Id.StartsWith("server:" + batch + ":", StringComparison.Ordinal)).ToArray();
+                        if (agents.Length > 0)
+                        {
+                            if (placed.Add(batch)) AddAgents(batch, agents);
+                            continue;
+                        }
+                    }
                     if (renderBlock is MarkupUnitBlock markup && WebToolPresentation.IsTool(markup))
                     {
                         var unit = markup.Unit;
@@ -775,6 +822,14 @@ public sealed class TranscriptSource : ObservableCollection<TranscriptRow>, IDis
             }
         }
         FlushProcess(hasFollowingBody: false);
+        // Legacy answers may have a child snapshot but no dispatch offset.
+        var legacy = message.InlineAgents.Where(a => a.Agent.ExternalChildId is not null && !placed.Contains(a.Agent.Id))
+            .Select(a => a.Agent).ToArray();
+        if (legacy.Length > 0) AddAgents("history", legacy);
+        // The calls are done and the model has not come back yet. A timeline says so in its
+        // header; after calls that stand on their own nothing on the page would move.
+        if (message.IsStreaming && !message.IsPending && rows[^1] is ToolRunRow { IsWorking: false })
+            AddTimeline("waiting", hasFollowingBody: false);
         foreach (var id in segment.WebTools.Keys.Where(id => !markupTools.ContainsKey(id)).ToArray())
             segment.WebTools.Remove(id);
         _building = true;
@@ -843,10 +898,20 @@ public sealed class TranscriptSource : ObservableCollection<TranscriptRow>, IDis
         if (message.ShowOutputLimitNotice)
             rows.Add(new OutputLimitRow(message));
 
-        if (message.HasActions)
-            rows.Add(new ActionRow(message));
-
         _chat.ArtifactWorkspace.PublishFences(message, fences, live: !messageDone);
+        if (message.HasActions)
+        {
+            var actions = segment.Actions ??= new ActionRow(message);
+            rows.Add(actions);
+            if (!message.IsRevealing)
+                actions.LoadDeliverables(_chat, markupTools.Values,
+                    () => _segments.TryGetValue(message, out var current) && current.Actions == actions);
+        }
+        else if (segment.Actions is not null)
+        {
+            segment.Actions = null;
+            _chat.ArtifactWorkspace.SetOutputs(message, []);
+        }
 
         MarkFadingTail(message, rows);
         return rows;
@@ -904,7 +969,8 @@ public sealed class TranscriptSource : ObservableCollection<TranscriptRow>, IDis
         var shared = 0;
         var max = Math.Min(previous.Count, next.Count);
         while (shared < max
-               && string.Equals(previous[shared].Key, next[shared].Key, StringComparison.Ordinal))
+               && string.Equals(previous[shared].Key, next[shared].Key, StringComparison.Ordinal)
+            && (previous[shared] is not SubagentRow prior || next[shared] is SubagentRow updated && prior.Agents.SequenceEqual(updated.Agents)))
         {
             shared++;
         }

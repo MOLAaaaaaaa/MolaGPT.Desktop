@@ -1,9 +1,7 @@
 using Avalonia.Controls;
-using Avalonia.Controls.Primitives;
 using Avalonia.Media;
 using Avalonia.Threading;
 using MolaGPT.App.Rendering;
-using MolaGPT.Core.Chat;
 using MolaGPT.ViewModels;
 
 namespace MolaGPT.App.Views;
@@ -12,15 +10,8 @@ public readonly record struct WorkbenchHeaderState(bool IsGallery, int CurrentCo
 
 public partial class ChatHeader : UserControl
 {
-    private ProviderRegistry? _registry;
     private MainViewModel? _main;
     private readonly SlidingSegmentThumb _workbenchTabThumb;
-
-    /// <summary>Whether the list is showing the far side of the Chat ↔ local-agent
-    /// boundary instead of the current side. Reset on every open: picking a model
-    /// over there costs the current conversation, so getting there should take a
-    /// deliberate click.</summary>
-    private bool _showingOtherSide;
 
     public ChatHeader()
     {
@@ -41,19 +32,8 @@ public partial class ChatHeader : UserControl
             WorkbenchSettingsRequested?.Invoke(this, EventArgs.Empty);
         };
 
-        PART_ModelSearch.TextChanged += (_, _) => RebuildModelList();
-        PART_ModelList.SelectionChanged += OnModelPicked;
-        PART_OtherModes.Click += (_, _) => SwapModelSide();
         PART_WorkbenchSearch.TextChanged += (_, _) => RebuildWorkbenchModels();
         PART_WorkbenchModels.SelectionChanged += OnWorkbenchModelPicked;
-
-        // The list is rebuilt each time the flyout opens rather than kept live:
-        // providers change when a key is added or a sidecar starts, and a stale
-        // picker is worse than a rebuild that costs a few hundred rows.
-        if (FlyoutBase.GetAttachedFlyout(PART_ModelSelector) is { } flyout)
-            flyout.Opened += (_, _) => OnFlyoutOpened();
-        else
-            PART_ModelSelector.Flyout!.Opened += (_, _) => OnFlyoutOpened();
 
         PART_WorkbenchSelector.Flyout!.Opened += (_, _) =>
         {
@@ -62,6 +42,8 @@ public partial class ChatHeader : UserControl
             Dispatcher.UIThread.Post(() => PART_WorkbenchSearch.Focus());
         };
     }
+
+    internal Button ModelSelector => PART_ModelSelector;
 
     public event EventHandler? ExpandSidebarRequested;
 
@@ -72,12 +54,6 @@ public partial class ChatHeader : UserControl
     public event EventHandler? WorkbenchNewTaskRequested;
 
     public event EventHandler? WorkbenchSettingsRequested;
-
-    /// <summary>Raised when choosing a model opened a new conversation.</summary>
-    public event EventHandler<AppMode>? ModeBoundaryCrossed;
-
-    /// <summary>Supplied by the shell; the header does not resolve services itself.</summary>
-    public void AttachProviders(ProviderRegistry registry) => _registry = registry;
 
     public void AttachMain(MainViewModel main)
     {
@@ -96,19 +72,12 @@ public partial class ChatHeader : UserControl
         SyncSecondaryUi();
     }
 
-    /// <summary>Opens the picker from elsewhere — the recoverable-error banner's
-    /// "换个模型" button routes here rather than carrying its own copy of the list.</summary>
-    public void OpenModelSelector() => PART_ModelSelector.Flyout?.ShowAt(PART_ModelSelector);
-
     /// <summary>Shows the sidebar shortcuts only while the sidebar is collapsed.</summary>
     public void SetSidebarCollapsed(bool collapsed)
     {
         PART_ExpandSidebar.IsVisible = collapsed;
         PART_NewConversation.IsVisible = collapsed;
     }
-
-    public void SetModeLabel(string? label) =>
-        PART_ModeLabel.Text = string.IsNullOrEmpty(label) ? string.Empty : "  " + label;
 
     public void RefreshSecondaryUi() => SyncSecondaryUi();
 
@@ -121,74 +90,6 @@ public partial class ChatHeader : UserControl
         PART_WorkbenchNewTask.IsVisible = state.ShowNewTask;
         _workbenchTabThumb.Sync();
     }
-
-    private void OnFlyoutOpened()
-    {
-        _showingOtherSide = false;
-        PART_ModelSearch.Text = string.Empty;
-        RebuildModelList();
-        Dispatcher.UIThread.Post(() => PART_ModelSearch.Focus());
-    }
-
-    private void RebuildModelList()
-    {
-        if (_registry is null || Chat is not { } chat)
-        {
-            PART_ModelList.ItemsSource = null;
-            PART_CrossModeNotice.IsVisible = false;
-            PART_OtherModes.IsVisible = false;
-            return;
-        }
-
-        // Selection is cleared first: assigning a fresh list raises
-        // SelectionChanged for the removal, and without the guard that reads as
-        // the user picking a row.
-        PART_ModelList.SelectedItem = null;
-        var list = ModelSelectorRow.Build(
-            _registry, chat, PART_ModelSearch.Text, _showingOtherSide, _main?.Composer.SlidesAllowedModels);
-        PART_ModelList.ItemsSource = list.Rows;
-
-        PART_CrossModeNotice.IsVisible = list.NoticeText is not null;
-        PART_CrossModeNoticeText.Text = list.NoticeText ?? string.Empty;
-
-        PART_OtherModes.IsVisible = list.FooterTitle is not null;
-        PART_OtherModesTitle.Text = list.FooterTitle ?? string.Empty;
-        PART_OtherModesBack.IsVisible = _showingOtherSide;
-        PART_OtherModesGo.IsVisible = !_showingOtherSide;
-    }
-
-    private void SwapModelSide()
-    {
-        _showingOtherSide = !_showingOtherSide;
-        RebuildModelList();
-
-        // A different set of models, not a longer one — start it at the top
-        // instead of wherever the side we just left happened to be scrolled to.
-        // Deferred because the containers do not exist until layout has run.
-        Dispatcher.UIThread.Post(() =>
-        {
-            if (PART_ModelList.ItemCount > 0) PART_ModelList.ScrollIntoView(0);
-        }, DispatcherPriority.Loaded);
-    }
-
-    private void OnModelPicked(object? sender, SelectionChangedEventArgs e)
-    {
-        if (_main is not { } main) return;
-        if (PART_ModelList.SelectedItem is not ModelSelectorRow row) return;
-        if (row.Provider is null || row.Model is null || row.IsSlidesUnsupported)
-        {
-            // Headers, hints, and PPT-incompatible rows are in the same list;
-            // clicking one must not leave it looking selected.
-            PART_ModelList.SelectedItem = null;
-            return;
-        }
-
-        if (!main.TrySelectChatModel(row.Provider.Id, row.Model.Id, out var startedDraft)) return;
-        if (startedDraft) ModeBoundaryCrossed?.Invoke(this, row.Provider.ToAppMode());
-        PART_ModelSelector.Flyout?.Hide();
-    }
-
-    private ChatViewModel? Chat => _main?.Chat ?? DataContext as ChatViewModel;
 
     private void RebuildWorkbenchModels()
     {

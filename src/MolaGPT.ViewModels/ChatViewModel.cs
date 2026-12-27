@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using CommunityToolkit.Mvvm.ComponentModel;
 using MolaGPT.Core.Chat;
+using MolaGPT.Core.Chat.Agents.External;
 using MolaGPT.Core.Chat.Agents.Pi;
 using MolaGPT.Core.Models;
 using MolaGPT.Presentation.Artifacts;
@@ -84,21 +85,12 @@ public sealed partial class ChatViewModel : ObservableObject
         ArtifactActionRequested?.Invoke(this, new ArtifactActionEventArgs(item, version, action));
     }
 
-    /// <summary>Default prompt suggestions shown on the welcome screen.</summary>
-    public ObservableCollection<string> HintChips { get; } = new()
-    {
-        "用 Markdown 输出快速排序",
-        "把这段话翻译成英文",
-        "今天有什么新闻?",
-        "推荐三本科幻小说"
-    };
-
-    [ObservableProperty] private string? _conversationId;
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(IsStart))] private string? _conversationId;
     [ObservableProperty] private string _conversationTitle = "新对话";
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsBYOKActive))]
     [NotifyPropertyChangedFor(nameof(CurrentMode))]
-    [NotifyPropertyChangedFor(nameof(ActiveModeLabel))]
+    [NotifyPropertyChangedFor(nameof(IsWork))]
     private IChatProvider? _activeProvider;
     [ObservableProperty] private ProviderModel? _activeModel;
     [ObservableProperty] private bool _isStreaming;
@@ -179,21 +171,16 @@ public sealed partial class ChatViewModel : ObservableObject
     /// "local-agent mode" (BYOK or Work) — both run the agent loop locally with
     /// the local-tools toolbar; only Chat (MolaGPT proxy) hides it.</summary>
     public bool IsBYOKActive =>
-        _personas is not null && CurrentMode.IsLocalAgent();
+        _personas is not null && CurrentMode.IsLocalAgent() && !IsExternalAgent;
 
     /// <summary>Explicit three-way app mode (Byok / Chat / Work) derived from the
     /// active provider. UI-layer truth source for the sidebar mode slider, quota
     /// chip visibility, and per-mode labels. See <see cref="AppMode"/>.</summary>
     public AppMode CurrentMode => ActiveProvider.ToAppMode();
 
-    /// <summary>Per-mode provider subtitle shown beside the model name in the
-    /// top-bar pill: "BYOK · 自带密钥" / "MolaGPT 账号" / "MolaGPT 共享额度".</summary>
-    public string ActiveModeLabel => CurrentMode switch
-    {
-        AppMode.Chat => "MolaGPT 账号",
-        AppMode.Work => "   ",
-        _ => ActiveProvider is null ? "BYOK · 自带密钥" : $"{ActiveProvider.DisplayName} · BYOK",
-    };
+    public bool IsWork => CurrentMode.IsLocalAgent();
+    /// <summary>Nothing has been said yet, so the window shows the start page.</summary>
+    public bool IsStart => ConversationId is null && !IsConversationLoading && IsEmpty;
 
     /// <summary>True iff <see cref="Messages"/> is empty; drives welcome screen visibility.</summary>
     public bool IsEmpty => Messages.Count == 0;
@@ -206,10 +193,20 @@ public sealed partial class ChatViewModel : ObservableObject
     /// MarkdownPresenter may still be appending blocks for huge messages in the
     /// background.
     /// </summary>
-    [ObservableProperty] private bool _isConversationLoading;
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(IsStart))] private bool _isConversationLoading;
     [ObservableProperty] private bool _autoCollapseThinking = true;
 
-    public string ActiveModelLabel => ActiveModel?.DisplayName ?? "未选择";
+    public string? GetRoutedModelLabel(MessageViewModel message)
+    {
+        if (!string.IsNullOrWhiteSpace(message.RoutesModelName)) return message.RoutesModelName;
+        // Older desktop messages only stored the routing key.
+        if (string.IsNullOrWhiteSpace(message.RoutesModelKey)) return null;
+        return _providers.GetById(MolaGptProviderIds.Proxy)?.Models
+            .FirstOrDefault(model => model.MolaGptModelKey == message.RoutesModelKey)?.DisplayName
+            ?? message.RoutesModelKey;
+    }
+
+    public string ActiveModelLabel => (IsExternalAgent ? ActiveProvider?.DisplayName : ActiveModel?.DisplayName) ?? "未选择";
     public string ActiveProviderLabel => ActiveProvider?.DisplayName ?? "未选择";
 
     /// <summary>
@@ -259,6 +256,7 @@ public sealed partial class ChatViewModel : ObservableObject
 
     internal CancellationToken BeginNavigation(bool loading = false)
     {
+        _externalChildren = [];
         _navigation?.Cancel();
         _navigation?.Dispose();
         _navigation = new CancellationTokenSource();
@@ -353,6 +351,7 @@ public sealed partial class ChatViewModel : ObservableObject
         Messages.CollectionChanged += (_, _) =>
         {
             OnPropertyChanged(nameof(IsEmpty));
+            OnPropertyChanged(nameof(IsStart));
             UpdateLatestAssistantFlags();
         };
         _providers.Changed += (_, _) => RefreshActiveModelAfterProviderChange();
@@ -400,7 +399,8 @@ public sealed partial class ChatViewModel : ObservableObject
             return;
         }
         var first = _providers.Providers
-            .FirstOrDefault(p => AccountProvidersAllowed || !MolaGptProviderIds.IsMolaGptAccount(p.Id));
+            .FirstOrDefault(p => p.Kind != ProviderKind.ExternalAgent
+                                 && (AccountProvidersAllowed || !MolaGptProviderIds.IsMolaGptAccount(p.Id)));
         if (first is null || first.Models.Count == 0) return;
         ActiveProvider = first;
         ActiveModel = first.Models[0];
@@ -430,14 +430,16 @@ public sealed partial class ChatViewModel : ObservableObject
     {
         // Boundary is by capability, not wallet: a Chat (cloud) conversation can
         // only continue with the proxy; a local-agent conversation (Work or BYOK)
-        // can continue with either local-tools or any BYOK provider.
-        var family = GetCurrentConversationProviderFamily();
-        return family switch
-        {
-            ConversationProviderFamily.Chat => provider.Kind == ProviderKind.MolaGptProxy,
-            ConversationProviderFamily.Agent => provider.Kind != ProviderKind.MolaGptProxy,
-            _ => true
-        };
+        // can continue with either local-tools or any BYOK provider. An external
+        // agent keeps the conversation's history itself, so nothing else can take over.
+        return ConversationId is not { } id || CanContinueWith(id, provider);
+    }
+
+    internal bool CanContinueWith(string conversationId, IChatProvider provider)
+    {
+        if (_conversationRepo?.Get(conversationId)?.ProviderId is not { Length: > 0 } current) return true;
+        if (ExternalAgents.IsExternal(current) || provider.Kind == ProviderKind.ExternalAgent) return provider.Id == current;
+        return (current == MolaGptProviderIds.Proxy) == (provider.Kind == ProviderKind.MolaGptProxy);
     }
 
     // ===== Three-way mode slider (BYOK / Chat / Work) =====
@@ -474,39 +476,56 @@ public sealed partial class ChatViewModel : ObservableObject
     internal bool HasActiveConversation(string conversationId) =>
         _conversationRepo?.Get(conversationId) is { DeletedAt: null };
 
-    internal (IChatProvider Provider, ProviderModel Model)? ResolveModeTarget(AppMode mode)
+    internal (IChatProvider Provider, ProviderModel Model)? ResolveModeTarget(AppMode mode, bool molaOnly = false)
     {
+        var lastAgentId = _settingsRepo?.Get(ModeLastProviderKeyPrefix + (molaOnly ? "mola" : "agent"));
+        // Agents are looked up in the background after startup. Until then the last one used still counts.
+        bool Usable(ExternalAgentProvider agent) => agent.Status.Availability == ExternalAgentAvailability.Ready
+            || agent.Status.Availability == ExternalAgentAvailability.Unknown && agent.Id == lastAgentId;
         var eligible = _providers.Providers
-            .Where(p => p.Models.Count > 0 && (AccountProvidersAllowed || !MolaGptProviderIds.IsMolaGptAccount(p.Id)))
+            .Where(p => p.Models.Count > 0 && (AccountProvidersAllowed || !MolaGptProviderIds.IsMolaGptAccount(p.Id))
+                && (p is not ExternalAgentProvider agent || !molaOnly && Usable(agent)))
             .ToArray();
         IChatProvider? provider;
         if (mode == AppMode.Chat)
             provider = eligible.FirstOrDefault(p => p.Id == MolaGptProviderIds.Proxy);
         else if (mode == AppMode.Work)
         {
-            var lastAgentId = _settingsRepo?.Get(ModeLastProviderKeyPrefix + "agent");
             provider = eligible.FirstOrDefault(p => p.Id == lastAgentId && p.Kind != ProviderKind.MolaGptProxy)
                 ?? eligible.FirstOrDefault(p => p.Id == MolaGptProviderIds.LocalTools)
-                ?? eligible.FirstOrDefault(p => !MolaGptProviderIds.IsMolaGptAccount(p.Id));
+                ?? eligible.FirstOrDefault(IsCustomApi)
+                ?? eligible.OfType<ExternalAgentProvider>().FirstOrDefault();
         }
         else
         {
             var lastId = _settingsRepo?.Get(ModeLastProviderKeyPrefix + "byok");
-            provider = eligible.FirstOrDefault(p => p.Id == lastId && !MolaGptProviderIds.IsMolaGptAccount(p.Id))
-                ?? eligible.FirstOrDefault(p => !MolaGptProviderIds.IsMolaGptAccount(p.Id));
+            provider = eligible.FirstOrDefault(p => p.Id == lastId && IsCustomApi(p))
+                ?? eligible.FirstOrDefault(IsCustomApi);
         }
         if (provider is null) return null;
-        var recalled = _settingsRepo?.Get(ModeLastModelKeyPrefix + provider.Id);
-        return (provider, provider.Models.FirstOrDefault(m => m.Id == recalled) ?? provider.Models[0]);
+        return (provider, PreferredModel(provider));
     }
+
+    internal ProviderModel PreferredModel(IChatProvider provider)
+    {
+        var recalled = _settingsRepo?.Get(ModeLastModelKeyPrefix + provider.Id);
+        if (recalled is not null && provider is ExternalAgentProvider { Status.Availability: ExternalAgentAvailability.Unknown })
+            return _providers.FindModel(provider.Id, recalled)!.Value.Model;
+        return provider.Models.FirstOrDefault(m => m.Id == recalled) ?? provider.Models[0];
+    }
+
+    private static bool IsCustomApi(IChatProvider provider) =>
+        provider.Kind != ProviderKind.ExternalAgent && !MolaGptProviderIds.IsMolaGptAccount(provider.Id);
 
     private void RememberModeSelection(AppMode mode, string providerId, string modelId)
     {
         if (_settingsRepo is null) return;
-        _settingsRepo.Set(ModeLastProviderKeyPrefix + mode.ToString().ToLowerInvariant(), providerId);
+        if (!ExternalAgents.IsExternal(providerId))
+            _settingsRepo.Set(ModeLastProviderKeyPrefix + mode.ToString().ToLowerInvariant(), providerId);
         _settingsRepo.Set(ModeLastModelKeyPrefix + providerId, modelId);
-        // The unified "MolaGPT Work" switcher button lands on whichever agent
-        // provider was last active — shared-quota Work or a BYOK provider.
+        // Returning from an external agent restores the last local model, including a custom API.
+        if (mode.IsLocalAgent() && !ExternalAgents.IsExternal(providerId))
+            _settingsRepo.Set(ModeLastProviderKeyPrefix + "mola", providerId);
         if (mode.IsLocalAgent())
             _settingsRepo.Set(ModeLastProviderKeyPrefix + "agent", providerId);
     }
@@ -751,6 +770,8 @@ public sealed partial class ChatViewModel : ObservableObject
         // working directory (from earlier python runs / uploads).
         RefreshArtifacts();
         RefreshConversationTasks();
+        if (ActiveProvider is ExternalAgentProvider && ConversationId is { } loadedId && GetExternalThread(loadedId) is { } thread)
+            _ = RestoreExternalChildrenAsync(thread, navigation);
     }
 
     private void RecoverInterruptedReply(string conversationId, ConversationRow? conversation)
@@ -819,6 +840,7 @@ public sealed partial class ChatViewModel : ObservableObject
             var split = ChatMessageText.SplitInlineThinking(row.Content);
             string? modelLabel = null;
             string? routesModelKey = null;
+            string? routesModelName = null;
             string? providerLabel = null;
             string? personaId = null;
             string? personaName = null;
@@ -862,6 +884,7 @@ public sealed partial class ChatViewModel : ObservableObject
                     if (doc.RootElement.TryGetProperty("model", out var m) && m.ValueKind == JsonValueKind.String)
                         modelLabel = m.GetString();
                     routesModelKey = ReadString(doc.RootElement, "routed_model_key");
+                    routesModelName = ReadString(doc.RootElement, "routed_model");
                     if (doc.RootElement.TryGetProperty("provider", out var p) && p.ValueKind == JsonValueKind.String)
                         providerLabel = p.GetString();
                     if (doc.RootElement.TryGetProperty("thinking", out var th) && th.ValueKind == JsonValueKind.String)
@@ -1037,7 +1060,7 @@ public sealed partial class ChatViewModel : ObservableObject
                 row.ParentId)
             {
                 ArtifactRefs = artifactRefs, FinishReason = finishReason, Subagents = serverSubagents,
-                RequestError = requestError, RoutesModelKey = routesModelKey,
+                RequestError = requestError, RoutesModelKey = routesModelKey, RoutesModelName = routesModelName,
                 StreamRunId = streamRunId, StreamRunStatus = streamRunStatus, StreamRunStartedAt = streamRunStartedAt,
                 StreamRunIsRegen = streamRunIsRegen, StreamRunIsContinue = streamRunIsContinue,
                 StreamRunModelId = streamRunModelId, StreamRunModelLabel = streamRunModelLabel,
@@ -1072,6 +1095,7 @@ public sealed partial class ChatViewModel : ObservableObject
             MessageId = prepared.Id,
             ModelLabel = prepared.ModelLabel,
             RoutesModelKey = prepared.RoutesModelKey,
+            RoutesModelName = prepared.RoutesModelName,
             ProviderLabel = prepared.ProviderLabel,
             PersonaId = prepared.PersonaId,
             PersonaName = prepared.PersonaName,
@@ -1158,6 +1182,7 @@ public sealed partial class ChatViewModel : ObservableObject
         public IReadOnlyList<ArtifactRefChip>? ArtifactRefs { get; init; }
         public string? FinishReason { get; init; }
         public string? RoutesModelKey { get; init; }
+        public string? RoutesModelName { get; init; }
         public ChatRequestError? RequestError { get; init; }
         public JsonObject? Subagents { get; init; }
         public string? StreamRunId { get; init; }
@@ -1235,11 +1260,11 @@ public sealed partial class ChatViewModel : ObservableObject
         {
             ParentMessageId = Messages.LastOrDefault()?.MessageId,
             IsStreaming = true,
-            ModelLabel = ActiveModel?.DisplayName,
+            ModelLabel = MessageModelLabel(ActiveProvider, ActiveModel),
             ProviderLabel = ActiveProvider?.DisplayName,
-            PersonaId = CurrentMode.IsLocalAgent() ? ActivePersonaId : null,
-            PersonaName = CurrentMode.IsLocalAgent() ? ActivePersona?.Name : null,
-            PersonaAvatar = CurrentMode.IsLocalAgent() ? ActivePersona?.Avatar : null,
+            PersonaId = IsRoleChat ? ActivePersonaId : null,
+            PersonaName = IsRoleChat ? ActivePersona?.Name : null,
+            PersonaAvatar = IsRoleChat ? ActivePersona?.Avatar : null,
             AutoCollapseThinkingOnComplete = AutoCollapseThinking
         };
         vm.StartPending(IsRoutesModel(ActiveModel));
@@ -1501,6 +1526,7 @@ public sealed partial class ChatViewModel : ObservableObject
             ["stopped"] = attempt.WasStopped ? true : (JsonNode?)null
         };
         if (!string.IsNullOrWhiteSpace(attempt.RoutesModelKey)) result["routed_model_key"] = attempt.RoutesModelKey;
+        if (!string.IsNullOrWhiteSpace(attempt.RoutesModelName)) result["routed_model"] = attempt.RoutesModelName;
         if (attempt.Subagents is not null) result["subagents"] = attempt.Subagents.DeepClone();
         if (attempt.Error is not null) result["error"] = JsonSerializer.SerializeToNode(attempt.Error, MessageMetaJson);
         if (attempt.FinishReason is { Length: > 0 } finish && finish != "stop")
@@ -1570,7 +1596,7 @@ public sealed partial class ChatViewModel : ObservableObject
             Pinned: false,
             DeletedAt: null,
             SystemPrompt: ConversationSystemPrompt,
-            PersonaId: ActivePersonaId,
+            PersonaId: IsExternalAgent ? null : ActivePersonaId,
             SystemPromptMode: SystemPromptMode == "append" ? "append" : null)
         {
             RoleContextJson = RoleJson.Serialize(RoleContext),
@@ -1578,7 +1604,8 @@ public sealed partial class ChatViewModel : ObservableObject
         });
         ConversationTitle = title;
         ConversationTouched?.Invoke(this, new ConversationTouchedEventArgs(
-            ConversationId!, title, DateTimeOffset.FromUnixTimeMilliseconds(now), ActiveProvider?.Id, ActivePersona?.Name));
+            ConversationId!, title, DateTimeOffset.FromUnixTimeMilliseconds(now), ActiveProvider?.Id,
+            IsExternalAgent ? ActiveProvider?.DisplayName : ActivePersona?.Name));
     }
 
     private void TouchConversation()
@@ -1600,7 +1627,8 @@ public sealed partial class ChatViewModel : ObservableObject
         });
         ConversationTitle = title;
         ConversationTouched?.Invoke(this, new ConversationTouchedEventArgs(
-            ConversationId!, title, DateTimeOffset.FromUnixTimeMilliseconds(now), ActiveProvider?.Id, ActivePersona?.Name));
+            ConversationId!, title, DateTimeOffset.FromUnixTimeMilliseconds(now), ActiveProvider?.Id,
+            IsExternalAgent ? ActiveProvider?.DisplayName : ActivePersona?.Name));
     }
 
     private void TouchConversation(string conversationId)
@@ -1678,31 +1706,6 @@ public sealed partial class ChatViewModel : ObservableObject
     private static bool HasSavedModel(ConversationRow row) =>
         !string.IsNullOrWhiteSpace(row.ProviderId)
         && !string.IsNullOrWhiteSpace(row.ModelId);
-
-    private ConversationProviderFamily? GetCurrentConversationProviderFamily()
-    {
-        if (_conversationRepo is null || string.IsNullOrWhiteSpace(ConversationId))
-            return null;
-
-        var row = _conversationRepo.Get(ConversationId);
-        return GetProviderFamily(row?.ProviderId);
-    }
-
-    private static ConversationProviderFamily? GetProviderFamily(string? providerId)
-    {
-        if (string.IsNullOrWhiteSpace(providerId)) return null;
-        // Chat (proxy) is its own family; local-tools (Work) and BYOK share the
-        // local-agent family so a conversation can move freely between them.
-        return string.Equals(providerId, MolaGptProviderIds.Proxy, StringComparison.OrdinalIgnoreCase)
-            ? ConversationProviderFamily.Chat
-            : ConversationProviderFamily.Agent;
-    }
-
-    private enum ConversationProviderFamily
-    {
-        Chat,
-        Agent
-    }
 
     private void UpdateLatestAssistantFlags()
     {
@@ -1996,7 +1999,8 @@ public sealed partial class ChatViewModel : ObservableObject
                 item.TryGetProperty("subagents", out var sa) ? Core.Chat.ServerSubagents.Finish(JsonNode.Parse(sa.GetRawText())!.AsObject()) : null,
                 item.TryGetProperty("error", out var error) && error.ValueKind == JsonValueKind.Object
                     ? error.Deserialize<ChatRequestError>() : null,
-                RoutesModelKey: ReadString(item, "routed_model_key")));
+                RoutesModelKey: ReadString(item, "routed_model_key"),
+                RoutesModelName: ReadString(item, "routed_model")));
         }
 
         var current = ReadInt(retry, "current") ?? Math.Max(0, attempts.Count - 1);
@@ -2238,10 +2242,13 @@ public sealed partial class ChatViewModel : ObservableObject
 
     partial void OnActiveProviderChanged(IChatProvider? value)
     {
+        OnPropertyChanged(nameof(IsExternalAgent));
+        OnPropertyChanged(nameof(CanBranch));
         OnPropertyChanged(nameof(CanEditHistory));
         OnPropertyChanged(nameof(IsRoleChat));
         RefreshInteractionMode();
         OnPropertyChanged(nameof(ActiveProviderLabel));
+        OnPropertyChanged(nameof(ActiveModelLabel));
     }
 
     partial void OnActiveModelChanged(ProviderModel? value)

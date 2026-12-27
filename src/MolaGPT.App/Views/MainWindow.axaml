@@ -73,19 +73,46 @@
               ClipToBounds="True">
         <Grid>
           <Grid IsVisible="{Binding !IsImageWorkbenchVisible}">
-            <!-- Transcript fills the card; the composer floats over it. -->
             <views:TranscriptView Name="PART_Transcript" />
             <views:SlidesHomeView Name="PART_SlidesHome" IsVisible="False" />
-            <StackPanel Name="PART_ComposerOverlay" MaxWidth="{DynamicResource Size.Chat.MaxWidth}"
-                        VerticalAlignment="Bottom" Margin="40,0,40,24">
-              <StackPanel Orientation="Horizontal" Spacing="8" Margin="10,0,0,5"
-                          IsVisible="{Binding HasAccountSecurityStatus}">
-                <TextBlock Text="{Binding AccountSecurityStatus}" VerticalAlignment="Center"
-                           Foreground="{DynamicResource Brush.Text.Secondary}" FontSize="12" />
-                <Button Padding="8,3" Content="查看详情" Click="OnAccountSecurityClick" />
+            <ScrollViewer Name="PART_ComposerOverlay" Classes.start="{Binding Composer.IsStartPage}"
+                          HorizontalScrollBarVisibility="Disabled">
+              <StackPanel>
+                <!-- One height for every title, so the composer stays put when the mode,
+                     engine or project changes. -->
+                <Panel IsVisible="{Binding Composer.IsStartPage}" Height="92" Margin="6,8,6,18">
+                  <StackPanel VerticalAlignment="Bottom" Spacing="12">
+                    <StackPanel Orientation="Horizontal" Spacing="12">
+                      <Image Width="34" Height="34" RenderOptions.BitmapInterpolationMode="HighQuality"
+                             Source="{Binding Chat.ActiveProvider.Id, Converter={x:Static views:WorkEnginePicker.IconConverter}}" />
+                      <TextBlock Text="时刻准备着。" FontSize="24" FontWeight="SemiBold" VerticalAlignment="Center" />
+                    </StackPanel>
+                    <Button Name="PART_ProjectPath" Classes="projecttitle" IsVisible="{Binding Composer.IsProjectVisible}"
+                            ToolTip.Tip="{Binding Chat.ActiveProject.FolderLines, TargetNullValue=选择项目}">
+                      <Grid ColumnDefinitions="Auto,Auto,Auto,*">
+                        <TextBlock Classes="icon muted" Text="&#xE8B7;" FontSize="13" VerticalAlignment="Center" Margin="0,0,7,0" />
+                        <TextBlock Grid.Column="1" Text="{Binding Chat.ActiveProject.Name, TargetNullValue=选择项目, FallbackValue=选择项目}"
+                                   MaxWidth="300" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" FontSize="13" />
+                        <TextBlock Grid.Column="2" Classes="icon muted" Text="&#xE70D;" FontSize="9" Margin="6,0,0,0" VerticalAlignment="Center" />
+                        <TextBlock Grid.Column="3" Text="{Binding Chat.ActiveProject.Path}" Margin="10,0,0,0"
+                                   IsVisible="{Binding Chat.ActiveProject, Converter={x:Static ObjectConverters.IsNotNull}}"
+                                   TextTrimming="PathSegmentEllipsis" TextWrapping="NoWrap" FontSize="13" Classes="muted" />
+                      </Grid>
+                    </Button>
+                  </StackPanel>
+                </Panel>
+                <StackPanel Orientation="Horizontal" Spacing="8" Margin="10,0,0,5"
+                            IsVisible="{Binding HasAccountSecurityStatus}">
+                  <TextBlock Text="{Binding AccountSecurityStatus}" VerticalAlignment="Center"
+                             Foreground="{DynamicResource Brush.Text.Secondary}" FontSize="12" />
+                  <Button Padding="8,3" Content="查看详情" Click="OnAccountSecurityClick" />
+                </StackPanel>
+                <views:ComposerView Name="PART_Composer" />
+                <Panel IsVisible="{Binding Composer.IsStartPage}" Margin="0,22,0,0">
+                  <views:AgentStartView Name="PART_AgentStart" DataContext="{Binding Composer}" />
+                </Panel>
               </StackPanel>
-              <views:ComposerView Name="PART_Composer" />
-            </StackPanel>
+            </ScrollViewer>
           </Grid>
           <ContentControl Name="PART_ImageWorkbenchHost"
                           Margin="0,68,0,0"
@@ -94,82 +121,83 @@
         </Grid>
       </Border>
 
-      <!-- A slim tab riding the chat card's right edge, exactly where the WPF
-           build put it. It shares the chat column rather than owning one: as its
-           own column it shifted the whole layout, and it kept a 36px gutter even
-           with the panel closed. -->
-      <Button Grid.Column="2" Name="PART_ArtifactHandle"
-              ZIndex="50"
-              Width="22" Height="64" Margin="0,0,14,0"
-              HorizontalAlignment="Right" VerticalAlignment="Center" Padding="0"
-              Classes="artifacthandle"
-              IsVisible="{Binding IsArtifactHandleVisible}"
-              Command="{Binding ToggleArtifactPanelCommand}"
-               ToolTip.Tip="侧边栏" AutomationProperties.Name="侧边栏">
-        <Panel>
-          <!-- Closed → points left, "pull it out". Open → points right, "push
-               it back". These were the wrong way round, so the arrow described
-               the state it was in rather than the action it would perform. -->
-          <TextBlock Classes="icon" Text="&#xE76B;" FontSize="12"
-                     IsVisible="{Binding !ArtifactPanelVisible}" />
-          <TextBlock Classes="icon" Text="&#xE76C;" FontSize="12"
-                     IsVisible="{Binding ArtifactPanelVisible}" />
+      <StackPanel Grid.Column="2" ZIndex="50" Margin="0,0,12,0" Spacing="7" KeyDown="OnDrawerKeyDown"
+                  HorizontalAlignment="Right" VerticalAlignment="Center"
+                  IsVisible="{Binding IsArtifactHandleVisible}">
+        <Button Name="PART_ArtifactHandle" Classes="artifacthandle"
+                Classes.active="{Binding ArtifactsOpen}" Classes.inactive="{Binding SubagentsOpen}"
+                IsVisible="{Binding Chat.HasArtifacts}" Command="{Binding ToggleArtifactPanelCommand}" CommandParameter="files"
+                ToolTip.Tip="交付物" AutomationProperties.Name="交付物">
+          <StackPanel Spacing="4">
+            <Path Width="18" Height="18" Stretch="Uniform" HorizontalAlignment="Center"
+                  Stroke="{Binding $parent[Button].Foreground}" StrokeThickness="1.4" StrokeJoin="Round"
+                  Data="M12 2.5 21 7v10l-9 4.5L3 17V7zM3 7l9 4.5L21 7M12 11.5v10M7.5 4.8l9 4.5"/>
+            <TextBlock Text="{Binding Chat.ArtifactCount}" Classes="handlecount" />
+          </StackPanel>
+        </Button>
+        <Panel IsVisible="{Binding Chat.HasSubagents}">
+          <Button Name="PART_SubagentHandle" Classes="artifacthandle"
+                  Classes.active="{Binding SubagentsOpen}" Classes.inactive="{Binding ArtifactsOpen}"
+                  Command="{Binding ToggleArtifactPanelCommand}" CommandParameter="agents"
+                  ToolTip.Tip="子代理" AutomationProperties.Name="子代理">
+            <StackPanel Spacing="4">
+              <Path Width="18" Height="18" Stretch="Uniform" HorizontalAlignment="Center"
+                    Stroke="{Binding $parent[Button].Foreground}" StrokeThickness="1.4" StrokeLineCap="Round"
+                    Data="M15 20v-1.6a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4V20M12 7.5a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0M16 4.4a3.5 3.5 0 0 1 0 6.5M18 14.6a4 4 0 0 1 4 4V20"/>
+              <TextBlock Text="{Binding Chat.SubagentCount}" Classes="handlecount" />
+            </StackPanel>
+          </Button>
+          <Border Width="11" Height="11" Margin="0,-2,-2,0" CornerRadius="6" IsHitTestVisible="False"
+                  Background="{DynamicResource Brush.Success}" BorderBrush="{DynamicResource Brush.Bg.Primary}"
+                  BorderThickness="2" HorizontalAlignment="Right" VerticalAlignment="Top"
+                  IsVisible="{Binding Chat.HasRunningSubagents}" />
         </Panel>
-      </Button>
+      </StackPanel>
 
       <Border Grid.Column="3" Name="PART_ArtifactGap" Width="0"
               Background="Transparent" Cursor="SizeWestEast"
               PointerPressed="OnArtifactResizePressed"
               PointerMoved="OnArtifactResizeMoved"
               PointerReleased="OnArtifactResizeReleased">
-        <Border Width="2" Height="44" CornerRadius="{DynamicResource Radius.Pill}"
+        <Border Name="PART_ResizeGrip" Width="2" Height="44" CornerRadius="{DynamicResource Radius.Pill}"
                 Background="{DynamicResource Brush.Border.Strong}"
                 HorizontalAlignment="Center" VerticalAlignment="Center"
-                IsVisible="{Binding ArtifactCanvasVisible}" />
+                IsVisible="False" />
       </Border>
 
-      <Border Grid.Column="4" Name="PART_ArtifactCard"
+      <Border Grid.Column="4" Name="PART_ArtifactCard" KeyDown="OnDrawerKeyDown"
               r:MarkdownImageView.ProjectFolders="{Binding Chat.ActiveProject.Folders}"
               Width="0"
               Background="{DynamicResource Brush.Bg.Primary}"
               BorderBrush="{DynamicResource Brush.Border.Subtle}"
               BorderThickness="1" CornerRadius="{DynamicResource Radius.Xxl}"
               ClipToBounds="True">
-        <Grid Margin="16,14,14,14" RowDefinitions="Auto,Auto,*">
-          <!-- Header: what this is, how many, and the list / canvas switch. -->
-          <Grid Grid.Row="0" ColumnDefinitions="*,Auto,Auto,Auto" Margin="2,0,0,12">
-            <StackPanel VerticalAlignment="Center" Spacing="2" IsVisible="{Binding IsArtifactPanelSelected}">
-              <TextBlock Text="交付物" FontWeight="SemiBold"
-                         FontSize="{DynamicResource Font.Size.Heading}"
-                         TextWrapping="NoWrap" />
-              <TextBlock Text="{Binding Chat.ArtifactCount, StringFormat='{}{0} 项'}"
-                         Classes="muted"
-                         FontSize="{DynamicResource Font.Size.XSmall}"
-                         TextWrapping="NoWrap"
-                         IsVisible="{Binding Chat.HasArtifacts}" />
-            </StackPanel>
-            <StackPanel VerticalAlignment="Center" Spacing="2" IsVisible="{Binding SubagentPanelSelected}">
-              <TextBlock Text="子 Agent" FontWeight="SemiBold"
+        <Grid Margin="16,14,14,14" RowDefinitions="Auto,*">
+          <Grid ColumnDefinitions="*,Auto,Auto,Auto" Margin="2,0,0,12" IsVisible="{Binding !IsArtifactPreviewVisible}">
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Spacing="9" IsVisible="{Binding IsArtifactPanelSelected}">
+              <TextBlock Text="交付物" FontWeight="SemiBold" VerticalAlignment="Center"
                          FontSize="{DynamicResource Font.Size.Heading}" />
-              <TextBlock Text="{Binding Chat.SubagentCount, StringFormat='{}{0} 个'}"
-                         Classes="muted" FontSize="{DynamicResource Font.Size.XSmall}" />
+              <Border Classes="artifactbadge" CornerRadius="{DynamicResource Radius.Sm}" Padding="7,2" VerticalAlignment="Center">
+                <TextBlock Text="{Binding Chat.ArtifactCount}" Classes="muted" FontSize="12" />
+              </Border>
             </StackPanel>
-            <Border Grid.Column="1" Classes="artifacttabs" VerticalAlignment="Center" Margin="8,0,6,0"
-                     IsVisible="{Binding IsArtifactPanelSelected}">
-              <Panel>
-                <Border Name="PART_ArtifactViewThumb" Classes="artifactthumb"
-                        HorizontalAlignment="Left" VerticalAlignment="Stretch"
-                        IsVisible="False" IsHitTestVisible="False" />
-                <StackPanel Orientation="Horizontal">
-                  <ToggleButton Name="PART_ArtifactListTab" Classes="artifacttab" Content="列表"
-                                Command="{Binding ShowArtifactListCommand}"
-                                IsChecked="{Binding !ArtifactCanvasVisible, Mode=OneWay}" />
-                  <ToggleButton Name="PART_ArtifactCanvasTab" Classes="artifacttab" Content="画布"
-                                Command="{Binding ShowArtifactCanvasCommand}"
-                                IsChecked="{Binding ArtifactCanvasVisible, Mode=OneWay}" />
-                </StackPanel>
-              </Panel>
-            </Border>
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Spacing="9" IsVisible="{Binding SubagentPanelSelected}">
+              <TextBlock Text="子代理" FontWeight="SemiBold" VerticalAlignment="Center"
+                         FontSize="{DynamicResource Font.Size.Heading}" />
+              <Border Classes="artifactbadge" CornerRadius="{DynamicResource Radius.Sm}" Padding="7,2" VerticalAlignment="Center">
+                <TextBlock Text="{Binding Chat.SubagentCount}" Classes="muted" FontSize="12" />
+              </Border>
+            </StackPanel>
+            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="2" IsVisible="{Binding IsSubagentDetailVisible}">
+              <StackPanel Orientation="Horizontal" IsVisible="{Binding Chat.HasMultipleSubagents}">
+                <Button Classes="headericon" ToolTip.Tip="上一个子代理" Command="{Binding StepSubagentCommand}" CommandParameter="previous">
+                  <TextBlock Classes="icon" Text="&#xE76B;" />
+                </Button>
+                <Button Classes="headericon" ToolTip.Tip="下一个子代理" Command="{Binding StepSubagentCommand}" CommandParameter="next">
+                  <TextBlock Classes="icon" Text="&#xE76C;" />
+                </Button>
+              </StackPanel>
+            </StackPanel>
             <Button Grid.Column="2" Classes="headericon" VerticalAlignment="Center"
                     Command="{Binding OpenWorkspaceFolderCommand}"
                     IsVisible="{Binding CanOpenWorkspaceFolder}"
@@ -183,25 +211,7 @@
             </Button>
           </Grid>
 
-          <Border Grid.Row="1" Classes="artifacttabs" HorizontalAlignment="Left"
-                  Margin="0,0,0,12" IsVisible="{Binding Chat.HasSubagents}">
-            <Panel>
-              <Border Name="PART_ArtifactSectionThumb" Classes="artifactthumb"
-                      HorizontalAlignment="Left" VerticalAlignment="Stretch"
-                      IsVisible="False" IsHitTestVisible="False" />
-              <StackPanel Orientation="Horizontal">
-                <ToggleButton Name="PART_SectionArtifactsTab" Classes="artifacttab" Content="交付物"
-                              Command="{Binding ShowArtifactListCommand}"
-                              IsVisible="{Binding Chat.HasArtifacts}"
-                              IsChecked="{Binding IsArtifactPanelSelected, Mode=OneWay}" />
-                <ToggleButton Name="PART_SectionSubagentsTab" Classes="artifacttab" Content="子 Agent"
-                              Command="{Binding ShowSubagentListCommand}"
-                              IsChecked="{Binding SubagentPanelSelected, Mode=OneWay}" />
-              </StackPanel>
-            </Panel>
-          </Border>
-
-          <Grid Grid.Row="2" IsVisible="{Binding IsArtifactPanelSelected}">
+          <Grid Grid.Row="1" IsVisible="{Binding IsArtifactPanelSelected}">
           <!-- list -->
           <Grid IsVisible="{Binding !ArtifactCanvasVisible}">
             <TextBlock Text="暂无交付物" Classes="muted"
@@ -235,9 +245,9 @@
                           <!-- NoWrap is load-bearing: the app-wide TextBlock style
                                sets TextWrapping=Wrap, so TextTrimming never got a
                                chance and long names broke across two lines. -->
-                          <TextBlock Text="{Binding FileName}" FontSize="12"
+                          <TextBlock Text="{Binding FileName}" FontSize="14" FontWeight="Medium" Foreground="{DynamicResource Brush.Text.Primary}"
                                      TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
-                          <TextBlock Text="{Binding ListSubtitle}" Classes="muted" FontSize="11"
+                          <TextBlock Text="{Binding ListSubtitle}" Classes="muted" FontSize="12"
                                      TextWrapping="NoWrap" Margin="0,2,0,0" />
                         </StackPanel>
                       </Grid>
@@ -250,23 +260,23 @@
 
           <!-- canvas -->
           <Grid IsVisible="{Binding ArtifactCanvasVisible}" RowDefinitions="Auto,*">
-            <Grid Grid.Row="0" ColumnDefinitions="Auto,*,Auto" Margin="0,0,0,10">
-              <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
-                <Button Classes="headericon" Command="{Binding SelectPreviousArtifactCommand}" ToolTip.Tip="上一项">
-                  <TextBlock Classes="icon" Text="&#xE76B;" />
-                </Button>
-                <Button Classes="headericon" Command="{Binding SelectNextArtifactCommand}" ToolTip.Tip="下一项">
-                  <TextBlock Classes="icon" Text="&#xE76C;" />
-                </Button>
-              </StackPanel>
-              <StackPanel Grid.Column="1" Spacing="2" Margin="8,0" VerticalAlignment="Center">
-                <TextBlock Text="{Binding SelectedArtifact.FileName}" FontSize="13" FontWeight="SemiBold"
+            <Grid ColumnDefinitions="Auto,Auto,*,Auto" Margin="-6,0,-4,14">
+              <Button Classes="inlineaction" Command="{Binding ShowArtifactListCommand}" VerticalAlignment="Center"
+                      ToolTip.Tip="返回交付物列表" AutomationProperties.Name="返回交付物列表">
+                <TextBlock Classes="icon" Text="&#xE76B;" />
+              </Button>
+              <Border Grid.Column="1" Classes="artifactbadge" Classes.csv="{Binding SelectedArtifact.IsTable}" Width="30" Height="34" Margin="4,0,0,0"
+                      VerticalAlignment="Center" CornerRadius="{DynamicResource Radius.Sm}">
+                <TextBlock Classes="icon" Text="{Binding SelectedArtifact.FileIcon}" FontSize="17"
+                           VerticalAlignment="Center" HorizontalAlignment="Center" />
+              </Border>
+              <StackPanel Grid.Column="2" Spacing="2" Margin="8,0" VerticalAlignment="Center"
+                          ToolTip.Tip="{Binding SelectedArtifact.FileName}">
+                <TextBlock Text="{Binding SelectedArtifact.FileName}" FontSize="14" FontWeight="SemiBold"
                            TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
-                <StackPanel Orientation="Horizontal" Spacing="6">
-                  <TextBlock Text="{Binding SelectedArtifact.Extension}" Classes="artifactkind" VerticalAlignment="Center" />
-                  <TextBlock Text="{Binding SelectedArtifact.SizeLabel}" Classes="muted" FontSize="11" VerticalAlignment="Center" />
+                <Grid ColumnDefinitions="Auto,*">
                   <!-- Versions: every revision that kept the same file name. -->
-                  <StackPanel Orientation="Horizontal" Spacing="0" VerticalAlignment="Center"
+                  <StackPanel Orientation="Horizontal" Spacing="0" Margin="0,0,6,0" VerticalAlignment="Center"
                               IsVisible="{Binding SelectedArtifact.HasVersions}">
                     <Button Classes="versionstep" Command="{Binding SelectPreviousVersionCommand}"
                             IsEnabled="{Binding SelectedArtifact.CanSelectPreviousVersion}" ToolTip.Tip="上一版">
@@ -279,58 +289,53 @@
                       <TextBlock Classes="icon" Text="&#xE76C;" FontSize="9" />
                     </Button>
                   </StackPanel>
-                </StackPanel>
+                  <TextBlock Grid.Column="1" Text="{Binding SelectedArtifact.PreviewSubtitle}" Classes="muted" FontSize="12"
+                             TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                </Grid>
               </StackPanel>
-              <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
-                <Button Classes="headericon" Command="{Binding ReviseArtifactCommand}"
-                        CommandParameter="{Binding SelectedArtifact}"
-                        IsVisible="{Binding CanReviseSelectedArtifact}" ToolTip.Tip="基于此修改">
-                  <TextBlock Classes="icon" Text="&#xE70F;" />
+              <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
+                <Button Name="PART_SaveArtifact" Classes="inlineaction" Click="OnSaveArtifact" ToolTip.Tip="另存为"
+                        AutomationProperties.Name="另存为" IsEnabled="{Binding SelectedArtifact.IsComplete}">
+                  <TextBlock Classes="icon" Text="&#xE896;" />
                 </Button>
-                <Button Classes="headericon" Command="{Binding ToggleArtifactSourceModeCommand}" AutomationProperties.Name="源码 / 预览"
-                        IsVisible="{Binding CanShowSelectedArtifactSource}" ToolTip.Tip="源码 / 预览">
-                  <Panel>
-                    <TextBlock Classes="icon" Text="&#xE943;" IsVisible="{Binding !ArtifactSourceMode}" />
-                    <TextBlock Classes="icon" Text="&#xE7B3;" IsVisible="{Binding ArtifactSourceMode}" />
-                  </Panel>
+                <Button Name="PART_ArtifactMore" Classes="inlineaction" ToolTip.Tip="更多" AutomationProperties.Name="更多">
+                  <TextBlock Classes="icon" Text="&#xE712;" />
+                  <Button.Flyout>
+                    <MenuFlyout Placement="BottomEdgeAlignedRight">
+                      <MenuItem Header="基于此修改" IsVisible="{Binding CanReviseSelectedArtifact}" Command="{Binding ReviseArtifactCommand}" />
+                      <MenuItem Header="{Binding ArtifactSourceAction}" IsVisible="{Binding CanShowSelectedArtifactSource}"
+                                Command="{Binding ToggleArtifactSourceModeCommand}" />
+                      <MenuItem Header="复制源码" IsVisible="{Binding CanCopySelectedArtifact}" Command="{Binding CopyArtifactCommand}" />
+                      <MenuItem Header="在资源管理器中显示" IsVisible="{Binding CanRevealSelectedArtifact}"
+                                Command="{Binding RevealArtifactCommand}" CommandParameter="{Binding SelectedArtifact}" />
+                      <MenuItem Header="放大预览" IsVisible="{Binding !ArtifactCanvasMaximized}" Command="{Binding ToggleArtifactCanvasMaximizedCommand}" />
+                      <MenuItem Header="还原预览" IsVisible="{Binding ArtifactCanvasMaximized}" Command="{Binding ToggleArtifactCanvasMaximizedCommand}" />
+                    </MenuFlyout>
+                  </Button.Flyout>
                 </Button>
-                <Button Classes="headericon" Command="{Binding CopyArtifactCommand}"
-                        CommandParameter="{Binding SelectedArtifact}"
-                        IsVisible="{Binding CanCopySelectedArtifact}" ToolTip.Tip="复制源码">
-                  <TextBlock Classes="icon" Text="&#xE8C8;" />
-                </Button>
-                <Button Classes="headericon" Command="{Binding RevealArtifactCommand}"
-                        CommandParameter="{Binding SelectedArtifact}"
-                        IsVisible="{Binding CanRevealSelectedArtifact}" ToolTip.Tip="在资源管理器中显示">
-                  <TextBlock Classes="icon" Text="&#xE838;" />
-                </Button>
-                <Button Classes="headericon" Command="{Binding ToggleArtifactCanvasMaximizedCommand}"
-                        ToolTip.Tip="放大或还原">
-                  <Panel>
-                    <TextBlock Classes="icon" Text="&#xE740;" IsVisible="{Binding !ArtifactCanvasMaximized}" />
-                    <TextBlock Classes="icon" Text="&#xE73F;" IsVisible="{Binding ArtifactCanvasMaximized}" />
-                  </Panel>
+                <Button Classes="inlineaction" Command="{Binding ToggleArtifactPanelCommand}" ToolTip.Tip="收起侧栏" AutomationProperties.Name="收起侧栏">
+                  <TextBlock Classes="icon" Text="&#xE8BB;" />
                 </Button>
               </StackPanel>
             </Grid>
-            <Border Grid.Row="1" Classes="artifactcanvasbody">
-              <views:ArtifactCanvasBodyHost Name="PART_ArtifactCanvas" Main="{Binding}" />
+            <Border Grid.Row="1" Classes="artifactcanvasbody" Classes.csv="{Binding SelectedArtifact.IsTable}" Classes.source="{Binding ArtifactSourceMode}">
+              <views:ArtifactCanvasBodyHost Name="PART_ArtifactCanvas" Main="{Binding}" IsVisible="{Binding ArtifactsOpen}" />
             </Border>
           </Grid>
           </Grid>
 
-          <Grid Grid.Row="2" IsVisible="{Binding SubagentPanelSelected}">
+          <Grid Grid.Row="1" IsVisible="{Binding SubagentPanelSelected}">
             <ScrollViewer IsVisible="{Binding IsSubagentListVisible}"
                           VerticalScrollBarVisibility="Auto"
                           HorizontalScrollBarVisibility="Disabled">
               <ItemsControl ItemsSource="{Binding Chat.Subagents}">
                 <ItemsControl.ItemTemplate>
                   <DataTemplate x:DataType="vm:SubagentViewModel">
-                    <Button Classes="artifactrow" Tag="{Binding}" Click="OnSubagentClick">
-                      <StackPanel Spacing="4">
+                    <Button Classes="artifactrow" Tag="{Binding}" Click="OnSubagentClick" Padding="12,10" ToolTip.Tip="{Binding Label}">
+                      <StackPanel Spacing="5">
                         <Grid ColumnDefinitions="*,Auto">
-                          <TextBlock Text="{Binding Label}" FontSize="13" FontWeight="SemiBold"
-                                     TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
+                          <TextBlock Text="{Binding Label}" FontSize="14" FontWeight="SemiBold" Foreground="{DynamicResource Brush.Text.Primary}"
+                                     TextWrapping="Wrap" MaxLines="2" TextTrimming="CharacterEllipsis" />
                           <Border Grid.Column="1" Classes="taskstatus" Margin="8,0,0,0"
                                   Classes.done="{Binding IsCompleted}" Classes.failed="{Binding IsFailed}">
                             <StackPanel Orientation="Horizontal" Spacing="5">
@@ -342,7 +347,7 @@
                             </StackPanel>
                           </Border>
                         </Grid>
-                        <TextBlock Text="{Binding Subtitle}" Classes="muted" FontSize="11"
+                        <TextBlock Text="{Binding Subtitle}" Classes="muted" FontSize="12"
                                    TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
                         <TextBlock Text="{Binding CurrentAction}" Classes="muted" FontSize="11"
                                    TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
@@ -358,12 +363,12 @@
               <Grid Grid.Row="0" ColumnDefinitions="Auto,*,Auto" Margin="0,0,0,10">
                 <Button Grid.Column="0" Classes="headericon" Command="{Binding ShowSubagentListCommand}"
                         ToolTip.Tip="返回列表">
-                  <TextBlock Classes="icon" Text="&#xE76B;" />
+                  <TextBlock Classes="icon" Text="&#xE8FD;" />
                 </Button>
                 <StackPanel Grid.Column="1" Margin="8,0" Spacing="2">
-                  <TextBlock Text="{Binding SelectedSubagent.Label}" FontSize="13" FontWeight="SemiBold"
-                             TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
-                  <StackPanel Orientation="Horizontal" Spacing="6">
+                  <TextBlock Text="{Binding SelectedSubagent.Label}" FontSize="14" FontWeight="SemiBold"
+                             TextWrapping="Wrap" MaxLines="2" ToolTip.Tip="{Binding SelectedSubagent.Label}" TextTrimming="CharacterEllipsis" />
+                  <Grid ColumnDefinitions="Auto,*" ColumnSpacing="8">
                     <Border Classes="taskstatus" Classes.done="{Binding SelectedSubagent.IsCompleted}"
                             Classes.failed="{Binding SelectedSubagent.IsFailed}">
                       <StackPanel Orientation="Horizontal" Spacing="5">
@@ -376,9 +381,9 @@
                         <TextBlock Text="{Binding SelectedSubagent.StatusText}" />
                       </StackPanel>
                     </Border>
-                    <TextBlock Text="{Binding SelectedSubagent.ElapsedText}" Classes="muted" FontSize="11"
-                               VerticalAlignment="Center" />
-                  </StackPanel>
+                    <TextBlock Grid.Column="1" Text="{Binding SelectedSubagent.Subtitle}" Classes="muted" FontSize="12"
+                               TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                  </Grid>
                 </StackPanel>
                 <Button Grid.Column="2" Classes="toolchip" Content="停止"
                         Command="{Binding SelectedSubagent.StopCommand}"
@@ -387,17 +392,23 @@
               <ScrollViewer Grid.Row="1" Name="PART_SubagentScroll"
                             VerticalScrollBarVisibility="Auto"
                             HorizontalScrollBarVisibility="Disabled">
-                <StackPanel>
+                <StackPanel Margin="2,4,10,0">
+                <r:RingSpinner IsVisible="{Binding SelectedSubagent.LoadingHistory}" Width="16" Height="16" Margin="0,6" />
+                <TextBlock Text="{Binding SelectedSubagent.HistoryError}" Classes="muted" TextWrapping="Wrap"
+                           IsVisible="{Binding SelectedSubagent.HistoryError, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
                 <ItemsControl ItemsSource="{Binding SelectedSubagent.Activity}">
                   <ItemsControl.ItemTemplate>
                     <DataTemplate x:DataType="vm:SubagentActivityViewModel">
                       <StackPanel Margin="0,0,0,12">
                         <Border Classes="artifactbadge" CornerRadius="{DynamicResource Radius.Sm}" Padding="9"
                                 IsVisible="{Binding IsTask}">
-                          <StackPanel Spacing="4">
-                            <TextBlock Text="任务" FontSize="11" FontWeight="SemiBold" />
-                            <TextBlock Text="{Binding TaskText}" FontSize="12" TextWrapping="Wrap" />
-                          </StackPanel>
+                          <Expander>
+                            <Expander.Header>
+                              <TextBlock Text="任务说明" FontSize="13" FontWeight="Medium" />
+                            </Expander.Header>
+                            <SelectableTextBlock Text="{Binding TaskText}" Margin="0,8,0,0"
+                                                 FontSize="13" LineHeight="21" TextWrapping="Wrap" />
+                          </Expander>
                         </Border>
                         <StackPanel IsVisible="{Binding IsThinking}" Spacing="4">
                           <TextBlock Text="思考" Classes="muted" FontSize="11" />
@@ -406,11 +417,11 @@
                           <r:MarkdownTextBlock Markdown="{Binding RenderedMarkdown}" FontSize="12"
                                                TextWrapping="Wrap" IsVisible="{Binding !Message.IsStreaming}" />
                         </StackPanel>
-                        <StackPanel IsVisible="{Binding IsText}">
-                          <SelectableTextBlock Text="{Binding Message.Content}" FontSize="13"
+                        <StackPanel IsVisible="{Binding IsText}" Spacing="6">
+                          <TextBlock Text="{Binding Label}" Classes="muted" FontSize="12" FontWeight="SemiBold" />
+                          <SelectableTextBlock Text="{Binding Message.Content}" FontSize="14" LineHeight="23"
                                                TextWrapping="Wrap" IsVisible="{Binding Message.IsStreaming}" />
-                          <r:MarkdownTextBlock Markdown="{Binding RenderedMarkdown}" FontSize="13"
-                                               TextWrapping="Wrap" IsVisible="{Binding !Message.IsStreaming}" />
+                          <r:MarkdownDocumentView Markdown="{Binding ReportMarkdown}" IsVisible="{Binding !Message.IsStreaming}" />
                         </StackPanel>
                         <Expander IsVisible="{Binding IsTool}">
                           <Expander.Header>
@@ -472,19 +483,56 @@
   </LayoutTransformControl>
 
   <Window.Styles>
+    <Style Selector="ScrollViewer#PART_ComposerOverlay">
+      <Setter Property="MaxWidth" Value="{DynamicResource Size.Chat.MaxWidth}" />
+      <Setter Property="VerticalAlignment" Value="Bottom" />
+      <Setter Property="Margin" Value="40,0,40,24" />
+      <Setter Property="VerticalScrollBarVisibility" Value="Disabled" />
+    </Style>
+    <Style Selector="ScrollViewer#PART_ComposerOverlay.start">
+      <!-- 16px of padding on each side, so the scroll bar clears the composer's border. -->
+      <Setter Property="MaxWidth" Value="792" />
+      <Setter Property="Padding" Value="16,0" />
+      <Setter Property="VerticalAlignment" Value="Stretch" />
+      <Setter Property="Margin" Value="16,72,16,24" />
+      <Setter Property="VerticalScrollBarVisibility" Value="Auto" />
+    </Style>
+    <Style Selector="Button.projecttitle">
+      <Setter Property="HorizontalAlignment" Value="Left" />
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="Padding" Value="2" />
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="MinHeight" Value="0" />
+    </Style>
     <Style Selector="Button.artifacthandle">
+      <Setter Property="Width" Value="34" />
+      <Setter Property="Height" Value="56" />
+      <Setter Property="Padding" Value="0" />
       <Setter Property="Background" Value="{DynamicResource Brush.Primary}" />
       <Setter Property="Foreground" Value="{DynamicResource Brush.Text.OnPrimary}" />
       <Setter Property="BorderThickness" Value="0" />
-      <Setter Property="CornerRadius" Value="{DynamicResource Radius.Sm}" />
+      <Setter Property="CornerRadius" Value="10" />
       <Setter Property="Cursor" Value="Hand" />
     </Style>
-    <!-- BoxShadow lives on Border, not Button, so it has to reach the template. -->
-    <Style Selector="Button.artifacthandle /template/ Border#PART_Root">
-      <Setter Property="BoxShadow" Value="0 0 8 0 #40000000" />
+    <Style Selector="Button.artifacthandle.active">
+      <Setter Property="Background" Value="{DynamicResource Brush.Primary.Active}" />
+    </Style>
+    <Style Selector="Button.artifacthandle.inactive">
+      <Setter Property="Background" Value="{DynamicResource Brush.Primary.Tint}" />
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Hover}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource Brush.Primary.Border}" />
+      <Setter Property="BorderThickness" Value="1" />
     </Style>
     <Style Selector="Button.artifacthandle:pointerover /template/ Border#PART_Root">
       <Setter Property="Background" Value="{DynamicResource Brush.Primary.Hover}" />
+    </Style>
+    <Style Selector="Button.artifacthandle:pointerover">
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Text.OnPrimary}" />
+    </Style>
+    <Style Selector="TextBlock.handlecount">
+      <Setter Property="FontSize" Value="12" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+      <Setter Property="HorizontalAlignment" Value="Center" />
     </Style>
 
     <Style Selector="Button.artifactrow">
@@ -503,32 +551,6 @@
     <Style Selector="Border.artifactbadge">
       <Setter Property="Background" Value="{DynamicResource Brush.Bg.Tertiary}" />
     </Style>
-    <Style Selector="Border.artifacttabs">
-      <Setter Property="Background" Value="{DynamicResource Brush.Bg.Tertiary}" />
-      <Setter Property="CornerRadius" Value="{DynamicResource Radius.Sm}" />
-      <Setter Property="Padding" Value="3" />
-    </Style>
-    <Style Selector="Border.artifactthumb">
-      <Setter Property="Background" Value="{DynamicResource Brush.Bg.Primary}" />
-      <Setter Property="CornerRadius" Value="{DynamicResource Radius.Xs}" />
-      <Setter Property="BoxShadow" Value="0 1 3 0 #16000000" />
-    </Style>
-    <Style Selector="ToggleButton.artifacttab">
-      <Setter Property="Background" Value="Transparent" />
-      <Setter Property="Padding" Value="10,0" />
-      <Setter Property="MinWidth" Value="44" />
-      <Setter Property="HorizontalContentAlignment" Value="Center" />
-      <Setter Property="VerticalContentAlignment" Value="Center" />
-      <Setter Property="BorderThickness" Value="0" />
-      <Setter Property="CornerRadius" Value="{DynamicResource Radius.Xs}" />
-      <Setter Property="Height" Value="26" />
-      <Setter Property="FontSize" Value="12" />
-      <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Secondary}" />
-    </Style>
-    <Style Selector="ToggleButton.artifacttab:checked">
-      <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Primary}" />
-      <Setter Property="FontWeight" Value="SemiBold" />
-    </Style>
     <Style Selector="Border.artifactcanvasbody">
       <Setter Property="Background" Value="{DynamicResource Brush.Bg.Secondary}" />
       <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border.Subtle}" />
@@ -536,10 +558,17 @@
       <Setter Property="CornerRadius" Value="{DynamicResource Radius.Md}" />
       <Setter Property="ClipToBounds" Value="True" />
     </Style>
-    <Style Selector="TextBlock.artifactkind">
-      <Setter Property="FontSize" Value="10" />
-      <Setter Property="FontWeight" Value="SemiBold" />
-      <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Secondary}" />
+    <Style Selector="Border.artifactbadge.csv">
+      <Setter Property="Background">
+        <SolidColorBrush Color="{DynamicResource Color.Success.Surface}" />
+      </Setter>
+    </Style>
+    <Style Selector="Border.artifactbadge.csv TextBlock.icon">
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Success.Foreground}" />
+    </Style>
+    <Style Selector="Border.artifactcanvasbody.csv:not(.source)">
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="Background" Value="Transparent" />
     </Style>
     <!-- Under the canvas, outside the web view (nothing can sit on top of
          it): what the page loaded, and a page error with its one action. -->
@@ -597,14 +626,42 @@
     <Style Selector="Border.artifacttableheader">
       <Setter Property="Background" Value="{DynamicResource Brush.Bg.Tertiary}" />
       <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
-      <Setter Property="BorderThickness" Value="0,0,1,1" />
       <Setter Property="Padding" Value="10,8" />
     </Style>
     <Style Selector="Border.artifacttablecell">
       <Setter Property="Background" Value="{DynamicResource Brush.Bg.Primary}" />
       <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
-      <Setter Property="BorderThickness" Value="0,0,1,1" />
       <Setter Property="Padding" Value="10,8" />
+    </Style>
+    <Style Selector="r|MarkdownDocumentView SelectableTextBlock.prose">
+      <Setter Property="FontSize" Value="14" />
+      <Setter Property="LineHeight" Value="23" />
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Primary}" />
+    </Style>
+    <Style Selector="r|MarkdownDocumentView r|MarkdownListView">
+      <Setter Property="FontSize" Value="14" />
+      <Setter Property="LineHeight" Value="23" />
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Primary}" />
+      <Setter Property="AccentBrush" Value="{DynamicResource Brush.Primary}" />
+      <Setter Property="CodeBackground" Value="{DynamicResource Brush.Bg.Tertiary}" />
+    </Style>
+    <Style Selector="r|MarkdownDocumentView SelectableTextBlock.prose, r|MarkdownDocumentView SelectableTextBlock.heading">
+      <Setter Property="TextWrapping" Value="Wrap" />
+    </Style>
+    <Style Selector="Border.reporttable">
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
+      <Setter Property="CornerRadius" Value="{DynamicResource Radius.Sm}" />
+      <Setter Property="ClipToBounds" Value="True" />
+    </Style>
+    <Style Selector="r|MarkdownDocumentView r|MarkdownTableView">
+      <Setter Property="FontSize" Value="13" />
+      <Setter Property="LineHeight" Value="21" />
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Primary}" />
+      <Setter Property="AccentBrush" Value="{DynamicResource Brush.Primary}" />
+      <Setter Property="CodeBackground" Value="{DynamicResource Brush.Bg.Tertiary}" />
+      <Setter Property="LineBrush" Value="{DynamicResource Brush.Border}" />
+      <Setter Property="HeaderBackground" Value="{DynamicResource Brush.Bg.Tertiary}" />
     </Style>
     <Style Selector="Border.artifactquote">
       <Setter Property="BorderBrush" Value="{DynamicResource Brush.Primary.Border}" />

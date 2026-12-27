@@ -448,7 +448,7 @@ public sealed class OutputLimitRow : TranscriptRow
 }
 
 /// <summary>Retry / copy / stats strip under a finished assistant message.</summary>
-public sealed class ActionRow : TranscriptRow
+public sealed partial class ActionRow : TranscriptRow
 {
     public ActionRow(MessageViewModel message) : base(message, message.RowKey() + ":actions") { }
 }
@@ -464,4 +464,48 @@ internal static class MessageRowKeys
         message.MessageId is { Length: > 0 } id
             ? id
             : "m" + message.GetHashCode().ToString("x8");
+}
+
+/// <summary>A dispatch stays in the transcript while the same tasks update in the sidebar.</summary>
+public sealed class SubagentRow(MessageViewModel message, string key, SubagentViewModel[] agents)
+    : TranscriptRow(message, message.RowKey() + ":agents:" + key), INotifyPropertyChanged
+{
+    public SubagentViewModel[] Agents { get; } = agents;
+    public string Title => Agents.Length == 1 ? Agents[0].Label : $"{Agents.Length} 个子代理";
+    public string State
+    {
+        get
+        {
+            if (Agents.Length == 1)
+            {
+                var agent = Agents[0];
+                return agent.ElapsedText is { Length: > 0 } time ? $"{agent.StatusText} · {time}" : agent.StatusText;
+            }
+            return string.Join(" · ", Agents.GroupBy(a => a.StatusText).Select(g => $"{g.Count()} 个{g.Key}"));
+        }
+    }
+
+    // Subscribe only while a virtualized row has bindings.
+    private PropertyChangedEventHandler? _changed;
+    public event PropertyChangedEventHandler? PropertyChanged
+    {
+        add
+        {
+            if (_changed is null) foreach (var agent in Agents) agent.PropertyChanged += Changed;
+            _changed += value;
+        }
+        remove
+        {
+            _changed -= value;
+            if (_changed is null) foreach (var agent in Agents) agent.PropertyChanged -= Changed;
+        }
+    }
+
+    private void Changed(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName == nameof(SubagentViewModel.Label)) _changed?.Invoke(this, new(nameof(Title)));
+        if (e.PropertyName == nameof(SubagentViewModel.StatusText) ||
+            (Agents.Length == 1 && e.PropertyName == nameof(SubagentViewModel.ElapsedText)))
+            _changed?.Invoke(this, new(nameof(State)));
+    }
 }

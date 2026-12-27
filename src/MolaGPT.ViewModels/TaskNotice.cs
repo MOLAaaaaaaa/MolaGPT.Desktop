@@ -75,12 +75,12 @@ public sealed partial record TaskNotice(string Id, string Status, string Label, 
         get
         {
             if (AgentMessage is not null)
-                return Count > 1 ? $"{Count} 条子 Agent 消息"
+                return Count > 1 ? $"{Count} 条子代理消息"
                     : string.IsNullOrWhiteSpace(AgentMessage)
-                        ? "子 Agent 发来消息"
+                        ? "子代理发来消息"
                         : $"{Label} · {AgentMessage.Replace('\n', ' ').Trim()}";
             var head = Count > 1 ? $"{Count} 个后台任务已结束"
-                : string.IsNullOrWhiteSpace(TaskAgentId) ? $"后台任务{StatusText}" : $"子 Agent{StatusText}";
+                : string.IsNullOrWhiteSpace(TaskAgentId) ? $"后台任务{StatusText}" : $"子代理{StatusText}";
             var parts = new List<string> { head };
             if (Count <= 1 && !string.IsNullOrWhiteSpace(Label)) parts.Add(Label);
             if (Count <= 1 && !string.IsNullOrWhiteSpace(Elapsed)) parts.Add(Elapsed);

@@ -1,6 +1,7 @@
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using MolaGPT.Core.Chat;
+using MolaGPT.Core.Chat.Agents.External;
 using MolaGPT.Core.Chat.Tasks;
 using MolaGPT.Core.Chat.Tools;
 using MolaGPT.Core.Models;
@@ -21,7 +22,9 @@ public sealed partial class MainViewModel : ObservableObject
     [ObservableProperty] private SettingsViewModel _settings;
     [ObservableProperty] private PersonaListViewModel _personas;
     [ObservableProperty] private bool _sidebarCollapsed;
-    [ObservableProperty] private bool _artifactPanelVisible;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ArtifactsOpen), nameof(SubagentsOpen))]
+    private bool _artifactPanelVisible;
     [ObservableProperty] private bool _isImageWorkbenchVisible;
     [ObservableProperty] private string _windowTitle = "MolaGPT";
     [ObservableProperty] private string _cloudSyncStatusKind = "Idle";
@@ -100,8 +103,10 @@ public sealed partial class MainViewModel : ObservableObject
         _chat.AutoCollapseThinking = _settings.AutoCollapseThinking;
         _chat.CodeFenceKinds = _settings.CodeFenceKinds;
 
-        _composer.UserQuestions.PendingChanged += id =>
-            _conversationList.SetAwaitingQuestion(id, _composer.UserQuestions.HasPending(id));
+        _composer.UserQuestions.PendingChanged += RefreshAwaiting;
+        _composer.Approvals.PendingChanged += RefreshAwaiting;
+        void RefreshAwaiting(string id) => _conversationList.SetAwaiting(id,
+            _composer.Approvals.HasPending(id) ? "待审批" : _composer.UserQuestions.HasPending(id) ? "待回答" : null);
 
         _conversationList.ConversationSelected += async (_, id) =>
         {
@@ -254,6 +259,14 @@ public sealed partial class MainViewModel : ObservableObject
         if (!string.IsNullOrWhiteSpace(branch.Draft)) Composer.Text = branch.Draft!;
     }
 
+    /// <summary>Opens a session started in the terminal as a conversation here.</summary>
+    public async Task ContinueAgentSessionAsync(ExternalAgentSession session)
+    {
+        if (Chat.ActiveProvider is not ExternalAgentProvider agent || Chat.ActiveProject is not { } project) return;
+        if (await Chat.ImportAgentSessionAsync(agent, project, session) is not { } imported) return;
+        ConversationList.SelectById(imported.Id);
+    }
+
     /// <summary>Takes the selection assistant's exchange into a conversation of its own,
     /// the selected text quoted in its first question. With nothing answered yet the
     /// selection only goes to the input box as a quote.</summary>
@@ -351,7 +364,8 @@ public sealed partial class MainViewModel : ObservableObject
     public bool IsArtifactPanelAvailable => Chat.HasArtifacts || Chat.HasSubagents;
 
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(IsArtifactPanelSelected))]
+    [NotifyPropertyChangedFor(nameof(IsArtifactPanelSelected), nameof(IsArtifactPreviewVisible))]
+    [NotifyPropertyChangedFor(nameof(ArtifactsOpen), nameof(SubagentsOpen))]
     [NotifyPropertyChangedFor(nameof(IsSubagentListVisible))]
     [NotifyPropertyChangedFor(nameof(IsSubagentDetailVisible))]
     private bool _subagentPanelSelected;
@@ -361,13 +375,28 @@ public sealed partial class MainViewModel : ObservableObject
     [NotifyPropertyChangedFor(nameof(IsSubagentDetailVisible))]
     private SubagentViewModel? _selectedSubagent;
 
+    partial void OnSelectedSubagentChanged(SubagentViewModel? oldValue, SubagentViewModel? newValue)
+    {
+        if (oldValue is not null) oldValue.PropertyChanged -= OnSubagentStatusChanged;
+        if (newValue?.ExternalChildId is not null) newValue.PropertyChanged += OnSubagentStatusChanged;
+    }
+
+    private void OnSubagentStatusChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName == nameof(SubagentViewModel.IsRunning) && SelectedSubagent is { IsRunning: false } agent)
+            Chat.InspectExternalChild(agent);
+    }
+
+    public bool ArtifactsOpen => ArtifactPanelVisible && !SubagentPanelSelected;
+    public bool SubagentsOpen => ArtifactPanelVisible && SubagentPanelSelected;
+    public bool IsArtifactPreviewVisible => IsArtifactPanelSelected && ArtifactCanvasVisible;
     public bool IsArtifactPanelSelected => !SubagentPanelSelected;
     public bool IsSubagentListVisible => SubagentPanelSelected && SelectedSubagent is null;
     public bool IsSubagentDetailVisible => SubagentPanelSelected && SelectedSubagent is not null;
 
     partial void OnSubagentPanelSelectedChanged(bool value)
     {
-        if (value) ArtifactCanvasVisible = false;
+        if (value) ArtifactCanvasMaximized = false;
     }
 
     /// <summary>Entry the canvas is showing.</summary>
@@ -386,7 +415,9 @@ public sealed partial class MainViewModel : ObservableObject
     public bool CanReviseSelectedArtifact => SelectedArtifact?.CanRevise == true;
 
     /// <summary>Canvas vs list on the shared right rail.</summary>
-    [ObservableProperty] private bool _artifactCanvasVisible;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsArtifactPreviewVisible))]
+    private bool _artifactCanvasVisible;
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsArtifactHandleVisible))]
@@ -395,7 +426,10 @@ public sealed partial class MainViewModel : ObservableObject
     public bool IsArtifactHandleVisible => IsArtifactPanelAvailable && !ArtifactCanvasMaximized;
 
     /// <summary>Peek source instead of the live render.</summary>
-    [ObservableProperty] private bool _artifactSourceMode;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ArtifactSourceAction))]
+    private bool _artifactSourceMode;
+    public string ArtifactSourceAction => ArtifactSourceMode ? "返回预览" : "查看源码";
 
     /// <summary>
     /// Where the selection came from, so it can be found again when its entry
@@ -435,6 +469,11 @@ public sealed partial class MainViewModel : ObservableObject
             OnPropertyChanged(nameof(IsArtifactPanelAvailable));
             OnPropertyChanged(nameof(IsArtifactHandleVisible));
             EnsureSelectionAlive();
+            if (!Chat.HasArtifacts)
+            {
+                if (Chat.HasSubagents) SubagentPanelSelected = true;
+                else ArtifactPanelVisible = false;
+            }
         };
         Chat.ArtifactWorkspace.LiveArtifactChanged += OnLiveArtifactChanged;
         Chat.Subagents.CollectionChanged += (_, _) =>
@@ -443,10 +482,12 @@ public sealed partial class MainViewModel : ObservableObject
             OnPropertyChanged(nameof(IsArtifactHandleVisible));
             if (SelectedSubagent is { } selected && !Chat.Subagents.Contains(selected))
                 SelectedSubagent = null;
+            if (Chat.HasSubagents && !Chat.HasArtifacts)
+                SubagentPanelSelected = true;
             if (!Chat.HasSubagents && SubagentPanelSelected)
             {
                 SubagentPanelSelected = false;
-                SelectedSubagent = null;
+                if (!Chat.HasArtifacts) ArtifactPanelVisible = false;
             }
         };
         Chat.TaskChanged += task =>
@@ -459,6 +500,7 @@ public sealed partial class MainViewModel : ObservableObject
         };
         Chat.SubagentInspectRequested += agentId =>
         {
+            if (agentId is null) { ShowSubagentList(); return; }
             var agent = Chat.Subagents.FirstOrDefault(item => item.Id == agentId);
             if (agent is not null) OpenSubagent(agent);
         };
@@ -499,7 +541,7 @@ public sealed partial class MainViewModel : ObservableObject
     /// </summary>
     private void OnLiveArtifactChanged(object? sender, LiveArtifactEventArgs e)
     {
-        if (!e.IsNewFence || _autoOpenDismissed || !Settings.CanvasAutoOpen) return;
+        if (!e.IsNewFence || _autoOpenDismissed || SubagentsOpen || !Settings.CanvasAutoOpen) return;
         if (e.Item.RenderKind is not (Presentation.Artifacts.ArtifactRenderKind.Html
             or Presentation.Artifacts.ArtifactRenderKind.Svg
             or Presentation.Artifacts.ArtifactRenderKind.Mermaid)) return;
@@ -527,11 +569,11 @@ public sealed partial class MainViewModel : ObservableObject
 
     public void OpenArtifact(ArtifactItemViewModel artifact, int versionIndex = -1)
     {
-        SubagentPanelSelected = false;
         if (versionIndex >= 0) artifact.SelectVersion(versionIndex);
         SelectedArtifact = artifact;
         _selectionAnchor = artifact.CurrentVersion is { } version ? (version.Message, version.Ordinal) : null;
         ArtifactSourceMode = false;
+        SubagentPanelSelected = false;
         ArtifactCanvasVisible = true;
         ArtifactPanelVisible = true;
     }
@@ -567,33 +609,21 @@ public sealed partial class MainViewModel : ObservableObject
         SubagentPanelSelected = true;
         SelectedSubagent = agent;
         ArtifactPanelVisible = true;
+        Chat.InspectExternalChild(agent);
     }
 
     [RelayCommand]
-    private void ShowArtifactCanvas()
+    private void StepSubagent(string direction)
     {
-        var target = SelectedArtifact ?? Chat.Artifacts.FirstOrDefault();
-        if (target is not null) OpenArtifact(target);
+        var agents = Chat.Subagents;
+        if (SelectedSubagent is null || agents.Count < 2) return;
+        var index = agents.IndexOf(SelectedSubagent) + (direction == "next" ? 1 : -1);
+        OpenSubagent(agents[(index + agents.Count) % agents.Count]);
     }
 
     [RelayCommand]
     private void ToggleArtifactCanvasMaximized() =>
         ArtifactCanvasMaximized = !ArtifactCanvasMaximized;
-
-    [RelayCommand]
-    private void SelectPreviousArtifact() => SelectArtifactAtOffset(-1);
-
-    [RelayCommand]
-    private void SelectNextArtifact() => SelectArtifactAtOffset(1);
-
-    private void SelectArtifactAtOffset(int offset)
-    {
-        if (Chat.Artifacts.Count == 0) return;
-        var index = SelectedArtifact is null ? -1 : Chat.Artifacts.IndexOf(SelectedArtifact);
-        if (index < 0) index = 0;
-        index = (index + offset + Chat.Artifacts.Count) % Chat.Artifacts.Count;
-        OpenArtifact(Chat.Artifacts[index]);
-    }
 
     [RelayCommand]
     private void SelectPreviousVersion() => StepVersion(-1);
@@ -660,10 +690,17 @@ public sealed partial class MainViewModel : ObservableObject
     private void ToggleSidebar() => SidebarCollapsed = !SidebarCollapsed;
 
     [RelayCommand]
-    private void ToggleArtifactPanel()
+    private void ToggleArtifactPanel(string? section)
     {
-        ArtifactPanelVisible = !ArtifactPanelVisible;
-        if (!ArtifactPanelVisible) _autoOpenDismissed = true;
+        var agents = section == "agents";
+        if (section is null || (ArtifactPanelVisible && SubagentPanelSelected == agents))
+        {
+            ArtifactPanelVisible = false;
+            _autoOpenDismissed = true;
+            return;
+        }
+        SubagentPanelSelected = agents;
+        ArtifactPanelVisible = true;
     }
 
     /// <summary>Opens the OS file explorer with the artifact selected (Windows
@@ -730,18 +767,22 @@ public sealed partial class MainViewModel : ObservableObject
     private void NewConversation()
     {
         var draft = TakeParkedDraft(null);
-        StartNewConversation();
+        StartNewConversation(keepProject: true);
         RestoreParkedDraft(draft);
     }
 
-    private void StartNewConversation()
+    private void StartNewConversation(bool keepProject = false)
     {
         if (Composer.IsSending)
             Composer.DetachToBackground();
 
         ConversationList.ClearSelection();
         IsImageWorkbenchVisible = false;
+        // Chat does not use the project, but it is still there when switching back to Work.
+        var project = keepProject ? Chat.ActiveProject : null;
+        Composer.IsImageGenerationMode = false;
         Chat.StartDraftConversation();
+        if (project is { IsRemoved: false }) Chat.ActiveProjectId = project.Id;
     }
 
     public async Task<bool> OpenConversationAsync(string id)
@@ -829,18 +870,44 @@ public sealed partial class MainViewModel : ObservableObject
         return true;
     }
 
+    public bool TrySelectWorkEngine(ExternalAgentProvider? agent)
+    {
+        if (!Chat.IsWork || Chat.IsConversationLoading) return false;
+        if (agent is null)
+        {
+            if (Chat.ActiveProvider is not null && !Chat.IsExternalAgent) return true;
+            if (Chat.ResolveModeTarget(AppMode.Work, molaOnly: true) is not { } target) return false;
+            ApplyChatSelection(target.Provider, target.Model);
+        }
+        else
+        {
+            if (agent.Status.Availability != ExternalAgentAvailability.Ready) return false;
+            if (agent != Chat.ActiveProvider) ApplyChatSelection(agent, Chat.PreferredModel(agent));
+        }
+        return true;
+    }
+
     public bool TrySelectChatModel(string providerId, string modelId, out bool startedDraft)
     {
         startedDraft = false;
         if (Chat.ResolveUserModel(providerId, modelId) is not { } target) return false;
-        startedDraft = ApplyChatSelection(target.Provider, target.Model);
+        var left = Chat.ConversationId;
+        startedDraft = ApplyChatSelection(target.Provider, target.Model) && left is not null;
+        if (!startedDraft && Chat.IsWork && Chat.ConversationId is not null) Chat.SaveActiveModel();
         return true;
     }
 
     private bool ApplyChatSelection(IChatProvider provider, ProviderModel model)
     {
         var crossing = Chat.CurrentMode.CrossesChatBoundary(provider.ToAppMode()) || !Chat.CanSwitchToProvider(provider);
-        if (crossing) StartNewConversation();
+        if (crossing)
+        {
+            if (Chat.IsWork && provider.ToAppMode().IsLocalAgent()) NewConversation();
+            else StartNewConversation(keepProject: true);
+        }
+        // Drafts share their text and project, never an external session or its approvals.
+        if (Chat.ConversationId is null && Chat.ActiveProvider?.Id != provider.Id && Chat.IsExternalAgent)
+            Chat.RoleContext.Agent = null;
         Chat.ApplyModelChoice(provider, model);
         CloseImageWorkbench();
         return crossing;
@@ -1044,6 +1111,5 @@ public sealed partial class MainViewModel : ObservableObject
         OnPropertyChanged(nameof(IsSystemPromptButtonVisible));
 
     private void RefreshActivePromptState() =>
-        ConversationSystemPromptVisible = Chat.ActiveProvider is not null
-            && Chat.ActiveProvider.Kind != ProviderKind.MolaGptProxy;
+        ConversationSystemPromptVisible = Chat.ActiveProvider is not null && Chat.IsRoleChat;
 }

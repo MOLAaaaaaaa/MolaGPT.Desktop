@@ -1,0 +1,57 @@
+using MolaGPT.Core.Chat.Agents.External;
+using MolaGPT.Core.Chat.Tools;
+
+namespace MolaGPT.ViewModels.Services;
+
+/// <summary>
+/// Approvals external agents are waiting for. The desktop card and a phone both answer
+/// here, and the first answer counts. One conversation can have several waiting; they
+/// are answered in the order they came.
+/// </summary>
+public sealed class AgentApprovalService(UserQuestionService questions) : IExternalAgentHost
+{
+    private sealed record Waiting(AgentApprovalRequest Request, TaskCompletionSource<AgentApprovalAnswer> Answer);
+
+    private readonly object _gate = new();
+    private readonly List<Waiting> _waiting = [];
+
+    /// <summary>Raised on any thread with the conversation whose approvals changed.</summary>
+    public event Action<string>? Changed;
+
+    public IReadOnlyList<AgentApprovalRequest> Pending(string? conversationId)
+    {
+        lock (_gate) return _waiting.Where(w => w.Request.ConversationId == conversationId).Select(w => w.Request).ToArray();
+    }
+
+    /// <summary>False when the request was already answered or withdrawn.</summary>
+    public bool Answer(string requestId, AgentApprovalAnswer answer)
+    {
+        Waiting? waiting;
+        lock (_gate)
+        {
+            waiting = _waiting.Find(w => w.Request.Id == requestId);
+            if (waiting is null) return false;
+            _waiting.Remove(waiting);
+        }
+        waiting.Answer.TrySetResult(answer);
+        Changed?.Invoke(waiting.Request.ConversationId);
+        return true;
+    }
+
+    public async Task<AgentApprovalAnswer> ApproveAsync(AgentApprovalRequest request, CancellationToken ct)
+    {
+        var waiting = new Waiting(request, new(TaskCreationOptions.RunContinuationsAsynchronously));
+        lock (_gate) _waiting.Add(waiting);
+        Changed?.Invoke(request.ConversationId);
+        try { return await waiting.Answer.Task.WaitAsync(ct).ConfigureAwait(false); }
+        finally
+        {
+            bool withdrawn;
+            lock (_gate) withdrawn = _waiting.Remove(waiting);
+            if (withdrawn) Changed?.Invoke(request.ConversationId);
+        }
+    }
+
+    public Task<UserQuestionResult> AskAsync(string conversationId, IReadOnlyList<UserQuestion> asked, CancellationToken ct) =>
+        questions.AskAsync(conversationId, null, asked, ct);
+}

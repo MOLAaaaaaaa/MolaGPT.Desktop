@@ -83,12 +83,13 @@ public sealed class ModelSelectorRow
         // 显示 MolaGPT 账号入口 off: the sidebar hides account conversations, so
         // the picker must not start one.
         var providers = registry.Providers
-            .Where(p => chat.AccountProvidersAllowed || !MolaGptProviderIds.IsMolaGptAccount(p.Id))
+            .Where(p => p.Kind != ProviderKind.ExternalAgent
+                        && (chat.AccountProvidersAllowed || !MolaGptProviderIds.IsMolaGptAccount(p.Id)))
             .OrderBy(p => p.DisplayName, StringComparer.CurrentCultureIgnoreCase)
             .ToList();
 
         // This side = the current mode's whole "family": Chat alone, or both
-        // local-agent wallets (Work + BYOK) when in an agent mode. The active
+        // model sources (Work + BYOK) in MolaGPT Work. The active
         // mode's group is listed first so the user's current pick stays on top.
         var thisSideRows = new List<ModelSelectorRow>();
         var topModes = ModesInChatFamily(currentMode);
@@ -126,8 +127,9 @@ public sealed class ModelSelectorRow
                     : $"返回 {thisSide} 的 {thisCount} 个匹配";
 
             // Above the rows it governs, so "选择" can only be read as choosing
-            // one of them. Skipped when there is nothing below it to warn about.
-            if (otherCount > 0)
+            // one of them. Skipped when there is nothing below it to warn about,
+            // or no conversation to leave.
+            if (otherCount > 0 && chat.ConversationId is not null)
                 noticeText = $"选择下方模型将新建对话，并切换至 {otherSide}";
         }
         else if (otherCount > 0)
@@ -185,15 +187,10 @@ public sealed class ModelSelectorRow
             if (models.Count == 0) continue;
 
             if (mode == AppMode.Byok)
-            {
-                // BYOK gets one group per provider ("自定义 API · <名称>") so models
-                // from different providers don't blur into one flat list.
-                // Chat/Work are single-provider modes and keep the mode header.
-                rows.Add(ForHeader($"{ModeLabel(mode)} · {provider.DisplayName}"));
-            }
+                rows.Add(ForHeader(provider.DisplayName));
             else if (!addedHeader)
             {
-                rows.Add(ForHeader($"{ModeLabel(mode)} 模型"));
+                rows.Add(ForHeader(mode == AppMode.Chat ? "MolaGPT Chat" : "MolaGPT"));
                 addedHeader = true;
             }
 
@@ -218,11 +215,4 @@ public sealed class ModelSelectorRow
         }
         return false;
     }
-
-    private static string ModeLabel(AppMode mode) => mode switch
-    {
-        AppMode.Chat => "MolaGPT Chat",
-        AppMode.Work => "MolaGPT 账号",
-        _ => "自定义 API"
-    };
 }

@@ -6,8 +6,8 @@ using MolaGPT.App.Views;
 using MolaGPT.Core.Auth;
 using MolaGPT.Core.Chat;
 using MolaGPT.Core.Chat.Agents;
+using MolaGPT.Core.Chat.Agents.External;
 using MolaGPT.Core.Chat.Agents.Pi;
-using MolaGPT.Core.Chat.Agents.Relay;
 using MolaGPT.Core.Chat.Attachments;
 using MolaGPT.Core.Chat.LocalTools;
 using MolaGPT.Core.Chat.Providers;
@@ -29,7 +29,6 @@ using MolaGPT.Desktop.Services.Remote;
 using MolaGPT.Storage;
 using MolaGPT.Storage.Repositories;
 using MolaGPT.ViewModels;
-using MolaGPT.ViewModels.Agents;
 using MolaGPT.ViewModels.Services;
 
 namespace MolaGPT.App.Infrastructure;
@@ -245,39 +244,7 @@ internal static class AppServices
             // npx and uvx fetch their packages from inside the child, which knows nothing of ours.
             () => sp.GetRequiredService<AppProxy>().Config.ToEnvironment()));
 
-        // ---- Agent Bridge --------------------------------------------------
-        services.AddSingleton<AgentCliResolver>();
-        services.AddSingleton<DesktopAgentConfigProvider>();
-        services.AddSingleton<IAgentConfigProvider>(sp => sp.GetRequiredService<DesktopAgentConfigProvider>());
-        services.AddSingleton<IAgentBackend>(_ => new ClaudeCodeBackend(line => DiagnosticLog.Write("agentrelay", line)));
-        services.AddSingleton<IAgentBackend>(_ => new CodexBackend(line => DiagnosticLog.Write("agentrelay", line)));
-        services.AddSingleton(sp => new AgentSessionManager(
-            sp.GetServices<IAgentBackend>(),
-            sp.GetRequiredService<AgentCliResolver>(),
-            sp.GetRequiredService<IAgentConfigProvider>()));
-        services.AddSingleton<AgentHistoryReader>();
-        services.AddSingleton(sp => new AgentBridgeService(
-            sp.GetRequiredService<AgentSessionManager>(),
-            sp.GetRequiredService<AgentHistoryReader>(),
-            sp.GetRequiredService<IAgentConfigProvider>(),
-            sp.GetRequiredService<IActivityTracker>()));
-        // The third constructor parameter is baseUrl, so keep these named.
-        services.AddSingleton<IRelayProducer>(sp => new HttpRelayProducer(
-            sp.GetRequiredKeyedService<HttpClient>(HttpClientNames.MolaGpt),
-            sp.GetRequiredService<MolaGptAuthService>(),
-            machineId: sp.GetRequiredService<IAgentConfigProvider>().MachineId,
-            machineName: sp.GetRequiredService<IAgentConfigProvider>().MachineName,
-            proxy: sp.GetRequiredService<AppProxy>().Official));
-        services.AddSingleton(sp => new AgentRelayClient(
-            sp.GetRequiredService<AgentBridgeService>(),
-            sp.GetRequiredService<IRelayProducer>(),
-            sp.GetRequiredService<IAgentConfigProvider>(),
-            line => DiagnosticLog.Write("AgentRelay", line),
-            new RelayCommandJournal(Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "MolaGPT", "agent-command-journal")),
-            sp.GetRequiredService<IActivityTracker>()));
-        services.AddSingleton<AgentBridgeStatusViewModel>();
+        services.AddSingleton<MachineIdentity>();
 
         // One coordinator receives calls from the desktop card and every remote
         // client. It reads the timeout on each publish, never from a cached copy.
@@ -286,6 +253,15 @@ internal static class AppServices
             var repo = sp.GetRequiredService<SettingsRepository>();
             return new UserQuestionService(() => UserQuestionDefaults.FromStorage(key => repo.Get(key)));
         });
+
+        // ---- external agents -------------------------------------------------
+        services.AddSingleton(sp => new AgentApprovalService(sp.GetRequiredService<UserQuestionService>()));
+        services.AddSingleton(sp => new ExternalAgentProvider(
+            ExternalAgentKind.ClaudeCode, sp.GetRequiredService<AgentApprovalService>()));
+        services.AddSingleton(sp => new ExternalAgentProvider(
+            ExternalAgentKind.Codex, sp.GetRequiredService<AgentApprovalService>()));
+        services.AddSingleton(sp => new ExternalAgentsViewModel(
+            sp.GetServices<ExternalAgentProvider>(), action => Avalonia.Threading.Dispatcher.UIThread.Post(action)));
 
         // ---- remote control of MolaGPT conversations ---------------------------
         services.AddSingleton(sp => new PairedPhoneStore(
@@ -307,8 +283,8 @@ internal static class AppServices
             sp.GetRequiredService<PairedPhoneStore>(),
             sp.GetRequiredService<RemoteApprovalRelay>(),
             onUi: work => Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(work),
-            machineId: sp.GetRequiredService<IAgentConfigProvider>().MachineId,
-            machineName: sp.GetRequiredService<IAgentConfigProvider>().MachineName,
+            machineId: sp.GetRequiredService<MachineIdentity>().Id,
+            machineName: sp.GetRequiredService<MachineIdentity>().Name,
             dataRoot: Path.GetDirectoryName(sp.GetRequiredService<MolaGptDatabase>().FilePath)!,
             log: line => DiagnosticLog.Write("RemoteWork", line),
             proxy: sp.GetRequiredService<AppProxy>().Official,
@@ -316,7 +292,8 @@ internal static class AppServices
             grantStore: sp.GetRequiredService<IToolGrantStore>(),
             backgroundStreams: sp.GetRequiredService<BackgroundStreamService>(),
             activity: sp.GetRequiredService<IActivityTracker>(),
-            userQuestions: sp.GetRequiredService<UserQuestionService>()));
+            userQuestions: sp.GetRequiredService<UserQuestionService>(),
+            agentApprovals: sp.GetRequiredService<AgentApprovalService>()));
         services.AddSingleton(sp => new RemoteWorkSettingsViewModel(
             sp.GetRequiredService<RemoteControlHost>(),
             sp.GetRequiredService<SettingsRepository>(),
@@ -595,7 +572,8 @@ internal static class AppServices
             sp.GetRequiredService<IActivityTracker>(),
             slidesLog: message => DiagnosticLog.Write("slides", message),
             userQuestions: sp.GetRequiredService<UserQuestionService>(),
-            uiDispatch: action => Avalonia.Threading.Dispatcher.UIThread.Post(action))
+            uiDispatch: action => Avalonia.Threading.Dispatcher.UIThread.Post(action),
+            agentApprovals: sp.GetRequiredService<AgentApprovalService>())
         {
             StreamRunRepo = sp.GetRequiredService<StreamRunRepository>(),
             ResolveComputerUseRuntime = () =>
@@ -665,7 +643,7 @@ internal static class AppServices
             sp.GetRequiredService<MolaGptAuthService>(),
             sp.GetRequiredService<CloudSyncService>(),
             sp.GetRequiredService<ConversationListViewModel>(),
-            sp.GetRequiredService<AgentBridgeStatusViewModel>(),
+            sp.GetRequiredService<ExternalAgentsViewModel>(),
             sp.GetRequiredService<PersonaListViewModel>(),
             sp.GetRequiredService<McpClientManager>(),
             sp.GetRequiredService<ImageGenerationTool>(),

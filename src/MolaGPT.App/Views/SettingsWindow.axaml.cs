@@ -28,7 +28,6 @@ using MolaGPT.Core.Net;
 using MolaGPT.Core.Voice;
 using MolaGPT.Desktop.Services;
 using MolaGPT.ViewModels;
-using MolaGPT.ViewModels.Agents;
 using MolaGPT.ViewModels.Services;
 
 namespace MolaGPT.App.Views;
@@ -42,7 +41,7 @@ public partial class SettingsWindow : MolaContentWindow
     private readonly MolaGptAuthService? _auth;
     private readonly CloudSyncService? _cloudSync;
     private readonly ConversationListViewModel? _conversations;
-    private readonly AgentBridgeStatusViewModel? _agentStatus;
+    private readonly ExternalAgentsViewModel? _externalAgents;
     private readonly PersonaListViewModel _personas;
     private readonly PersonalizationViewModel? _personalization;
     private readonly McpClientManager? _mcp;
@@ -160,7 +159,7 @@ public partial class SettingsWindow : MolaContentWindow
         MolaGptAuthService auth,
         CloudSyncService cloudSync,
         ConversationListViewModel conversations,
-        AgentBridgeStatusViewModel agentStatus,
+        ExternalAgentsViewModel externalAgents,
         PersonaListViewModel personas,
         McpClientManager mcp,
         ImageGenerationTool imageGenerationTool,
@@ -193,7 +192,7 @@ public partial class SettingsWindow : MolaContentWindow
         _auth = auth;
         _cloudSync = cloudSync;
         _conversations = conversations;
-        _agentStatus = agentStatus;
+        _externalAgents = externalAgents;
         _personas = personas;
         _mcp = mcp;
         _imageGenerationTool = imageGenerationTool;
@@ -232,7 +231,8 @@ public partial class SettingsWindow : MolaContentWindow
                 _navPages[item] = page;
         }
 
-        PAGE_Agent.DataContext = _agentStatus;
+        PAGE_Agent.DataContext = _remoteWork;
+        PAGE_ExternalAgents.DataContext = _externalAgents;
         PAGE_Network.DataContext = _settings.NetworkProxy;
         PAGE_Personas.DataContext = _personas;
 
@@ -326,7 +326,6 @@ public partial class SettingsWindow : MolaContentWindow
         Closed += (_, _) =>
         {
             _settings.AbandonVoiceKeyVerification();
-            _agentStatus?.SetPageVisible(false);
             _browserRefreshTimer.Stop();
             _settings.PropertyChanged -= settingsChanged;
             if (_computerUseStatus is not null) _computerUseStatus.PropertyChanged -= computerUseStatusChanged;
@@ -484,6 +483,8 @@ public partial class SettingsWindow : MolaContentWindow
 
     internal void OpenApprovalPage() => SelectSettingsPage(PART_ApprovalNav);
 
+    internal void OpenExternalAgentsPage() => SelectSettingsPage(PART_ExternalAgentsNav);
+
     internal void OpenProvidersPage() => SelectSettingsPage(PART_ProvidersNav);
 
     internal void OpenSearchPage() => SelectSettingsPage(PART_SearchNav);
@@ -599,6 +600,11 @@ public partial class SettingsWindow : MolaContentWindow
         await window.ShowDialog(this);
     }
 
+    private void OnAgentInstallGuideClick(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Control { DataContext: ExternalAgentItemViewModel agent }) OpenExternal(agent.InstallUrl);
+    }
+
     private void EnsurePageContent(StackPanel page)
     {
         if (page.Children.Count != 0
@@ -606,11 +612,6 @@ public partial class SettingsWindow : MolaContentWindow
             || resource is not IControlTemplate template) return;
 
         if (template.Build(this) is not { } content) return;
-        if (page == PAGE_Agent && content.NameScope.Find("PART_RemoteWorkSection") is StackPanel remoteSection)
-        {
-            remoteSection.DataContext = _remoteWork;
-            remoteSection.IsVisible = true;
-        }
         _deferredPageNames.Add(page, content.NameScope);
         page.Children.Add(content.Result);
         if (page == PAGE_Chat && !_settings.VoiceSeen)
@@ -672,6 +673,9 @@ public partial class SettingsWindow : MolaContentWindow
         }
         // Opening the page is the question "does this work" — answer it without
         // making the user press 检测 first.
+        if (page == PAGE_ExternalAgents && _externalAgents?.RefreshCommand is { } refresh
+            && refresh.CanExecute(null))
+            refresh.Execute(null);
         if (page == PAGE_Browser)
         {
             _ = _browserBridge.CheckAsync();
@@ -690,7 +694,6 @@ public partial class SettingsWindow : MolaContentWindow
 
     private void SyncPageActivity()
     {
-        _agentStatus?.SetPageVisible(IsPageActive(PAGE_Agent));
         _browserRefreshTimer.IsEnabled = IsPageActive(PAGE_Browser) && _browserBridge.IsWarn;
         if (IsPageActive(PAGE_Account) && _displayedCredits is not null) UpdateCreditsRefresh();
         else _creditsRefreshTimer.Stop();

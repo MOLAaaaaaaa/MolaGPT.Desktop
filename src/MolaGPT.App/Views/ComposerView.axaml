@@ -1,6 +1,7 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:vm="clr-namespace:MolaGPT.ViewModels;assembly=MolaGPT.ViewModels"
+             xmlns:agents="clr-namespace:MolaGPT.Core.Chat.Agents.External;assembly=MolaGPT.Core"
              xmlns:att="clr-namespace:MolaGPT.Core.Models;assembly=MolaGPT.Core"
              xmlns:r="clr-namespace:MolaGPT.App.Rendering"
              xmlns:views="clr-namespace:MolaGPT.App.Views"
@@ -11,18 +12,19 @@
   <Border Name="PART_Shell" Classes="composer" DragDrop.AllowDrop="True">
     <StackPanel>
       <views:UserQuestionCard Name="PART_Questions" DataContext="{Binding UserQuestions}" />
-      <Grid RowDefinitions="Auto,Auto,Auto,Auto,Auto">
+      <views:AgentApprovalCard Name="PART_Approvals" DataContext="{Binding Approvals}" />
+      <Grid RowDefinitions="Auto,Auto,Auto,Auto,Auto" ColumnDefinitions="*,Auto">
         <!-- Keep the draft alive and let an active recording finish. -->
         <Grid.IsVisible>
           <MultiBinding Converter="{x:Static BoolConverters.Or}">
-            <Binding Path="!UserQuestions.IsVisible" />
+            <Binding Path="!IsWaitingForAnswer" />
             <Binding ElementName="PART_VoicePanel" Path="IsVisible" />
           </MultiBinding>
         </Grid.IsVisible>
 
       <!-- Row 0: what the next message is about — the artifact being revised,
            then the queued files. Both collapse when empty. -->
-      <StackPanel Grid.Row="0">
+      <StackPanel Grid.Row="0" Grid.ColumnSpan="2">
       <Border Classes="quotecard" IsVisible="{Binding HasQuote}" ToolTip.Tip="{Binding Quote}">
         <Grid ColumnDefinitions="*,Auto">
           <TextBlock Text="{Binding QuotePreview}" FontSize="12.5" LineHeight="19" MaxLines="2"
@@ -62,30 +64,35 @@
       </ItemsControl>
       <!-- Typed while the turn runs, not yet taken in by the agent. Withdrawing
            puts the text back in the input box. -->
-      <ItemsControl ItemsSource="{Binding PendingInjections}"
-                    IsVisible="{Binding HasPendingInjections}"
-                    Margin="2,0,2,6">
-        <ItemsControl.ItemTemplate>
-          <DataTemplate x:DataType="vm:PendingInjectionViewModel">
-            <Border Classes="queuechip" ToolTip.Tip="{Binding Text}" HorizontalAlignment="Left">
-              <StackPanel Classes="inlinerow" Orientation="Horizontal" Spacing="6">
-                <TextBlock Text="{Binding ModeLabel}" FontSize="12" FontWeight="SemiBold"
-                           VerticalAlignment="Center" Foreground="{DynamicResource Brush.Primary}" />
-                <TextBlock Text="{Binding Preview}" FontSize="12" VerticalAlignment="Center"
-                           Foreground="{DynamicResource Brush.Text.Secondary}"
-                           TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" MaxWidth="420" />
-                <Button Width="18" Height="18" Padding="0" Classes="refchipclose"
-                        VerticalAlignment="Center" ToolTip.Tip="撤回"
-                        Command="{Binding $parent[ItemsControl].((vm:ComposerViewModel)DataContext).WithdrawInjectionCommand}"
-                        CommandParameter="{Binding}">
-                  <TextBlock Classes="icon" Text="&#xE711;" FontSize="9"
-                             Foreground="{DynamicResource Brush.Text.Muted}" />
-                </Button>
-              </StackPanel>
-            </Border>
-          </DataTemplate>
-        </ItemsControl.ItemTemplate>
-      </ItemsControl>
+      <ScrollViewer IsVisible="{Binding HasPendingInjections}" MaxHeight="126" Margin="2,0,2,6"
+                    HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+        <ItemsControl ItemsSource="{Binding PendingInjections}">
+          <ItemsControl.ItemTemplate>
+            <DataTemplate x:DataType="vm:PendingInjectionViewModel">
+              <Border Classes="queuechip" ToolTip.Tip="{Binding Text}">
+                <Grid ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="6">
+                  <TextBlock Text="{Binding ModeLabel}" FontSize="12" FontWeight="SemiBold"
+                             VerticalAlignment="Center" Classes.queued="{Binding IsFollowUp}" Classes="inputmode" />
+                  <TextBlock Grid.Column="1" Text="{Binding Preview}" FontSize="12" VerticalAlignment="Center"
+                             Foreground="{DynamicResource Brush.Text.Secondary}" TextTrimming="CharacterEllipsis" />
+                  <Button Grid.Column="2" Classes="refchipclose" IsVisible="{Binding IsFollowUp}"
+                          Width="24" Height="22" Padding="0" ToolTip.Tip="插队引导" AutomationProperties.Name="插队引导"
+                          Command="{Binding $parent[ItemsControl].((vm:ComposerViewModel)DataContext).PromoteInjectionCommand}"
+                          CommandParameter="{Binding}">
+                    <TextBlock Classes="icon" Text="&#xE724;" FontSize="12" />
+                  </Button>
+                  <Button Grid.Column="3" Classes="refchipclose" Width="24" Height="22" Padding="0"
+                          ToolTip.Tip="撤回编辑" AutomationProperties.Name="撤回编辑"
+                          Command="{Binding $parent[ItemsControl].((vm:ComposerViewModel)DataContext).WithdrawInjectionCommand}"
+                          CommandParameter="{Binding}">
+                    <TextBlock Classes="icon" Text="&#xE70F;" FontSize="12" Foreground="{DynamicResource Brush.Text.Muted}" />
+                  </Button>
+                </Grid>
+              </Border>
+            </DataTemplate>
+          </ItemsControl.ItemTemplate>
+        </ItemsControl>
+      </ScrollViewer>
       <Border Classes="attachstrip" IsVisible="{Binding HasAttachments}">
         <StackPanel>
           <Grid ColumnDefinitions="*,Auto" Margin="0,0,0,5">
@@ -159,17 +166,17 @@
       </Border>
       </StackPanel>
 
-      <!-- Row 1: toolbar. ToolPlainButton / ToolToggleButton, 30 high, radius 10.
-           Wraps rather than clips: with the canvas panel open the chat column is
-           narrow enough that the last chips ran off the card's edge, unreachable. -->
-      <WrapPanel Grid.Row="1" Classes="toolstrip" Orientation="Horizontal">
+      <Grid Grid.Row="1" Grid.ColumnSpan="2" Name="PART_WorkOptions" IsVisible="{Binding Chat.IsWork}"
+            ColumnDefinitions="*,Auto" Margin="0,0,0,7">
+        <views:WorkEnginePicker Name="PART_Engines" VerticalAlignment="Center" />
+        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
         <Button Name="PART_Persona" Classes="toolchip"
                 IsVisible="{Binding IsPersonaPickerVisible}"
                 ToolTip.Tip="切换角色" AutomationProperties.Name="切换角色">
           <StackPanel Classes="inlinerow" Orientation="Horizontal">
-            <views:PersonaAvatar Value="{Binding Chat.ActivePersona.Avatar}" Width="20" Height="20"
+            <views:PersonaAvatar Name="PART_PersonaIcon" Value="{Binding Chat.ActivePersona.Avatar}" Width="16" Height="16"
                                  Margin="0,0,6,0" VerticalAlignment="Center" />
-            <TextBlock Text="{Binding Chat.ActivePersonaName}" VerticalAlignment="Center" MaxWidth="180" TextTrimming="CharacterEllipsis" />
+            <TextBlock Name="PART_PersonaName" Text="{Binding Chat.ActivePersonaName}" VerticalAlignment="Center" MaxWidth="92" TextTrimming="CharacterEllipsis" />
           </StackPanel>
           <Button.Flyout>
             <Flyout Placement="TopEdgeAlignedLeft" FlyoutPresenterClasses="molaflyout">
@@ -284,14 +291,325 @@
           </Button.Flyout>
         </Button>
 
-        <Button Name="PART_Attach" Classes="toolchip"
-                IsVisible="{Binding IsAttachVisible}"
-                ToolTip.Tip="上传文件 / 图片">
-          <StackPanel Classes="inlinerow" Orientation="Horizontal">
-            <TextBlock Classes="icon" Text="&#xE723;" FontSize="12" Margin="0,0,6,0"
-                       VerticalAlignment="Center" />
-            <TextBlock Text="附件" VerticalAlignment="Center" />
+        <!-- 审批模式。状态，不是事件：只在这里显示，不发横幅。 -->
+        <Button Name="PART_ApprovalMode"
+                Classes="toolchip modechip"
+                Classes.auto="{Binding IsApprovalModeAuto}"
+                Classes.full="{Binding IsApprovalModeFull}"
+                IsVisible="{Binding IsApprovalModeVisible}"
+                ToolTip.Tip="{Binding ApprovalModeToolTip}"
+                AutomationProperties.Name="审批模式"
+                VerticalAlignment="Center"
+                Margin="0">
+          <StackPanel Classes="inlinerow" Orientation="Horizontal" Spacing="6">
+            <TextBlock Classes="icon modeglyph" Text="{Binding ApprovalModeGlyph}" FontSize="12" />
+            <TextBlock Text="{Binding ApprovalModeLabel}" />
+            <Ellipse Width="6" Height="6" Fill="{DynamicResource Brush.Warning}"
+                     IsVisible="{Binding ShowsReviewModelWarning}" />
+            <TextBlock Classes="icon" Text="&#xE70D;" FontSize="8" />
           </StackPanel>
+          <Button.Flyout>
+            <Flyout Placement="TopEdgeAlignedLeft" FlyoutPresenterClasses="molaflyout">
+              <Border Classes="flyoutsurface approvalpanel" Width="320">
+                <StackPanel>
+                  <TextBlock Text="审批模式" Classes="muted" FontSize="12" FontWeight="SemiBold" Margin="10,2,10,6" />
+
+                  <Button Classes="modeoption" Tag="Approval" Click="OnPickApprovalMode">
+                    <Grid ColumnDefinitions="18,10,*,Auto">
+                      <TextBlock Classes="icon" Text="&#xEA18;" FontSize="13" Margin="0,2,0,0" />
+                      <StackPanel Grid.Column="2" Spacing="1">
+                        <TextBlock Text="按需审批" FontWeight="SemiBold" />
+                        <TextBlock Classes="muted" FontSize="{DynamicResource Font.Size.XSmall}" TextWrapping="Wrap"
+                                   Text="{Binding ApprovalModeManualHint}" />
+                      </StackPanel>
+                      <TextBlock Grid.Column="3" Classes="icon modecheck" Text="&#xE73E;" FontSize="12"
+                                 IsVisible="{Binding IsApprovalModeManual}" />
+                    </Grid>
+                  </Button>
+
+                  <!-- Without a review model, switching to automatic review would only mean every
+                       prompt is handed to a reviewer that is not there. The row below says why. -->
+                  <Button Classes="modeoption" Tag="AutoReview" Click="OnPickApprovalMode"
+                          IsEnabled="{Binding IsAutoReviewSelectable}">
+                    <Grid ColumnDefinitions="18,10,*,Auto">
+                      <TextBlock Classes="icon autoglyph" Text="&#xE99A;" FontSize="13" Margin="0,2,0,0" />
+                      <StackPanel Grid.Column="2" Spacing="1">
+                        <TextBlock Text="自动审批" FontWeight="SemiBold" />
+                        <TextBlock Classes="muted" FontSize="{DynamicResource Font.Size.XSmall}" TextWrapping="Wrap"
+                                   Text="{Binding ApprovalModeAutoHint}" />
+                      </StackPanel>
+                      <TextBlock Grid.Column="3" Classes="icon modecheck" Text="&#xE73E;" FontSize="12"
+                                 IsVisible="{Binding IsApprovalModeAuto}" />
+                    </Grid>
+                  </Button>
+
+                  <!-- The review model is chosen in settings only: it is a standing choice, not
+                       something to change mid-conversation. Here it is shown, with the way there. -->
+                  <Border Classes="reviewerline" Classes.missing="{Binding IsReviewModelMissing}"
+                          IsVisible="{Binding !Chat.IsExternalAgent}">
+                    <Grid ColumnDefinitions="*,Auto">
+                      <Panel VerticalAlignment="Center">
+                        <TextBlock IsVisible="{Binding !IsReviewModelMissing}" TextTrimming="CharacterEllipsis"
+                                   Text="{Binding ReviewModelLabel, StringFormat='审批模型 · {0}'}"
+                                   ToolTip.Tip="{Binding ReviewModelLabel}" />
+                        <TextBlock IsVisible="{Binding IsReviewModelMissing}"
+                                   Text="{Binding ReviewModelMissingText}" />
+                      </Panel>
+                      <Button Grid.Column="1" Classes="textlink" Margin="8,0,0,0" Click="OnOpenApprovalSettings"
+                              Content="模型配置" ToolTip.Tip="在 设置 › 权限与审批 中修改审批模型" />
+                    </Grid>
+                  </Border>
+
+                  <Button Classes="modeoption" Tag="FullAccess" Click="OnPickApprovalMode">
+                    <Grid ColumnDefinitions="18,10,*,Auto">
+                      <TextBlock Classes="icon fullglyph" Text="&#xE7BA;" FontSize="13" Margin="0,2,0,0" />
+                      <StackPanel Grid.Column="2" Spacing="1">
+                        <TextBlock Text="完全权限" FontWeight="SemiBold" />
+                        <TextBlock Classes="muted" FontSize="{DynamicResource Font.Size.XSmall}" TextWrapping="Wrap"
+                                   Text="{Binding ApprovalModeFullHint}" />
+                      </StackPanel>
+                      <TextBlock Grid.Column="3" Classes="icon modecheck" Text="&#xE73E;" FontSize="12"
+                                 IsVisible="{Binding IsApprovalModeFull}" />
+                    </Grid>
+                  </Button>
+
+                  <Border Classes="divider" Margin="4,6,4,0" />
+                </StackPanel>
+              </Border>
+            </Flyout>
+          </Button.Flyout>
+        </Button>
+
+        </StackPanel>
+      </Grid>
+
+      <Border Grid.Row="2" Grid.ColumnSpan="2" Classes="imageoptions" IsVisible="{Binding IsImageOptionsVisible}">
+        <Grid ColumnDefinitions="*,Auto">
+          <Button Grid.Column="1" Classes="toolchip iconly" VerticalAlignment="Top"
+                  Command="{Binding ToggleImageGenerationModeCommand}"
+                  ToolTip.Tip="退出生成图像" AutomationProperties.Name="退出生成图像">
+            <TextBlock Classes="icon" Text="&#xE711;" FontSize="9" />
+          </Button>
+          <WrapPanel Orientation="Horizontal">
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,16,4">
+              <TextBlock Text="比例" Classes="muted" FontSize="12"
+                         VerticalAlignment="Center" Margin="0,0,8,0" />
+              <ListBox Name="PART_AspectRatio" Classes="chiplist"
+                       ItemsSource="{Binding ImageAspectRatioOptions}"
+                       SelectedValue="{Binding ImageAspectRatio, Mode=TwoWay}"
+                       SelectedValueBinding="{Binding Value}">
+                <ListBox.ItemsPanel>
+                  <ItemsPanelTemplate><WrapPanel Orientation="Horizontal" /></ItemsPanelTemplate>
+                </ListBox.ItemsPanel>
+                <ListBox.ItemTemplate>
+                  <DataTemplate x:DataType="vm:ImageGenerationOption">
+                    <TextBlock Text="{Binding Label}" />
+                  </DataTemplate>
+                </ListBox.ItemTemplate>
+              </ListBox>
+            </StackPanel>
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,0,4">
+              <TextBlock Text="风格" Classes="muted" FontSize="12"
+                         VerticalAlignment="Center" Margin="0,0,8,0" />
+              <ListBox Name="PART_ImageStyle" Classes="chiplist"
+                       ItemsSource="{Binding ImageStyleOptions}"
+                       SelectedValue="{Binding ImageStyle, Mode=TwoWay}"
+                       SelectedValueBinding="{Binding Value}">
+                <ListBox.ItemsPanel>
+                  <ItemsPanelTemplate><WrapPanel Orientation="Horizontal" /></ItemsPanelTemplate>
+                </ListBox.ItemsPanel>
+                <ListBox.ItemTemplate>
+                  <DataTemplate x:DataType="vm:ImageGenerationOption">
+                    <TextBlock Text="{Binding Label}" />
+                  </DataTemplate>
+                </ListBox.ItemTemplate>
+              </ListBox>
+            </StackPanel>
+          </WrapPanel>
+        </Grid>
+      </Border>
+
+      <!-- Row 3: textarea. ComposerTextBox — MinHeight 56, MaxHeight 240,
+           Padding 6,4, Font.Cjk at Font.Size.BodyLg. -->
+      <Panel Grid.Row="3" Grid.ColumnSpan="2">
+      <TextBox Name="PART_Input"
+               Text="{Binding Text, Mode=TwoWay}"
+               PlaceholderText="{Binding ComposerPlaceholder}"
+               AcceptsReturn="True"
+               TextWrapping="Wrap"
+               Classes.start="{Binding IsStartPage}"
+               MaxHeight="240"
+               Padding="6,4"
+               FontFamily="{DynamicResource Font.Cjk}"
+               FontSize="{DynamicResource Font.Size.BodyLg}"
+               ScrollViewer.VerticalScrollBarVisibility="Auto"
+               ScrollViewer.HorizontalScrollBarVisibility="Disabled" />
+      <!-- Voice transcript in place of the input box, frozen at its height while a take runs. -->
+      <Border Name="PART_VoicePanel" Classes="voicepanel" Focusable="True"
+              IsVisible="{Binding Voice.IsActive, FallbackValue=False}">
+        <ScrollViewer Name="PART_VoiceScroll" VerticalScrollBarVisibility="Auto"
+                      HorizontalScrollBarVisibility="Disabled">
+          <TextBlock Classes="voicetext"><Run Text="{Binding Voice.Transcript}" /><Run Text="{Binding Voice.PanelStatus}"
+              Foreground="{DynamicResource Brush.Text.Muted}" /></TextBlock>
+        </ScrollViewer>
+      </Border>
+      </Panel>
+
+      <DockPanel Name="PART_ToolArea" Grid.Row="4" VerticalAlignment="Bottom">
+      <WrapPanel DockPanel.Dock="Left" VerticalAlignment="Bottom" Margin="0,0,0,-3"
+                 Name="PART_Tools" Classes="toolstrip" Orientation="Horizontal">
+        <Button Name="PART_Attach" Classes="toolchip iconchip"
+                IsVisible="{Binding IsAttachVisible}"
+                ToolTip.Tip="上传文件 / 图片" AutomationProperties.Name="上传文件 / 图片">
+          <TextBlock Classes="icon" Text="&#xE723;" FontSize="13" VerticalAlignment="Center" />
+        </Button>
+
+        <Button Name="PART_Project"
+                Classes="toolchip"
+                ToolTip.Tip="{Binding Chat.ActiveProject.FolderLines, FallbackValue=选择项目文件夹, TargetNullValue=选择项目文件夹}"
+                AutomationProperties.Name="项目"
+                VerticalAlignment="Center">
+          <Button.IsVisible>
+            <MultiBinding Converter="{x:Static BoolConverters.And}">
+              <Binding Path="IsProjectVisible" />
+              <Binding Path="!IsStartPage" />
+            </MultiBinding>
+          </Button.IsVisible>
+          <StackPanel Classes="inlinerow" Orientation="Horizontal" Spacing="6">
+            <TextBlock Classes="icon" Text="&#xE8B7;" FontSize="12" />
+            <TextBlock Name="PART_ProjectName" MaxWidth="140" TextTrimming="CharacterEllipsis"
+                       Text="{Binding Chat.ActiveProject.Name, FallbackValue=项目, TargetNullValue=项目}" />
+            <TextBlock Name="PART_ProjectChevron" Classes="icon" Text="&#xE70D;" FontSize="8" />
+          </StackPanel>
+          <Button.Flyout>
+            <Flyout Placement="TopEdgeAlignedLeft" FlyoutPresenterClasses="molaflyout">
+              <Border Classes="flyoutsurface approvalpanel" Width="320">
+                <StackPanel>
+                  <TextBlock Text="项目" Classes="muted" FontSize="12" FontWeight="SemiBold" Margin="10,2,10,6" />
+                  <TextBlock Classes="muted" FontSize="{DynamicResource Font.Size.XSmall}" TextWrapping="Wrap" Margin="10,0,10,6"
+                             IsVisible="{Binding !CanChooseProject}" Text="{Binding Chat.ActiveProject.FolderLines}" />
+                  <StackPanel IsVisible="{Binding CanChooseProject}">
+                    <Button Classes="modeoption" Click="OnPickProject"
+                            IsVisible="{Binding Chat.ActiveProject, Converter={x:Static ObjectConverters.IsNotNull}}">
+                      <Grid ColumnDefinitions="18,10,*">
+                        <TextBlock Classes="icon" Text="&#xE711;" FontSize="12" VerticalAlignment="Center" />
+                        <TextBlock Grid.Column="2" Text="不使用项目" />
+                      </Grid>
+                    </Button>
+                    <ScrollViewer MaxHeight="280" HorizontalScrollBarVisibility="Disabled">
+                      <StackPanel>
+                      <ItemsControl ItemsSource="{Binding Chat.Projects.Projects}">
+                        <ItemsControl.ItemTemplate>
+                          <DataTemplate x:DataType="vm:ProjectItemViewModel">
+                            <Button Classes="modeoption" Click="OnPickProject">
+                              <Grid ColumnDefinitions="18,10,*">
+                                <TextBlock Classes="icon" Text="&#xE8B7;" FontSize="13" Margin="0,2,0,0" />
+                                <StackPanel Grid.Column="2" Spacing="1">
+                                  <TextBlock Text="{Binding Name}" FontWeight="SemiBold"
+                                             TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
+                                  <TextBlock Classes="muted" FontSize="{DynamicResource Font.Size.XSmall}" Text="{Binding Path}"
+                                             TextWrapping="NoWrap" TextTrimming="PathSegmentEllipsis" />
+                                </StackPanel>
+                              </Grid>
+                            </Button>
+                          </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                      </ItemsControl>
+                      <ItemsControl ItemsSource="{Binding AgentProjects}">
+                        <ItemsControl.ItemTemplate>
+                          <DataTemplate x:DataType="agents:ExternalAgentProject">
+                            <Button Classes="modeoption" Click="OnPickProject">
+                              <Grid ColumnDefinitions="18,10,*">
+                                <Image Width="14" Height="14" Source="{Binding ProviderId, Converter={x:Static views:WorkEnginePicker.IconConverter}}" VerticalAlignment="Top" Margin="0,2,0,0" />
+                                <StackPanel Grid.Column="2" Spacing="1">
+                                  <TextBlock Text="{Binding Name}" FontWeight="SemiBold" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
+                                  <TextBlock Classes="muted" FontSize="{DynamicResource Font.Size.XSmall}" Text="{Binding Path}"
+                                             TextWrapping="NoWrap" TextTrimming="PathSegmentEllipsis" />
+                                </StackPanel>
+                              </Grid>
+                            </Button>
+                          </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                      </ItemsControl>
+                      </StackPanel>
+                    </ScrollViewer>
+                    <Button Classes="modeoption" Click="OnPickProjectFolder">
+                      <Grid ColumnDefinitions="18,10,*">
+                        <TextBlock Classes="icon" Text="&#xE710;" FontSize="12" VerticalAlignment="Center" />
+                        <TextBlock Grid.Column="2" Text="选择文件夹…" />
+                      </Grid>
+                    </Button>
+                  </StackPanel>
+                  <Button Classes="modeoption" Click="OnEditProject"
+                          IsVisible="{Binding Chat.ActiveProject, Converter={x:Static ObjectConverters.IsNotNull}}">
+                    <Grid ColumnDefinitions="18,10,*">
+                      <TextBlock Classes="icon" Text="&#xE713;" FontSize="12" VerticalAlignment="Center" />
+                      <TextBlock Grid.Column="2" Text="项目设置" />
+                    </Grid>
+                  </Button>
+                </StackPanel>
+              </Border>
+            </Flyout>
+          </Button.Flyout>
+        </Button>
+        <Button Name="PART_Model" Classes="toolchip" ToolTip.Tip="选择模型" AutomationProperties.Name="选择模型">
+          <Button.IsVisible>
+            <MultiBinding Converter="{x:Static BoolConverters.And}">
+              <Binding Path="IsStartPage" />
+              <Binding Path="!Chat.IsExternalAgent" />
+            </MultiBinding>
+          </Button.IsVisible>
+          <StackPanel Classes="inlinerow" Orientation="Horizontal">
+            <TextBlock Text="{Binding Chat.ActiveModelLabel}" MaxWidth="200" TextTrimming="CharacterEllipsis" />
+            <TextBlock Classes="icon" Text="&#xE70D;" FontSize="8" Margin="5,0,0,0" />
+          </StackPanel>
+          <Button.Flyout>
+            <Flyout Placement="BottomEdgeAlignedLeft" FlyoutPresenterClasses="molaflyout">
+              <views:ModelMenuView Name="PART_ModelMenu" />
+            </Flyout>
+          </Button.Flyout>
+        </Button>
+
+        <Button Name="PART_AgentModel" Classes="toolchip"
+                ToolTip.Tip="模型" AutomationProperties.Name="模型">
+          <Button.IsVisible>
+            <MultiBinding Converter="{x:Static BoolConverters.And}">
+              <Binding Path="IsStartPage" />
+              <Binding Path="AgentModel" Converter="{x:Static ObjectConverters.IsNotNull}" />
+            </MultiBinding>
+          </Button.IsVisible>
+          <StackPanel Classes="inlinerow" Orientation="Horizontal">
+            <TextBlock Text="{Binding AgentModel.DisplayName}" VerticalAlignment="Center"
+                       MaxWidth="200" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
+            <TextBlock Classes="icon" Text="&#xE70D;" FontSize="8" Margin="5,0,0,0" VerticalAlignment="Center" />
+          </StackPanel>
+          <Button.Flyout>
+            <Flyout Placement="BottomEdgeAlignedLeft" FlyoutPresenterClasses="molaflyout">
+              <Border Classes="flyoutsurface approvalpanel" Width="280">
+                <StackPanel>
+                  <TextBlock Text="模型" Classes="muted" FontSize="12" FontWeight="SemiBold" Margin="10,2,10,6" />
+                  <ScrollViewer MaxHeight="320" HorizontalScrollBarVisibility="Disabled">
+                    <ItemsControl ItemsSource="{Binding AgentModels}">
+                      <ItemsControl.ItemTemplate>
+                        <DataTemplate x:DataType="vm:AgentModelItem">
+                          <Button Classes="modeoption" Click="OnPickAgentModel" ToolTip.Tip="{Binding Model.DisplayName}">
+                            <Grid ColumnDefinitions="*,Auto">
+                              <TextBlock Text="{Binding Label}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                              <Border Grid.Column="1" IsVisible="{Binding Alias, Converter={x:Static ObjectConverters.IsNotNull}}"
+                                      Background="{DynamicResource Brush.Bg.Tertiary}" CornerRadius="{DynamicResource Radius.Sm}"
+                                      Padding="6,2" Margin="8,0,0,0" VerticalAlignment="Center">
+                                <TextBlock Text="{Binding Alias}" FontSize="11" Foreground="{DynamicResource Brush.Text.Secondary}" />
+                              </Border>
+                            </Grid>
+                          </Button>
+                        </DataTemplate>
+                      </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                  </ScrollViewer>
+                </StackPanel>
+              </Border>
+            </Flyout>
+          </Button.Flyout>
         </Button>
 
         <!-- 推理 and its effort are one decision, so they are one pill: off, it is a
@@ -307,9 +625,9 @@
                           IsVisible="{Binding IsThinkingVisible}"
                           ToolTip.Tip="{Binding ThinkingToolTip}">
               <StackPanel Classes="inlinerow" Orientation="Horizontal">
-                <TextBlock Classes="icon" Text="&#xE82F;" FontSize="12" Margin="0,0,6,0"
+                <TextBlock Classes="icon toolicon" Text="&#xE82F;" FontSize="12"
                            VerticalAlignment="Center" />
-                <TextBlock Text="推理" VerticalAlignment="Center" />
+                <TextBlock Classes="toolname" Text="推理" VerticalAlignment="Center" />
               </StackPanel>
             </ToggleButton>
 
@@ -321,10 +639,11 @@
               <StackPanel Classes="inlinerow" Orientation="Horizontal">
                 <TextBlock Classes="icon" Text="&#xE82F;" FontSize="12" Margin="0,0,6,0"
                            IsVisible="{Binding !IsThinkingVisible}" />
-                <TextBlock Text="推理" Margin="0,0,6,0"
-                           IsVisible="{Binding !IsThinkingVisible}" />
+                <Panel IsVisible="{Binding !IsThinkingVisible}">
+                  <TextBlock Classes="toolname" Text="推理" Margin="0,0,6,0" />
+                </Panel>
                 <TextBlock Text="{Binding ReasoningControlLabel}" />
-                <TextBlock Classes="icon" Text="&#xE70D;" FontSize="8" Margin="5,1,0,0" />
+                <TextBlock Classes="icon" Text="&#xE70D;" FontSize="8" Margin="5,0,0,0" />
               </StackPanel>
               <Button.Flyout>
                 <Flyout Placement="TopEdgeAlignedLeft" FlyoutPresenterClasses="molaflyout">
@@ -361,6 +680,16 @@
           </StackPanel>
         </Border>
 
+        <ToggleButton Name="PART_Plan" Classes="toolchip"
+                      IsChecked="{Binding IsPlanMode, Mode=TwoWay}"
+                      IsVisible="{Binding Chat.IsExternalAgent}"
+                      ToolTip.Tip="先提交计划，批准后执行">
+          <StackPanel Classes="inlinerow" Orientation="Horizontal">
+            <TextBlock Classes="icon" Text="&#xE9D5;" FontSize="12" VerticalAlignment="Center" />
+            <TextBlock Name="PART_PlanName" Text="计划" Margin="6,0,0,0" VerticalAlignment="Center" />
+          </StackPanel>
+        </ToggleButton>
+
         <!-- 只在开口之前存在：话已经说出去、模型已经读过记忆之后再关，
              关掉的只是下一轮，留着开关只会给出一个改不动过去的假选择。 -->
         <ToggleButton Name="PART_Memory" Classes="toolchip"
@@ -368,9 +697,9 @@
                       IsVisible="{Binding IsMemoryChipVisible}"
                       ToolTip.Tip="本轮是否使用记忆。关闭后不读取、不写入，也不检索历史对话。">
           <StackPanel Classes="inlinerow" Orientation="Horizontal">
-            <TextBlock Classes="icon" Text="&#xE81C;" FontSize="12" Margin="0,0,6,0"
+            <TextBlock Classes="icon toolicon" Text="&#xE81C;" FontSize="12"
                        VerticalAlignment="Center" />
-            <TextBlock Text="记忆" VerticalAlignment="Center" />
+            <TextBlock Classes="toolname" Text="记忆" VerticalAlignment="Center" />
           </StackPanel>
         </ToggleButton>
 
@@ -378,16 +707,17 @@
              的只有摘要片段；单开读页，它没有办法找到要读的地址。分开放只是把一个
              决定拆成两个都得答对的问题。 -->
         <Border Name="PART_NetworkGroup" Classes="reasoningpill"
-                Classes.on="{Binding IsNetworkGroupActive}">
+                Classes.on="{Binding IsNetworkGroupActive}"
+                IsVisible="{Binding !Chat.IsExternalAgent}">
           <StackPanel Orientation="Horizontal">
             <ToggleButton Name="PART_Network" Classes="toolchip"
                           IsChecked="{Binding EnableNetwork, Mode=TwoWay}"
                           IsEnabled="{Binding AreNetworkToolsEnabled}"
                           ToolTip.Tip="搜索网页并读取页面内容">
               <StackPanel Classes="inlinerow" Orientation="Horizontal">
-                <TextBlock Classes="icon" Text="&#xE721;" FontSize="12" Margin="0,0,6,0"
+                <TextBlock Classes="icon toolicon" Text="&#xE721;" FontSize="12"
                            VerticalAlignment="Center" />
-                <TextBlock Text="网络访问" VerticalAlignment="Center" />
+                <TextBlock Classes="toolname" Text="网络访问" VerticalAlignment="Center" />
               </StackPanel>
             </ToggleButton>
 
@@ -403,7 +733,7 @@
                            MaxWidth="140" TextTrimming="CharacterEllipsis"
                            Margin="0,0,5,0" VerticalAlignment="Center" />
                 <TextBlock Classes="icon" Text="&#xE70D;" FontSize="8"
-                           Margin="0,1,0,0" VerticalAlignment="Center" />
+                           VerticalAlignment="Center" />
               </StackPanel>
               <Button.Flyout>
                 <Flyout Placement="TopEdgeAlignedLeft" FlyoutPresenterClasses="molaflyout">
@@ -471,7 +801,7 @@
         </Border>
 
         <!-- 低调工具菜单：把演示文稿创作与文稿库入口收进二级菜单，避免普通对话多出醒目按钮。 -->
-        <Button Name="PART_MoreTools" Classes="toolchip moretools"
+        <Button Name="PART_MoreTools" Classes="toolchip iconchip"
                 IsVisible="{Binding IsSlidesMenuVisible}"
                 ToolTip.Tip="更多工具" AutomationProperties.Name="更多工具">
           <TextBlock Classes="icon" Text="&#xE712;" FontSize="13" VerticalAlignment="Center" />
@@ -507,232 +837,8 @@
         </Button>
       </WrapPanel>
 
-      <Border Grid.Row="2" Classes="imageoptions" IsVisible="{Binding IsImageOptionsVisible}">
-        <WrapPanel Orientation="Horizontal">
-          <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,16,4">
-            <TextBlock Text="比例" Classes="muted" FontSize="12"
-                       VerticalAlignment="Center" Margin="0,0,8,0" />
-            <ListBox Name="PART_AspectRatio" Classes="chiplist"
-                     ItemsSource="{Binding ImageAspectRatioOptions}"
-                     SelectedValue="{Binding ImageAspectRatio, Mode=TwoWay}"
-                     SelectedValueBinding="{Binding Value}">
-              <ListBox.ItemsPanel>
-                <ItemsPanelTemplate><WrapPanel Orientation="Horizontal" /></ItemsPanelTemplate>
-              </ListBox.ItemsPanel>
-              <ListBox.ItemTemplate>
-                <DataTemplate x:DataType="vm:ImageGenerationOption">
-                  <TextBlock Text="{Binding Label}" />
-                </DataTemplate>
-              </ListBox.ItemTemplate>
-            </ListBox>
-          </StackPanel>
-          <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,0,4">
-            <TextBlock Text="风格" Classes="muted" FontSize="12"
-                       VerticalAlignment="Center" Margin="0,0,8,0" />
-            <ListBox Name="PART_ImageStyle" Classes="chiplist"
-                     ItemsSource="{Binding ImageStyleOptions}"
-                     SelectedValue="{Binding ImageStyle, Mode=TwoWay}"
-                     SelectedValueBinding="{Binding Value}">
-              <ListBox.ItemsPanel>
-                <ItemsPanelTemplate><WrapPanel Orientation="Horizontal" /></ItemsPanelTemplate>
-              </ListBox.ItemsPanel>
-              <ListBox.ItemTemplate>
-                <DataTemplate x:DataType="vm:ImageGenerationOption">
-                  <TextBlock Text="{Binding Label}" />
-                </DataTemplate>
-              </ListBox.ItemTemplate>
-            </ListBox>
-          </StackPanel>
-        </WrapPanel>
-      </Border>
-
-      <!-- Row 3: textarea. ComposerTextBox — MinHeight 56, MaxHeight 240,
-           Padding 6,4, Font.Cjk at Font.Size.BodyLg. -->
-      <Panel Grid.Row="3">
-      <TextBox Name="PART_Input"
-               Text="{Binding Text, Mode=TwoWay}"
-               PlaceholderText="{Binding ComposerPlaceholder}"
-               AcceptsReturn="True"
-               TextWrapping="Wrap"
-               MinHeight="56"
-               MaxHeight="240"
-               Padding="6,4"
-               FontFamily="{DynamicResource Font.Cjk}"
-               FontSize="{DynamicResource Font.Size.BodyLg}"
-               ScrollViewer.VerticalScrollBarVisibility="Auto"
-               ScrollViewer.HorizontalScrollBarVisibility="Disabled" />
-      <!-- Voice transcript in place of the input box, frozen at its height while a take runs. -->
-      <Border Name="PART_VoicePanel" Classes="voicepanel" Focusable="True"
-              IsVisible="{Binding Voice.IsActive, FallbackValue=False}">
-        <ScrollViewer Name="PART_VoiceScroll" VerticalScrollBarVisibility="Auto"
-                      HorizontalScrollBarVisibility="Disabled">
-          <TextBlock Classes="voicetext"><Run Text="{Binding Voice.Transcript}" /><Run Text="{Binding Voice.PanelStatus}"
-              Foreground="{DynamicResource Brush.Text.Muted}" /></TextBlock>
-        </ScrollViewer>
-      </Border>
-      </Panel>
-
-      <!-- Row 4: hint on the left, context gauge and send/stop on the right -->
-      <Grid Grid.Row="4" ColumnDefinitions="Auto,*,Auto,Auto,Auto" Margin="0,6,0,0">
-        <StackPanel Grid.Column="0" Orientation="Horizontal">
-        <!-- 审批模式。状态，不是事件：只在这里显示，不发横幅。 -->
-        <Button Name="PART_ApprovalMode"
-                Classes="modechip"
-                Classes.auto="{Binding IsApprovalModeAuto}"
-                Classes.full="{Binding IsApprovalModeFull}"
-                IsVisible="{Binding IsApprovalModeVisible}"
-                ToolTip.Tip="{Binding ApprovalModeToolTip}"
-                AutomationProperties.Name="审批模式"
-                VerticalAlignment="Center"
-                Margin="0,0,8,0">
-          <StackPanel Orientation="Horizontal" Spacing="6">
-            <TextBlock Classes="icon modeglyph modechiptext" Text="{Binding ApprovalModeGlyph}" FontSize="12"
-                       VerticalAlignment="Center" />
-            <TextBlock Classes="modechiptext" Text="{Binding ApprovalModeLabel}" FontSize="12" VerticalAlignment="Center" />
-            <Ellipse Width="6" Height="6" Fill="{DynamicResource Brush.Warning}"
-                     IsVisible="{Binding ShowsReviewModelWarning}" VerticalAlignment="Center" />
-            <TextBlock Classes="icon modechiptext" Text="&#xE70D;" FontSize="8" Margin="1,1,0,0" VerticalAlignment="Center" />
-          </StackPanel>
-          <Button.Flyout>
-            <Flyout Placement="TopEdgeAlignedLeft" FlyoutPresenterClasses="molaflyout">
-              <Border Classes="flyoutsurface approvalpanel" Width="320">
-                <StackPanel>
-                  <TextBlock Text="审批模式" Classes="muted" FontSize="12" FontWeight="SemiBold" Margin="10,2,10,6" />
-
-                  <Button Classes="modeoption" Tag="Approval" Click="OnPickApprovalMode">
-                    <Grid ColumnDefinitions="18,10,*,Auto">
-                      <TextBlock Classes="icon" Text="&#xEA18;" FontSize="13" Margin="0,2,0,0" />
-                      <StackPanel Grid.Column="2" Spacing="1">
-                        <TextBlock Text="按需审批" FontWeight="SemiBold" />
-                        <TextBlock Classes="muted" FontSize="{DynamicResource Font.Size.XSmall}" TextWrapping="Wrap"
-                                   Text="写入文件、访问工作目录外路径及浏览器操作需确认" />
-                      </StackPanel>
-                      <TextBlock Grid.Column="3" Classes="icon modecheck" Text="&#xE73E;" FontSize="12"
-                                 IsVisible="{Binding IsApprovalModeManual}" />
-                    </Grid>
-                  </Button>
-
-                  <!-- Without a review model, switching to automatic review would only mean every
-                       prompt is handed to a reviewer that is not there. The row below says why. -->
-                  <Button Classes="modeoption" Tag="AutoReview" Click="OnPickApprovalMode"
-                          IsEnabled="{Binding IsAutoReviewSelectable}">
-                    <Grid ColumnDefinitions="18,10,*,Auto">
-                      <TextBlock Classes="icon autoglyph" Text="&#xE99A;" FontSize="13" Margin="0,2,0,0" />
-                      <StackPanel Grid.Column="2" Spacing="1">
-                        <TextBlock Text="自动审批" FontWeight="SemiBold" />
-                        <TextBlock Classes="muted" FontSize="{DynamicResource Font.Size.XSmall}" TextWrapping="Wrap"
-                                   Text="将自主审批命令安全性，如发现不安全之处将会暂停操作" />
-                      </StackPanel>
-                      <TextBlock Grid.Column="3" Classes="icon modecheck" Text="&#xE73E;" FontSize="12"
-                                 IsVisible="{Binding IsApprovalModeAuto}" />
-                    </Grid>
-                  </Button>
-
-                  <!-- The review model is chosen in settings only: it is a standing choice, not
-                       something to change mid-conversation. Here it is shown, with the way there. -->
-                  <Border Classes="reviewerline" Classes.missing="{Binding IsReviewModelMissing}">
-                    <Grid ColumnDefinitions="*,Auto">
-                      <Panel VerticalAlignment="Center">
-                        <TextBlock IsVisible="{Binding !IsReviewModelMissing}" TextTrimming="CharacterEllipsis"
-                                   Text="{Binding ReviewModelLabel, StringFormat='审批模型 · {0}'}"
-                                   ToolTip.Tip="{Binding ReviewModelLabel}" />
-                        <TextBlock IsVisible="{Binding IsReviewModelMissing}"
-                                   Text="{Binding ReviewModelMissingText}" />
-                      </Panel>
-                      <Button Grid.Column="1" Classes="textlink" Margin="8,0,0,0" Click="OnOpenApprovalSettings"
-                              Content="模型配置" ToolTip.Tip="在 设置 › 权限与审批 中修改审批模型" />
-                    </Grid>
-                  </Border>
-
-                  <Button Classes="modeoption" Tag="FullAccess" Click="OnPickApprovalMode">
-                    <Grid ColumnDefinitions="18,10,*,Auto">
-                      <TextBlock Classes="icon fullglyph" Text="&#xE7BA;" FontSize="13" Margin="0,2,0,0" />
-                      <StackPanel Grid.Column="2" Spacing="1">
-                        <TextBlock Text="完全权限" FontWeight="SemiBold" />
-                        <TextBlock Classes="muted" FontSize="{DynamicResource Font.Size.XSmall}" TextWrapping="Wrap"
-                                   Text="常规操作将直接执行，高风险操作仍需确认" />
-                      </StackPanel>
-                      <TextBlock Grid.Column="3" Classes="icon modecheck" Text="&#xE73E;" FontSize="12"
-                                 IsVisible="{Binding IsApprovalModeFull}" />
-                    </Grid>
-                  </Button>
-
-                  <Border Classes="divider" Margin="4,6,4,0" />
-                </StackPanel>
-              </Border>
-            </Flyout>
-          </Button.Flyout>
-        </Button>
-
-        <Button Name="PART_Project"
-                Classes="modechip"
-                IsVisible="{Binding IsProjectVisible}"
-                ToolTip.Tip="{Binding Chat.ActiveProject.FolderLines, FallbackValue=选择项目文件夹, TargetNullValue=选择项目文件夹}"
-                AutomationProperties.Name="项目"
-                VerticalAlignment="Center"
-                Margin="0,0,8,0">
-          <StackPanel Orientation="Horizontal" Spacing="6">
-            <TextBlock Classes="icon modechiptext" Text="&#xE8B7;" FontSize="12" VerticalAlignment="Center" />
-            <TextBlock Classes="modechiptext" FontSize="12" MaxWidth="140" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"
-                       Text="{Binding Chat.ActiveProject.Name, FallbackValue=项目, TargetNullValue=项目}"
-                       VerticalAlignment="Center" />
-            <TextBlock Classes="icon modechiptext" Text="&#xE70D;" FontSize="8" Margin="1,1,0,0" VerticalAlignment="Center" />
-          </StackPanel>
-          <Button.Flyout>
-            <Flyout Placement="TopEdgeAlignedLeft" FlyoutPresenterClasses="molaflyout">
-              <Border Classes="flyoutsurface approvalpanel" Width="320">
-                <StackPanel>
-                  <TextBlock Text="项目" Classes="muted" FontSize="12" FontWeight="SemiBold" Margin="10,2,10,6" />
-                  <TextBlock Classes="muted" FontSize="{DynamicResource Font.Size.XSmall}" TextWrapping="Wrap" Margin="10,0,10,6"
-                             IsVisible="{Binding !CanChooseProject}" Text="{Binding Chat.ActiveProject.FolderLines}" />
-                  <StackPanel IsVisible="{Binding CanChooseProject}">
-                    <Button Classes="modeoption" Click="OnPickProject"
-                            IsVisible="{Binding Chat.ActiveProject, Converter={x:Static ObjectConverters.IsNotNull}}">
-                      <Grid ColumnDefinitions="18,10,*">
-                        <TextBlock Classes="icon" Text="&#xE711;" FontSize="12" VerticalAlignment="Center" />
-                        <TextBlock Grid.Column="2" Text="不使用项目" />
-                      </Grid>
-                    </Button>
-                    <ScrollViewer MaxHeight="280" HorizontalScrollBarVisibility="Disabled">
-                      <ItemsControl ItemsSource="{Binding Chat.Projects.Projects}">
-                        <ItemsControl.ItemTemplate>
-                          <DataTemplate x:DataType="vm:ProjectItemViewModel">
-                            <Button Classes="modeoption" Click="OnPickProject">
-                              <Grid ColumnDefinitions="18,10,*">
-                                <TextBlock Classes="icon" Text="&#xE8B7;" FontSize="13" Margin="0,2,0,0" />
-                                <StackPanel Grid.Column="2" Spacing="1">
-                                  <TextBlock Text="{Binding Name}" FontWeight="SemiBold"
-                                             TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
-                                  <TextBlock Classes="muted" FontSize="{DynamicResource Font.Size.XSmall}" Text="{Binding Path}"
-                                             TextWrapping="NoWrap" TextTrimming="PathSegmentEllipsis" />
-                                </StackPanel>
-                              </Grid>
-                            </Button>
-                          </DataTemplate>
-                        </ItemsControl.ItemTemplate>
-                      </ItemsControl>
-                    </ScrollViewer>
-                    <Button Classes="modeoption" Click="OnPickProjectFolder">
-                      <Grid ColumnDefinitions="18,10,*">
-                        <TextBlock Classes="icon" Text="&#xE710;" FontSize="12" VerticalAlignment="Center" />
-                        <TextBlock Grid.Column="2" Text="选择文件夹…" />
-                      </Grid>
-                    </Button>
-                  </StackPanel>
-                  <Button Classes="modeoption" Click="OnEditProject"
-                          IsVisible="{Binding Chat.ActiveProject, Converter={x:Static ObjectConverters.IsNotNull}}">
-                    <Grid ColumnDefinitions="18,10,*">
-                      <TextBlock Classes="icon" Text="&#xE713;" FontSize="12" VerticalAlignment="Center" />
-                      <TextBlock Grid.Column="2" Text="项目设置" />
-                    </Grid>
-                  </Button>
-                </StackPanel>
-              </Border>
-            </Flyout>
-          </Button.Flyout>
-        </Button>
-        </StackPanel>
-        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center"
+      <Panel Height="32">
+        <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center"
                     ClipToBounds="True" IsVisible="{Binding Voice.IsActive, FallbackValue=False}">
           <Border Classes="voicecapsule" IsVisible="{Binding Voice.IsRecording, FallbackValue=False}">
             <StackPanel Orientation="Horizontal" Spacing="8">
@@ -747,14 +853,26 @@
           <TextBlock Classes="voicestatus error" Text="{Binding Voice.FailureText}"
                      IsVisible="{Binding Voice.IsFailed, FallbackValue=False}" />
         </StackPanel>
-        <TextBlock Grid.Column="1" Name="PART_Hint" Classes="muted" VerticalAlignment="Center"
-                   Text="{Binding ComposerHint}" TextTrimming="CharacterEllipsis" MaxLines="1"
-                   FontSize="{DynamicResource Font.Size.XSmall}" ToolTip.Tip="{Binding ComposerHint}"
-                   IsVisible="{Binding !Voice.IsActive, FallbackValue=True}" />
+        <Panel Name="PART_HintSpace" Margin="6,0,0,0">
+          <Panel.IsVisible>
+            <MultiBinding Converter="{x:Static BoolConverters.And}">
+              <Binding Path="!IsStartPage" />
+              <Binding Path="Chat.IsWork" />
+              <Binding Path="!Voice.IsActive" FallbackValue="True" />
+            </MultiBinding>
+          </Panel.IsVisible>
+          <TextBlock Name="PART_Hint" Classes="muted" VerticalAlignment="Center"
+                     Text="{Binding ComposerHint}" TextTrimming="CharacterEllipsis" MaxLines="1"
+                     FontSize="{DynamicResource Font.Size.XSmall}" ToolTip.Tip="{Binding ComposerHint}" />
+        </Panel>
 
+      </Panel>
+      </DockPanel>
+
+      <Grid Name="PART_Footer" Grid.Row="4" Grid.Column="1" ColumnDefinitions="Auto,Auto,Auto" VerticalAlignment="Bottom">
         <!-- Running background tasks of this conversation. State, not an event:
              a count beside the gauge, the list and its stop buttons behind it. -->
-        <Button Grid.Column="2"
+        <Button Grid.Column="0"
                 Name="PART_Tasks"
                 Classes="contextgauge"
                 IsVisible="{Binding Chat.HasRunningTasks}"
@@ -815,7 +933,7 @@
         <!-- Context gauge. Sits beside 发送 because that is where the decision it
              informs gets made: send another turn, or compact first. Absent rather
              than empty until there is a real reading — see ContextGaugeViewModel. -->
-        <Button Grid.Column="3"
+        <Button Grid.Column="1"
                 Name="PART_ContextGauge"
                 Classes="contextgauge"
                 IsVisible="{Binding ContextGauge.IsVisible}"
@@ -942,7 +1060,7 @@
              people cancel answers they wanted to keep. -->
         <!-- Running-turn send sits beside 停止 rather than replacing it: both are live while the
              turn runs, and neither should move under the cursor. -->
-        <StackPanel Grid.Column="4" Orientation="Horizontal" Spacing="6">
+        <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6">
         <Button Name="PART_Mic"
                 Classes="voiceicon"
                 ToolTip.Tip="语音输入"
@@ -1028,14 +1146,6 @@
                 ToolTip.Tip="结束录音并填入"
                 Command="{Binding Voice.FinishCommand}"
                 IsVisible="{Binding Voice.IsRecording, FallbackValue=False}" />
-        <Button Name="PART_Inject"
-                Classes="inject"
-                 Command="{Binding SendDuringTaskCommand}"
-                 IsEnabled="{Binding !Voice.IsActive, FallbackValue=True}"
-                 IsVisible="{Binding IsInjectAvailable}"
-                 ToolTip.Tip="{Binding DefaultInjectionTooltip}">
-          <TextBlock Classes="icon" Text="&#xE724;" FontSize="14" />
-        </Button>
         <Panel>
           <Button Name="PART_Send"
                   Classes="send"
@@ -1068,6 +1178,24 @@
                        Foreground="{DynamicResource Brush.Text.OnPrimary}" />
           </Button>
         </Panel>
+        <Button Name="PART_Inject" Classes="send" Command="{Binding SendDuringTaskCommand}"
+                IsVisible="{Binding ShowRunningSend}" IsEnabled="{Binding !Voice.IsActive, FallbackValue=True}"
+                AutomationProperties.Name="{Binding DefaultInjectionLabel}" ToolTip.Tip="{Binding DefaultInjectionTooltip}">
+          <Panel>
+            <TextBlock Classes="icon" Text="&#xE724;" FontSize="14" IsVisible="{Binding !QueueDuringTaskByDefault}"
+                       Foreground="{DynamicResource Brush.Text.OnPrimary}" />
+            <TextBlock Classes="icon" Text="&#xE823;" FontSize="15" IsVisible="{Binding QueueDuringTaskByDefault}"
+                       Foreground="{DynamicResource Brush.Text.OnPrimary}" />
+          </Panel>
+          <Button.ContextFlyout>
+            <MenuFlyout Placement="TopEdgeAlignedRight">
+              <MenuItem Header="插队引导" Command="{Binding SteerCommand}" />
+              <MenuItem Header="加入队列" Command="{Binding QueueCommand}" />
+              <Separator />
+              <MenuItem Header="{Binding SwitchRunningDefaultLabel}" Command="{Binding SwitchRunningDefaultCommand}" />
+            </MenuFlyout>
+          </Button.ContextFlyout>
+        </Button>
         </StackPanel>
       </Grid>
       </Grid>
@@ -1104,54 +1232,54 @@
     <Style Selector="Button.searchfooter:pointerover">
       <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Primary}" />
     </Style>
-    <Style Selector="Button.modechip">
-      <Setter Property="Height" Value="28" />
-      <Setter Property="MinHeight" Value="28" />
-      <Setter Property="Padding" Value="7,0,8,0" />
-      <Setter Property="CornerRadius" Value="{DynamicResource Radius.Md}" />
-      <Setter Property="BorderThickness" Value="1" />
-      <Setter Property="BorderBrush" Value="Transparent" />
-      <Setter Property="Background" Value="Transparent" />
-      <Setter Property="FontFamily" Value="{DynamicResource Font.Cjk}" />
+    <Style Selector="TextBlock.toolicon">
+      <Setter Property="Margin" Value="0,0,6,0" />
     </Style>
-    <Style Selector="Button.modechip TextBlock.modechiptext">
-      <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Secondary}" />
+    <Style Selector="WrapPanel#PART_Tools.compact TextBlock.toolname">
+      <Setter Property="IsVisible" Value="False" />
     </Style>
-    <Style Selector="Button.modechip:pointerover /template/ Border#PART_Root">
-      <Setter Property="Background" Value="{DynamicResource Brush.Bg.HoverOverlay}" />
+    <Style Selector="WrapPanel#PART_Tools.compact TextBlock.toolicon">
+      <Setter Property="Margin" Value="0" />
     </Style>
-    <Style Selector="Button.modechip.auto TextBlock.modechiptext">
+    <Style Selector="views|WorkEnginePicker.compact Button.engine">
+      <Setter Property="Padding" Value="4,0" />
+    </Style>
+    <Style Selector="TextBox#PART_Input">
+      <Setter Property="MinHeight" Value="56" />
+    </Style>
+    <Style Selector="TextBox#PART_Input.start">
+      <Setter Property="MinHeight" Value="86" />
+    </Style>
+    <Style Selector="Button.engine.mola, Button.engine.codex, Button.engine.claude">
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Primary}" />
+    </Style>
+    <Style Selector="Button.engine.mola /template/ Border#PART_Root">
+      <Setter Property="Background" Value="{DynamicResource Brush.Bg.Tertiary}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
+    </Style>
+    <Style Selector="Button.engine.codex /template/ Border#PART_Root">
+      <Setter Property="Background" Value="#167581FF" />
+      <Setter Property="BorderBrush" Value="#387884F5" />
+    </Style>
+    <Style Selector="Button.engine.claude /template/ Border#PART_Root">
+      <Setter Property="Background" Value="#17E78254" />
+      <Setter Property="BorderBrush" Value="#40DB875D" />
+    </Style>
+    <!-- A toolchip whose color tells the approval mode. -->
+    <Style Selector="Button.modechip.auto">
       <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Hover}" />
     </Style>
     <Style Selector="Button.modechip.full /template/ Border#PART_Root">
       <Setter Property="Background" Value="{DynamicResource Brush.Warning.Surface}" />
       <Setter Property="BorderBrush" Value="{DynamicResource Brush.Warning.Border}" />
     </Style>
-    <Style Selector="Button.modechip.full TextBlock.modechiptext">
+    <Style Selector="Button.modechip.full">
       <Setter Property="Foreground" Value="{DynamicResource Brush.Warning.Foreground}" />
     </Style>
     <Style Selector="Button.modechip.full TextBlock.modeglyph">
       <Setter Property="Foreground" Value="{DynamicResource Brush.Warning}" />
     </Style>
 
-    <Style Selector="Border.approvalpanel">
-      <Setter Property="Padding" Value="6" />
-    </Style>
-    <Style Selector="Button.modeoption">
-      <Setter Property="Background" Value="Transparent" />
-      <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Primary}" />
-      <Setter Property="BorderThickness" Value="0" />
-      <Setter Property="Padding" Value="10,8" />
-      <Setter Property="CornerRadius" Value="{DynamicResource Radius.Sm}" />
-      <Setter Property="HorizontalAlignment" Value="Stretch" />
-      <Setter Property="HorizontalContentAlignment" Value="Stretch" />
-    </Style>
-    <Style Selector="Button.modeoption:pointerover /template/ Border#PART_Root, Button.modeoption:focus-visible /template/ Border#PART_Root">
-      <Setter Property="Background" Value="{DynamicResource Brush.Bg.HoverOverlay}" />
-    </Style>
-    <Style Selector="Button.modeoption:disabled">
-      <Setter Property="Opacity" Value="0.6" />
-    </Style>
     <Style Selector="Button.modeoption TextBlock.autoglyph, Button.modeoption TextBlock.modecheck">
       <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Hover}" />
     </Style>
@@ -1344,28 +1472,11 @@
       <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Primary}" />
     </Style>
 
-    <Style Selector="Button.inject">
-      <Setter Property="Width" Value="{DynamicResource Size.SendButton}" />
-      <Setter Property="Height" Value="{DynamicResource Size.SendButton}" />
-      <Setter Property="Padding" Value="0" />
-      <Setter Property="Background" Value="{DynamicResource Brush.Primary.Tint}" />
-      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary}" />
-      <Setter Property="BorderThickness" Value="0" />
-      <Setter Property="CornerRadius" Value="{DynamicResource Radius.Sm}" />
-      <Setter Property="HorizontalContentAlignment" Value="Center" />
-      <Setter Property="VerticalContentAlignment" Value="Center" />
-    </Style>
-    <Style Selector="Button.inject:pointerover /template/ Border#PART_Root">
-      <Setter Property="Background" Value="{DynamicResource Brush.Primary.Soft}" />
-    </Style>
-    <Style Selector="Button.inject TextBlock">
+    <Style Selector="TextBlock.inputmode">
       <Setter Property="Foreground" Value="{DynamicResource Brush.Primary}" />
     </Style>
-    <Style Selector="Button.inject:disabled /template/ Border#PART_Root">
-      <Setter Property="Background" Value="{DynamicResource Brush.Bg.Tertiary}" />
-    </Style>
-    <Style Selector="Button.inject:disabled TextBlock">
-      <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Muted}" />
+    <Style Selector="TextBlock.inputmode.queued">
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Secondary}" />
     </Style>
 
     <Style Selector="Button.refchipclose">
@@ -1422,7 +1533,7 @@
     <Style Selector="WrapPanel.toolstrip > :is(Button).toolchip">
       <Setter Property="Margin" Value="0,0,4,4" />
     </Style>
-    <Style Selector="Button.moretools">
+    <Style Selector="Button.iconchip">
       <Setter Property="Width" Value="30" />
       <Setter Property="Padding" Value="0" />
     </Style>

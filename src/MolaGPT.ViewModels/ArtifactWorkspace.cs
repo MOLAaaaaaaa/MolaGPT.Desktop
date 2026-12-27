@@ -52,7 +52,25 @@ public sealed class ArtifactWorkspace
 
     public ObservableCollection<ArtifactItemViewModel> Items { get; } = new();
 
-    public bool HasPhysical => _physical.Count > 0;
+    private readonly Dictionary<MessageViewModel, IReadOnlyList<ArtifactItemViewModel>> _outputs = new();
+    public bool HasPhysical => _physical.Count > 0 || _outputs.Count > 0;
+
+    public ArtifactItemViewModel ResolveOutput(MolaGPT.Core.Chat.Tools.PythonExecution.WorkspaceArtifact file)
+    {
+        var existing = Items.FirstOrDefault(i =>
+            string.Equals(i.FullPath, file.FullPath, StringComparison.OrdinalIgnoreCase));
+        if (existing == null) return new ArtifactItemViewModel(file);
+        existing.UpdatePhysical(file);
+        return existing;
+    }
+
+    // Agent edits and explicitly linked files need not be in the Python session scan.
+    public void SetOutputs(MessageViewModel message, IReadOnlyList<ArtifactItemViewModel> files)
+    {
+        if (files.Count > 0) _outputs[message] = files;
+        else if (!_outputs.Remove(message)) return;
+        Publish();
+    }
 
     /// <summary>The list changed shape (items added, removed or reordered).</summary>
     public event EventHandler? Changed;
@@ -87,7 +105,9 @@ public sealed class ArtifactWorkspace
     public void RemoveMessage(MessageViewModel message)
     {
         _seen.RemoveWhere(k => ReferenceEquals(k.Item1, message));
+        var removed = _outputs.Remove(message);
         if (_fences.Remove(message)) Regroup();
+        else if (removed) Publish();
     }
 
     /// <summary>The transcript was rebuilt from scratch (conversation switch or a
@@ -95,7 +115,8 @@ public sealed class ArtifactWorkspace
     public void ClearFences()
     {
         _seen.Clear();
-        if (_fences.Count == 0) return;
+        if (_fences.Count == 0 && _outputs.Count == 0) return;
+        _outputs.Clear();
         _fences.Clear();
         Regroup();
     }
@@ -107,7 +128,7 @@ public sealed class ArtifactWorkspace
         foreach (var file in files)
         {
             // Keep the selected instance when a later python run overwrites the file.
-            var existing = _physical.FirstOrDefault(p =>
+            var existing = Items.FirstOrDefault(p =>
                 string.Equals(p.FullPath, file.FullPath, StringComparison.OrdinalIgnoreCase));
             if (existing is null) hasNewOrUpdatedFiles = true;
             else hasNewOrUpdatedFiles |= existing.UpdatePhysical(file);
@@ -204,7 +225,9 @@ public sealed class ArtifactWorkspace
             .ThenBy(i => i.Id, StringComparer.Ordinal);
         DisambiguateTitles(fences);
 
-        var next = fences.Concat(_physical).ToList();
+        var files = _physical.Concat(_outputs.Values.SelectMany(group => group))
+            .DistinctBy(item => item.FullPath, StringComparer.OrdinalIgnoreCase);
+        var next = fences.Concat(files).ToList();
         if (next.SequenceEqual(Items)) return;
 
         Items.Clear();

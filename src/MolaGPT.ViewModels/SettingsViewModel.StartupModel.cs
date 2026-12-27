@@ -37,7 +37,8 @@ public sealed partial class SettingsViewModel
             if (_providerRegistry is not null)
             {
                 foreach (var provider in _providerRegistry.Providers
-                             .Where(p => ShowAccountFeatures || !MolaGptProviderIds.IsMolaGptAccount(p.Id))
+                             .Where(p => p.Kind != ProviderKind.ExternalAgent
+                                         && (ShowAccountFeatures || !MolaGptProviderIds.IsMolaGptAccount(p.Id)))
                              .OrderBy(p => p.DisplayName, StringComparer.CurrentCultureIgnoreCase))
                 {
                     foreach (var model in provider.Models)

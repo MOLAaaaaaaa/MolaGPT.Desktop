@@ -1,6 +1,7 @@
 using Dapper;
 using Microsoft.Data.Sqlite;
 using MolaGPT.Core.Chat;
+using MolaGPT.Core.Chat.Agents.External;
 
 namespace MolaGPT.Storage.Repositories;
 
@@ -288,10 +289,17 @@ public sealed class ConversationRepository
         ConversationChanged?.Invoke(id);
     }
 
-    public void CreateWithMessages(ConversationRow row, IReadOnlyList<MessageRow> messages)
+    public void CreateWithMessages(ConversationRow row, IReadOnlyList<MessageRow> messages, string? agentSessionId = null)
     {
         using var conn = _db.Open();
         using var tx = conn.BeginTransaction();
+        // Desktop and phone can finish loading the same history before either has saved it.
+        if (agentSessionId is not null && conn.ExecuteScalar<bool>(
+            @"SELECT EXISTS (SELECT 1 FROM conversations
+                WHERE deleted_at IS NULL AND provider_id = @ProviderId
+                  AND json_extract(role_context_json, '$.agent.sessionId') = @agentSessionId)",
+            new { row.ProviderId, agentSessionId }, tx))
+            throw new ExternalAgentException("该会话已在其他对话中接续。");
         var timelineId = row.ActiveTimelineId ?? row.Id + ":main";
         conn.Execute(
             @"INSERT INTO conversations (id, title, model_id, provider_id, created_at, updated_at,

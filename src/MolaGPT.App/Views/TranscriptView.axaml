@@ -470,6 +470,16 @@
                   </ItemsControl.ItemTemplate>
                 </ItemsControl>
 
+                <ItemsControl ItemsSource="{Binding Tool.FileChanges}" IsVisible="{Binding Tool.HasFileChanges}">
+                  <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="vm:AgentFileChangeViewModel"><views:AgentFileChangeView /></DataTemplate>
+                  </ItemsControl.ItemTemplate>
+                </ItemsControl>
+                <ScrollViewer MaxHeight="260" VerticalScrollBarVisibility="Auto" IsVisible="{Binding Tool.HasAgentOutput}">
+                  <SelectableTextBlock Text="{Binding Tool.AgentOutput}" TextWrapping="Wrap"
+                                       FontFamily="{DynamicResource Font.Mono}" FontSize="11" />
+                </ScrollViewer>
+
                 <TextBlock Text="{Binding Tool.Detail}" IsVisible="{Binding Tool.HasDetail}"
                            Classes="muted" FontSize="{DynamicResource Font.Size.XSmall}"
                            TextWrapping="Wrap" />
@@ -481,7 +491,7 @@
                   <r:RawPayloadView AnimateChanges="True" Text="{Binding Tool.DisplayArgumentsJson}"
                                     IsExpanded="{Binding IsArgumentsExpanded, Mode=TwoWay}" />
                 </Border>
-                <Border Classes="rawfold" IsVisible="{Binding Tool.HasResultPreview}">
+                <Border Classes="rawfold" IsVisible="{Binding Tool.ShowResultFold}">
                   <r:RawPayloadView AnimateChanges="True" Text="{Binding Tool.DisplayResultPreviewJson}"
                                     IsExpanded="{Binding IsResultExpanded, Mode=TwoWay}" />
                 </Border>
@@ -593,9 +603,48 @@
       </Border>
     </DataTemplate>
 
+    <DataTemplate DataType="r:SubagentRow">
+      <Button Classes="toolchip" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+              Margin="0,3" Padding="8,6" Click="OnOpenTasks" ToolTip.Tip="{Binding Title}">
+        <Grid ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="8">
+          <TextBlock Classes="icon" Text="&#xE716;" VerticalAlignment="Center" FontSize="14" />
+          <TextBlock Grid.Column="1" Text="{Binding Title}" FontSize="13" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+          <TextBlock Grid.Column="2" Text="{Binding State}" FontSize="12" Classes="muted" VerticalAlignment="Center" />
+          <TextBlock Grid.Column="3" Classes="icon" Text="&#xE76C;" FontSize="10" VerticalAlignment="Center" />
+        </Grid>
+      </Button>
+    </DataTemplate>
+
     <!-- ASSISTANT actions: icon-only, matching InlineActionButton. -->
     <DataTemplate DataType="r:ActionRow">
       <StackPanel Margin="0,8,0,10" Spacing="8">
+        <ItemsControl ItemsSource="{Binding Deliverables}" IsVisible="{Binding Deliverables.Count}"
+                      Margin="0,4,0,-6">
+          <ItemsControl.ItemsPanel>
+            <ItemsPanelTemplate><WrapPanel /></ItemsPanelTemplate>
+          </ItemsControl.ItemsPanel>
+          <ItemsControl.ItemTemplate>
+            <DataTemplate x:DataType="r:DeliveryCard">
+              <Button Classes="outline delivery" Padding="12,10" Margin="0,0,10,10" CornerRadius="10"
+                      Click="OnOpenDelivery" ToolTip.Tip="{Binding Name}" AutomationProperties.Name="{Binding Name}">
+                <Grid ColumnDefinitions="34,*" Width="242" ColumnSpacing="11">
+                  <Panel Height="38" VerticalAlignment="Center">
+                    <Border Classes="deliveryicon" Classes.sheet="{Binding Table}" Classes.picture="{Binding Image}"
+                            CornerRadius="7" Opacity="0.11" />
+                    <TextBlock Classes="icon deliveryicon" Classes.sheet="{Binding Table}" Classes.picture="{Binding Image}"
+                               Text="{Binding Icon}" FontSize="16" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                  </Panel>
+                  <StackPanel Grid.Column="1" Spacing="5" VerticalAlignment="Center">
+                    <TextBlock Text="{Binding Name}" FontSize="13" FontWeight="SemiBold"
+                               TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
+                    <TextBlock Text="{Binding Description}" FontSize="12" Foreground="{DynamicResource Brush.Text.Secondary}"
+                               TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
+                  </StackPanel>
+                </Grid>
+              </Button>
+            </DataTemplate>
+          </ItemsControl.ItemTemplate>
+        </ItemsControl>
 
         <!-- Sources from a web-search turn, behind one chip. The numbered list
              used to be here because the answer body printed bare [n] markers;
@@ -612,6 +661,44 @@
             <TextBlock Classes="icon" Text="&#xE70D;" FontSize="9" VerticalAlignment="Center"
                        Foreground="{DynamicResource Brush.Text.Muted}" />
           </StackPanel>
+        </Button>
+
+        <!-- What an external agent changed in the project, each file on click. -->
+        <Button Classes="sourcechip" HorizontalAlignment="Left" IsVisible="{Binding Message.HasFileChanges}">
+          <StackPanel Classes="inlinerow compact" Orientation="Horizontal" Spacing="6">
+            <TextBlock Classes="icon" Text="&#xE70F;" FontSize="12" VerticalAlignment="Center"
+                       Foreground="{DynamicResource Brush.Text.Secondary}" />
+            <TextBlock Text="{Binding Message.FileChangesLabel}" FontSize="12" VerticalAlignment="Center" />
+            <TextBlock Text="{Binding Message.FileChangesAdded}" FontSize="12" VerticalAlignment="Center"
+                       Foreground="{DynamicResource Brush.Success}" />
+            <TextBlock Text="{Binding Message.FileChangesRemoved}" FontSize="12" VerticalAlignment="Center"
+                       Foreground="{DynamicResource Brush.Error}" />
+            <TextBlock Classes="icon" Text="&#xE70D;" FontSize="9" VerticalAlignment="Center"
+                       Foreground="{DynamicResource Brush.Text.Muted}" />
+          </StackPanel>
+          <Button.Flyout>
+            <Flyout Placement="TopEdgeAlignedLeft" FlyoutPresenterClasses="molaflyout">
+              <Border Classes="flyoutsurface" Width="440">
+                <ScrollViewer MaxHeight="320" HorizontalScrollBarVisibility="Disabled">
+                  <ItemsControl ItemsSource="{Binding Message.FileChanges}">
+                    <ItemsControl.ItemTemplate>
+                      <DataTemplate x:DataType="vm:AgentFileTotalsViewModel">
+                        <Grid ColumnDefinitions="*,Auto,Auto" Margin="4,5">
+                          <TextBlock Text="{Binding Path}" ToolTip.Tip="{Binding Path}" FontSize="12"
+                                     FontFamily="{DynamicResource Font.Mono}"
+                                     TextWrapping="NoWrap" TextTrimming="PathSegmentEllipsis" />
+                          <TextBlock Grid.Column="1" Text="{Binding AddedText}" FontSize="12" Margin="12,0,0,0"
+                                     Foreground="{DynamicResource Brush.Success}" />
+                          <TextBlock Grid.Column="2" Text="{Binding RemovedText}" FontSize="12" Margin="6,0,0,0"
+                                     Foreground="{DynamicResource Brush.Error}" />
+                        </Grid>
+                      </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                  </ItemsControl>
+                </ScrollViewer>
+              </Border>
+            </Flyout>
+          </Button.Flyout>
         </Button>
 
         <!-- Recoverable-error banner: turns a dead-end failure (no working
@@ -684,14 +771,14 @@
         <!-- Retry lives on the composer view model, so it is invoked through the
              view rather than bound: the row's DataContext is the transcript row. -->
         <Button Classes="inlineaction" Click="OnRetry" ToolTip.Tip="重新回答（使用当前模型）"
-                IsVisible="{Binding Message.CanRegenerate}" IsEnabled="{Binding Message.CanRetryReply}">
+                IsEnabled="{Binding Message.CanRetryReply}" IsVisible="{Binding Message.CanRegenerate}">
           <TextBlock Classes="icon" Text="&#xE72C;" FontSize="14" />
         </Button>
         <Button Classes="inlineaction" Click="OnCopyMessage" ToolTip.Tip="复制回答">
           <TextBlock Classes="icon" Text="&#xE8C8;" FontSize="14" />
         </Button>
         <Button Classes="inlineaction" Click="OnBranchToConversation" ToolTip.Tip="分支为新对话"
-                IsVisible="{Binding $parent[views:TranscriptView].AllowMessageEditing}">
+                IsVisible="{Binding $parent[views:TranscriptView].((vm:ChatViewModel)DataContext).CanBranch}">
           <TextBlock Classes="icon" Text="&#xE8A7;" FontSize="14" />
         </Button>
         <Button Classes="inlineaction" Click="OnMessageMore" ToolTip.Tip="编辑 · 续写 · 从此处建立分支"
@@ -750,7 +837,7 @@
   <Panel>
     <!-- The transcript needs virtualization but no selection model. -->
     <ScrollViewer Name="PART_Scroll"
-                  Padding="40,64,40,24"
+                  Padding="40,56,40,24"
                   Margin="0,0,0,160"
                   BringIntoViewOnFocusChange="False"
                   HorizontalScrollBarVisibility="Disabled"
@@ -763,84 +850,6 @@
         </ItemsControl.ItemsPanel>
       </r:TranscriptItemsControl>
     </ScrollViewer>
-
-    <!-- Welcome overlay, kept outside the scroller so its presence never
-         perturbs the virtualizing panel — the same reason the WPF version
-         made it a sibling ContentControl. -->
-    <StackPanel Name="PART_Welcome"
-                MaxWidth="720"
-                Margin="40,80,40,180"
-                HorizontalAlignment="Center" VerticalAlignment="Center"
-                IsVisible="False">
-      <!-- Inline brand row: logo + greeting on one line. -->
-      <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,0,0,10">
-        <Border Width="48" Height="48" CornerRadius="{DynamicResource Radius.Md}" Margin="0,0,16,0" ClipToBounds="True">
-          <Image Source="avares://MolaGPT.Desktop/Assets/app-logo.png"
-                 Stretch="UniformToFill"
-                 RenderOptions.BitmapInterpolationMode="HighQuality" />
-        </Border>
-        <TextBlock Text="时刻准备着。"
-                   FontSize="20" FontWeight="Medium"
-                   VerticalAlignment="Center"
-                   Foreground="{DynamicResource Brush.Text.Primary}" />
-      </StackPanel>
-      <TextBlock Text="问点什么，或者从下方挑一个开始。"
-                 FontSize="{DynamicResource Font.Size.Body}"
-                 HorizontalAlignment="Center"
-                 Margin="0,0,0,24"
-                 Opacity="0.75"
-                 Foreground="{DynamicResource Brush.Text.Secondary}" />
-      <ItemsControl Name="PART_Hints" HorizontalAlignment="Center">
-        <ItemsControl.ItemsPanel>
-          <ItemsPanelTemplate>
-            <WrapPanel HorizontalAlignment="Center" />
-          </ItemsPanelTemplate>
-        </ItemsControl.ItemsPanel>
-        <ItemsControl.ItemTemplate>
-          <DataTemplate x:DataType="x:String">
-            <Button Classes="hintchip liftable" Content="{Binding}" Click="OnHintChip" />
-          </DataTemplate>
-        </ItemsControl.ItemTemplate>
-      </ItemsControl>
-
-      <!-- Persona quick-pick — BYOK only. In MolaGPT-account mode the server
-           owns its own system prompts, so offering a role here would be a
-           control that quietly does nothing. -->
-      <StackPanel Name="PART_PersonaPick" HorizontalAlignment="Center" Margin="0,28,0,0"
-                  IsVisible="False">
-        <TextBlock Text="或者从一个角色开始"
-                   FontSize="{DynamicResource Font.Size.Small}"
-                   HorizontalAlignment="Center" Margin="0,0,0,10"
-                   Foreground="{DynamicResource Brush.Text.Muted}" />
-        <ItemsControl Name="PART_Personas" HorizontalAlignment="Center">
-          <ItemsControl.ItemsPanel>
-            <ItemsPanelTemplate>
-              <WrapPanel HorizontalAlignment="Center" />
-            </ItemsPanelTemplate>
-          </ItemsControl.ItemsPanel>
-          <ItemsControl.ItemTemplate>
-            <DataTemplate x:DataType="vm:PersonaItemViewModel">
-              <Button Classes="personacard liftable" Tag="{Binding Id}" Click="OnPersonaCard">
-                <StackPanel HorizontalAlignment="Center">
-                  <!-- An imported character card carries a portrait, and this
-                       is the one place it used to be dropped for the generic
-                       glyph: DisplayAvatar answers with the fallback glyph
-                       whenever the avatar is an image. PersonaAvatar draws
-                       either kind, and 36px keeps the glyph at the size this
-                       card has always drawn it. -->
-                  <views:PersonaAvatar Value="{Binding Avatar}" Width="36" Height="36"
-                                       HorizontalAlignment="Center"
-                                       Foreground="{DynamicResource Brush.Primary}" />
-                  <TextBlock Text="{Binding Name}" FontSize="12" FontWeight="SemiBold"
-                             HorizontalAlignment="Center" Margin="0,6,0,0"
-                             TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
-                </StackPanel>
-              </Button>
-            </DataTemplate>
-          </ItemsControl.ItemTemplate>
-        </ItemsControl>
-      </StackPanel>
-    </StackPanel>
 
     <!-- Scroll-to-bottom affordance: 32×32 circle, 36 above the composer.
          This margin and PART_Scroll's follow the composer's height in code
@@ -863,7 +872,7 @@
     <views:TurnRail Name="PART_TurnRail"
                     Width="20"
                     HorizontalAlignment="Left" VerticalAlignment="Center"
-                    Margin="10,72,0,176"
+                    Margin="10,56,0,176"
                     IsVisible="False"
                     TickBrush="{DynamicResource Brush.Text.Muted}"
                     ActiveBrush="{DynamicResource Brush.Text.Secondary}"
@@ -912,6 +921,16 @@
 
   <!-- ================================ styles ================================ -->
   <UserControl.Styles>
+    <Style Selector="Border.deliveryicon">
+      <Setter Property="Background" Value="{DynamicResource Brush.Info}" />
+      <Style Selector="^.sheet"><Setter Property="Background" Value="{DynamicResource Brush.Success}" /></Style>
+      <Style Selector="^.picture"><Setter Property="Background" Value="{DynamicResource Brush.Primary}" /></Style>
+    </Style>
+    <Style Selector="TextBlock.deliveryicon">
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Info}" />
+      <Style Selector="^.sheet"><Setter Property="Foreground" Value="{DynamicResource Brush.Success}" /></Style>
+      <Style Selector="^.picture"><Setter Property="Foreground" Value="{DynamicResource Brush.Primary}" /></Style>
+    </Style>
 
     <!-- Keep short replies aligned to the left edge of the conversation. -->
     <Style Selector="Border.assistantcol">
@@ -984,30 +1003,12 @@
     </Style>
 
     <!-- code / quote / table / tool -->
-    <Style Selector="Border.codepanel">
-      <Setter Property="Background" Value="{DynamicResource Brush.Bg.Tertiary}" />
-      <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
-      <Setter Property="BorderThickness" Value="1" />
-      <Setter Property="CornerRadius" Value="{DynamicResource Radius.Sm}" />
-      <Setter Property="Margin" Value="0,4,0,12" />
-      <Setter Property="ClipToBounds" Value="True" />
-    </Style>
-    <Style Selector="ScrollViewer.codescroll">
-      <Setter Property="VerticalScrollBarVisibility" Value="Disabled" />
-    </Style>
     <!-- Inside a tool card a fence is evidence, not the answer: cap it so 输入
          and 输出 stay side by side in one screen instead of pushing the whole
          card body past its own 620px scroller. -->
     <Style Selector="r|MolaGptMarkupBlockView ScrollViewer.codescroll">
       <Setter Property="VerticalScrollBarVisibility" Value="Auto" />
       <Setter Property="MaxHeight" Value="240" />
-    </Style>
-    <Style Selector="SelectableTextBlock.code, r|CodeTextBlock.code">
-      <Setter Property="FontFamily" Value="{DynamicResource Font.Mono}" />
-      <Setter Property="FontSize" Value="13" />
-      <Setter Property="LineHeight" Value="20" />
-      <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Primary}" />
-      <Setter Property="TextWrapping" Value="NoWrap" />
     </Style>
     <Style Selector="Border.mathpanel">
       <Setter Property="Background" Value="{DynamicResource Brush.Primary.Blockquote}" />
@@ -1477,25 +1478,6 @@
       <Setter Property="CornerRadius" Value="{DynamicResource Radius.Pill}" />
       <Setter Property="Padding" Value="12,8" />
       <Setter Property="Margin" Value="0,0,0,8" />
-    </Style>
-
-    <!-- HintChip: Bg.Tertiary, Radius.Md, Padding 14,6, Margin 0,0,8,8 -->
-    <!-- Button.hintchip moved to Theme/Controls.axaml — the image workbench's
-         empty-state prompt starters are the same offer and use the same chip. -->
-
-    <Style Selector="Button.personacard">
-      <Setter Property="Background" Value="{DynamicResource Brush.Bg.Elevated}" />
-      <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border.Subtle}" />
-      <Setter Property="BorderThickness" Value="1" />
-      <Setter Property="CornerRadius" Value="{DynamicResource Radius.Md}" />
-      <Setter Property="Padding" Value="14,12" />
-      <Setter Property="Margin" Value="6" />
-      <Setter Property="MinWidth" Value="140" />
-      <Setter Property="MaxWidth" Value="180" />
-    </Style>
-    <Style Selector="Button.personacard:pointerover /template/ Border#PART_Root">
-      <Setter Property="Background" Value="{DynamicResource Brush.Primary.Soft}" />
-      <Setter Property="BorderBrush" Value="{DynamicResource Brush.Primary.Border}" />
     </Style>
 
     <!-- scroll-to-bottom circle -->

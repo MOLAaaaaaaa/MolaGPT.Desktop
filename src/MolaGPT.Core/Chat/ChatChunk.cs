@@ -21,14 +21,15 @@ public sealed record ChatChunk(
     ContextUsageDelta? ContextUsage = null,
     RolePromptTrace? PromptTrace = null,
     InjectedMessageDelta? Injected = null,
-    System.Text.Json.Nodes.JsonObject? Subagents = null);
+    System.Text.Json.Nodes.JsonObject? Subagents = null,
+    Agents.External.ExternalAgentStateDelta? AgentState = null);
 
 /// <summary>
 /// A user-role message the agent took in mid-run: a message the user sent while the
 /// turn was running (插队 / 排队), or a background-task notification. Everything the
 /// agent says after it answers it, so the transcript splits the reply here.
 /// </summary>
-public sealed record InjectedMessageDelta(string Text);
+public sealed record InjectedMessageDelta(string Text, string? Id = null);
 
 /// <summary>
 /// How full the model's context is after this turn.

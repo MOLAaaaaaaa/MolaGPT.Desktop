@@ -53,7 +53,7 @@ public sealed class ArtifactCanvasBodyHost : UserControl
     {
         if (e.PropertyName is nameof(MainViewModel.SelectedArtifact)
             or nameof(MainViewModel.ArtifactSourceMode)
-            or nameof(MainViewModel.ArtifactCanvasVisible)
+            or nameof(MainViewModel.IsArtifactPreviewVisible)
             or nameof(MainViewModel.ArtifactPanelVisible))
         {
             Sync();
@@ -75,13 +75,17 @@ public sealed class ArtifactCanvasBodyHost : UserControl
             if (_watched is not null) _watched.PropertyChanged += OnArtifactChanged;
         }
 
-        // A closed drawer runs nothing: the page is blanked, not just hidden.
-        if (_main is null || !_main.ArtifactCanvasVisible || !_main.ArtifactPanelVisible)
+        if (_main is null || !_main.ArtifactCanvasVisible || selected is null)
         {
             _body.Clear();
             return;
         }
 
+        if (!_main.ArtifactsOpen)
+        {
+            _body.HidePreview();
+            return;
+        }
         _body.Show(selected, _main.ArtifactSourceMode, _main.Chat.ConversationId);
     }
 }

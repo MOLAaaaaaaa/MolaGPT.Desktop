@@ -1,0 +1,27 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="clr-namespace:MolaGPT.ViewModels;assembly=MolaGPT.ViewModels"
+             xmlns:r="clr-namespace:MolaGPT.App.Rendering"
+             x:Class="MolaGPT.App.Views.AgentFileChangeView"
+             x:DataType="vm:AgentFileChangeViewModel">
+  <Border Background="{DynamicResource Brush.Bg.Tertiary}" BorderBrush="{DynamicResource Brush.Border}"
+          BorderThickness="1" CornerRadius="{DynamicResource Radius.Sm}" Margin="0,0,0,6" ClipToBounds="True">
+    <StackPanel>
+      <Grid ColumnDefinitions="*,Auto,Auto,Auto" Margin="10,6">
+        <TextBlock Text="{Binding Path}" ToolTip.Tip="{Binding Path}" FontSize="12"
+                   FontFamily="{DynamicResource Font.Mono}" VerticalAlignment="Center"
+                   TextWrapping="NoWrap" TextTrimming="PathSegmentEllipsis" />
+        <TextBlock Grid.Column="1" Text="{Binding KindText}" Classes="muted" FontSize="11" Margin="8,0,0,0" VerticalAlignment="Center"
+                   IsVisible="{Binding KindText, Converter={x:Static ObjectConverters.IsNotNull}}" />
+        <TextBlock Grid.Column="2" Text="{Binding AddedText}" FontSize="11" Margin="8,0,0,0" VerticalAlignment="Center"
+                   FontFamily="{DynamicResource Font.Mono}" Foreground="{DynamicResource Brush.Success}" />
+        <TextBlock Grid.Column="3" Text="{Binding RemovedText}" FontSize="11" Margin="6,0,0,0" VerticalAlignment="Center"
+                   FontFamily="{DynamicResource Font.Mono}" Foreground="{DynamicResource Brush.Error}" />
+      </Grid>
+      <Border IsVisible="{Binding HasDiff}" Background="{DynamicResource Brush.Bg.Elevated}"
+              BorderBrush="{DynamicResource Brush.Border.Subtle}" BorderThickness="0,1,0,0">
+        <r:DiffView Diff="{Binding Diff}" MaxHeight="280" />
+      </Border>
+    </StackPanel>
+  </Border>
+</UserControl>

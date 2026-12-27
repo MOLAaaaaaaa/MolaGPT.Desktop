@@ -1,5 +1,5 @@
 using MolaGPT.Core.Chat;
-using MolaGPT.Core.Chat.Agents.Pi;
+using MolaGPT.Core.Chat.Agents;
 using MolaGPT.Core.Models;
 using MolaGPT.Storage;
 
@@ -15,7 +15,8 @@ public sealed record StoredConversation(
     ConversationRoleContext RoleContext)
 {
     public bool IsAtmosphereMode =>
-        Provider.ToAppMode().IsLocalAgent() && Persona?.Mode == ConversationMode.Atmosphere;
+        Provider.ToAppMode().IsLocalAgent() && Provider.Kind != ProviderKind.ExternalAgent
+        && Persona?.Mode == ConversationMode.Atmosphere;
 
     public string SystemPromptMode =>
         string.Equals(Row.SystemPromptMode, "append", StringComparison.OrdinalIgnoreCase) ? "append" : "override";
@@ -43,6 +44,14 @@ public sealed partial class ChatViewModel
     public IReadOnlyList<MessageRow> ReadStoredMessages(string conversationId) =>
         _messageRepo?.List(conversationId) ?? [];
 
+    internal void NotifyRemoteBranch(ConversationBranch branch) =>
+        ConversationTouched?.Invoke(this, new ConversationTouchedEventArgs(branch.Id, branch.Title, DateTimeOffset.UtcNow,
+            branch.ProviderId, _providers.GetById(branch.ProviderId ?? "")?.DisplayName));
+
+    internal MessageViewModel RemoteMessage(string id, MessageRow row) =>
+        (ConversationId == id ? Messages.FirstOrDefault(m => m.MessageId == row.Id) : null)
+        ?? CreateMessageViewModel(PrepareMessageSnapshot([row], id).Single());
+
     /// <summary>Every model a Work or BYOK conversation may continue with.</summary>
     public IEnumerable<(IChatProvider Provider, ProviderModel Model)> AgentModels() =>
         _providers.Providers
@@ -65,13 +74,15 @@ public sealed partial class ChatViewModel
     public StoredConversation? DraftConversation(
         string id, string? providerId, string? modelId, string? personaId, ConversationRoleContext? context = null)
     {
-        var models = AgentModels().Where(choice => choice.Provider is PiWorkProvider).ToList();
+        var models = AgentModels().Where(choice => choice.Provider is IAgentRunProvider).ToList();
         var matches = providerId is not null && modelId is not null
             ? models.Where(c => c.Provider.Id == providerId && c.Model.Id == modelId)
-            : models.Where(c => c.Provider == ActiveProvider && c.Model == ActiveModel).Concat(models);
+            : models.Where(c => c.Provider == ActiveProvider && c.Model == ActiveModel)
+                .Concat(models.Where(c => c.Provider.Kind != ProviderKind.ExternalAgent));
         if (!matches.Any()) return null;
         var choice = matches.First();
-        var persona = _personas?.Find(personaId) ?? _personas?.Find(ResolveDefaultPersonaId());
+        var persona = choice.Provider.Kind == ProviderKind.ExternalAgent ? null
+            : _personas?.Find(personaId) ?? _personas?.Find(ResolveDefaultPersonaId());
         var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         var row = new ConversationRow(
             Id: id,

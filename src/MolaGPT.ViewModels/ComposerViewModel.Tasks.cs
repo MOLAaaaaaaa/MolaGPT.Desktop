@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using MolaGPT.Core.Chat;
+using MolaGPT.Core.Chat.Agents;
 using MolaGPT.Core.Chat.Agents.Pi;
 using MolaGPT.Core.Chat.Tasks;
 using MolaGPT.Core.Chat.Tools;
@@ -20,16 +21,19 @@ namespace MolaGPT.ViewModels;
 /// </summary>
 public sealed class PendingInjectionViewModel
 {
-    public PendingInjectionViewModel(string text, bool followUp)
+    public PendingInjectionViewModel(string text, bool followUp, string? id = null)
     {
+        Id = id ?? Guid.NewGuid().ToString();
         Text = text;
         IsFollowUp = followUp;
     }
 
+    public string Id { get; }
+    internal bool Changing { get; set; }
     public string Text { get; }
     public bool IsFollowUp { get; }
 
-    public string ModeLabel => IsFollowUp ? "排队" : "插队";
+    public string ModeLabel => IsFollowUp ? "已排队" : "等待引导";
 
     public string Preview
     {
@@ -56,7 +60,7 @@ public sealed partial class ComposerViewModel
 
     private bool CanInject =>
         _activeTask is { AcceptsMessages: true, IsRegeneration: false, IsContinuation: false }
-        && _chat.ActiveProvider is PiWorkProvider
+        && _chat.ActiveProvider is IAgentRunProvider
         && !_chat.IsAtmosphereMode
         && !IsWaitingForAnswer
         && Attachments.Count == 0
@@ -64,22 +68,39 @@ public sealed partial class ComposerViewModel
 
     /// <summary>Show the running-turn send action beside 停止.</summary>
     public bool IsInjectAvailable => CanInject;
+    public bool ShowRunningSend => CanInjectText();
     public bool QueueDuringTaskByDefault => _settings?.RunningTaskSendModeIndex == 1;
+
+    public string SwitchRunningDefaultLabel => QueueDuringTaskByDefault
+        ? "各端默认改为「插队引导」" : "各端默认改为「加入队列」";
+
+    [RelayCommand]
+    private void SwitchRunningDefault() => SetRunningSendDefault(!QueueDuringTaskByDefault);
+
+    public void SetRunningSendDefault(bool queue)
+    {
+        if (_settings is null) throw new InvalidOperationException("发送设置不可用");
+        _settings.RunningTaskSendModeIndex = queue ? 1 : 0;
+    }
+
     // A pending question also disables injection. Use one text slot, not overlapping hints.
-    public string ComposerHint => IsWaitingForAnswer ? "等待回答"
+    public string ComposerHint => Approvals.IsVisible ? "待审批"
+        : IsWaitingForAnswer ? "待回答"
         : UserQuestions.ShowPhoneNotice ? "已在手机端回答"
         : IsInjectAvailable ? RunningSendHint
         : EnterToSend ? "Enter 发送 · Shift+Enter 换行" : "Enter 换行 · Ctrl+Enter 发送";
 
-    public string RunningSendHint => EnterToSend
-        ? QueueDuringTaskByDefault ? "Enter 排队 · Alt+Enter 插队" : "Enter 插队 · Alt+Enter 排队"
-        : QueueDuringTaskByDefault ? "Ctrl+Enter 排队 · Alt+Enter 插队" : "Ctrl+Enter 插队 · Alt+Enter 排队";
+    public string DefaultInjectionLabel => QueueDuringTaskByDefault ? "加入队列" : "插队引导";
+    public string RunningSendHint =>
+        $"{(EnterToSend ? "Enter" : "Ctrl+Enter")} {DefaultInjectionLabel} · Alt+Enter {(QueueDuringTaskByDefault ? "插队引导" : "加入队列")}";
     public string DefaultInjectionTooltip => QueueDuringTaskByDefault
-        ? "排队：本轮结束后送达" : "插队：当前步骤完成后送达";
+        ? "加入队列，当前任务结束后发送。右键选择发送方式"
+        : "插队引导，优先交给当前任务处理。右键选择发送方式";
 
     private void NotifyInjectState()
     {
         OnPropertyChanged(nameof(IsInjectAvailable));
+        OnPropertyChanged(nameof(ShowRunningSend));
         OnPropertyChanged(nameof(ComposerHint));
         SendCommand.NotifyCanExecuteChanged();
         SendDuringTaskCommand.NotifyCanExecuteChanged();
@@ -100,28 +121,69 @@ public sealed partial class ComposerViewModel
     [RelayCommand(CanExecute = nameof(CanInjectText))]
     public void SendDuringTask() => Inject(followUp: QueueDuringTaskByDefault);
 
+    public event Action<string>? PendingInputsChanged;
+
+    public IReadOnlyList<PendingInjectionViewModel> PendingInputs(string conversationId) =>
+        StreamFor(conversationId)?.Injections.ToArray() ?? [];
+
     [RelayCommand]
     private async Task WithdrawInjectionAsync(PendingInjectionViewModel? item)
     {
         if (item is null || _activeTask is not { } stream) return;
-        if (TemplateProvider(stream.ConversationId) is not { } agent) return;
-
-        RemoveInjection(stream, item);
-        PiWithdrawal result;
-        try
+        if (!await ChangePendingInputAsync(stream.ConversationId, item.Id, promote: false)) return;
+        if (_chat.ConversationId != stream.ConversationId)
         {
-            result = await agent.TryWithdrawAsync(stream.ConversationId, item.Text, item.IsFollowUp);
+            SaveUnsent(stream.ConversationId, item.Text);
+            return;
         }
-        catch (Exception)
-        {
-            // The sidecar is gone, and the turn with it.
-            result = PiWithdrawal.TurnEnded;
-        }
-
-        // Read before the withdrawal reached Pi: the transcript already shows it as sent.
-        if (result == PiWithdrawal.AlreadyTaken) return;
         RestoreToInput(item.Text);
         FocusRequested?.Invoke();
+    }
+
+    [RelayCommand]
+    private async Task PromoteInjectionAsync(PendingInjectionViewModel? item)
+    {
+        if (item is not null && _activeTask is { } stream)
+            await ChangePendingInputAsync(stream.ConversationId, item.Id, promote: true);
+    }
+
+    public async Task<bool> ChangePendingInputAsync(string conversationId, string inputId, bool promote)
+    {
+        if (StreamFor(conversationId) is not { AcceptsMessages: true } stream
+            || TemplateProvider(conversationId) is not { } agent
+            || stream.Injections.FirstOrDefault(i => i.Id == inputId) is not { Changing: false } item
+            || (promote && (!item.IsFollowUp || Approvals.HasPending(conversationId)
+                            || _userQuestions?.GetPending(conversationId) is not null))) return false;
+
+        item.Changing = true;
+        try
+        {
+            var result = await agent.TryWithdrawAsync(conversationId, item.Text, item.IsFollowUp,
+                stream.Cts.Token, inputId: item.Id);
+            if (result != QueueWithdrawal.Withdrawn || !stream.Injections.Contains(item)) return false;
+            RemoveInjection(stream, item, notify: !promote);
+            if (promote) EnqueueInput(stream, agent, new(item.Text, false, item.Id));
+            return true;
+        }
+        catch (OperationCanceledException) when (stream.Cts.IsCancellationRequested) { return false; }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Trace.WriteLine($"Queue change failed: {ex.Message}");
+            return false;
+        }
+        finally { item.Changing = false; }
+    }
+
+    private void EnqueueInput(BackgroundStreamTask stream, IAgentRunProvider agent, PendingInjectionViewModel item)
+    {
+        // Keep steers before follow-ups, preserving FIFO within both groups.
+        var at = item.IsFollowUp ? -1 : stream.Injections.FindIndex(i => i.IsFollowUp);
+        if (at < 0) at = stream.Injections.Count;
+        stream.Injections.Insert(at, item);
+        if (ReferenceEquals(stream, _activeTask)) PendingInjections.Insert(at, item);
+        // A settling provider leaves the chip here for FlushPendingInjections.
+        agent.TryEnqueue(stream.ConversationId, item.Text, item.IsFollowUp, item.Id);
+        PendingInputsChanged?.Invoke(stream.ConversationId);
     }
 
     private void Inject(bool followUp)
@@ -134,21 +196,15 @@ public sealed partial class ComposerViewModel
         text = WithQuote(Quote, text);
         Text = string.Empty;
         Quote = null;
-        var item = new PendingInjectionViewModel(text, followUp);
-        stream.Injections.Add(item);
-        PendingInjections.Add(item);
-        // Steering talks to the reply being written, so bring it into view.
-        // A queued message only goes out after the turn; nothing to look at yet.
+        EnqueueInput(stream, agent, new(text, followUp));
         if (!followUp) _chat.RequestScrollToLatest();
-        // A refusal means the turn is settling. The chip stays, and whatever is
-        // still waiting when the stream ends is sent as the next message.
-        agent.TryEnqueue(stream.ConversationId, text, followUp);
     }
 
-    private void RemoveInjection(BackgroundStreamTask stream, PendingInjectionViewModel item)
+    private void RemoveInjection(BackgroundStreamTask stream, PendingInjectionViewModel item, bool notify = true)
     {
         stream.Injections.Remove(item);
         if (ReferenceEquals(stream, _activeTask)) PendingInjections.Remove(item);
+        if (notify) PendingInputsChanged?.Invoke(stream.ConversationId);
     }
 
     /// <summary>Show the chips of the stream now on screen.</summary>
@@ -173,8 +229,9 @@ public sealed partial class ComposerViewModel
     /// The agent took in a queued message: close the reply so far, write the message
     /// as a turn of its own, and carry on in a new reply to it.
     /// </summary>
-    private async Task<MessageViewModel> SplitAtInjectionAsync(BackgroundStreamTask stream, MessageViewModel current, string text)
+    private async Task<MessageViewModel> SplitAtInjectionAsync(BackgroundStreamTask stream, MessageViewModel current, InjectedMessageDelta input)
     {
+        var text = input.Text;
         // A rewritten bubble cannot be split without losing its versions; nothing
         // is queued into those turns, so this only guards against the unexpected.
         if (stream.IsRegeneration || stream.IsContinuation) return current;
@@ -205,8 +262,9 @@ public sealed partial class ComposerViewModel
 
         stream.AssistantMessage = next;
         stream.RunningTools.Clear();
-        // Identical texts are interchangeable; the oldest goes, as Pi delivers in order.
-        var match = stream.Injections.FirstOrDefault(p => p.Text == text.Trim());
+        // Pi reports text in delivery order. External agents echo the input id.
+        var match = stream.Injections.FirstOrDefault(p => input.Id is not null
+            ? p.Id == input.Id : stream.ProviderKind != ProviderKind.ExternalAgent && p.Text == text.Trim());
         if (match is not null) RemoveInjection(stream, match);
         if (ReferenceEquals(_activeTask, stream))
             MessageSubmitted?.Invoke();
@@ -229,12 +287,10 @@ public sealed partial class ComposerViewModel
     {
         if (stream.Injections.Count == 0) return;
         var leftover = TakeInjections(stream);
+        PendingInputsChanged?.Invoke(stream.ConversationId);
         if (!wasAttached || _chat.ConversationId != stream.ConversationId)
         {
-            _unsentInjections[stream.ConversationId] =
-                _unsentInjections.TryGetValue(stream.ConversationId, out var earlier)
-                    ? earlier + "\n\n" + leftover
-                    : leftover;
+            SaveUnsent(stream.ConversationId, leftover);
             return;
         }
         PendingInjections.Clear();
@@ -256,6 +312,9 @@ public sealed partial class ComposerViewModel
     {
         if (_unsentInjections.Remove(conversationId, out var leftover)) RestoreToInput(leftover);
     }
+
+    private void SaveUnsent(string id, string text) =>
+        _unsentInjections[id] = _unsentInjections.TryGetValue(id, out var earlier) ? earlier + "\n\n" + text : text;
 
     private void RestoreToInput(string text) =>
         Text = string.IsNullOrWhiteSpace(Text) ? text : text + "\n\n" + Text;
@@ -319,10 +378,10 @@ public sealed partial class ComposerViewModel
         _turnTemplates[conversationId] = new TurnTemplate(provider, model, slim, labels);
     }
 
-    private PiWorkProvider? TemplateProvider(string conversationId) =>
-        _turnTemplates.TryGetValue(conversationId, out var template)
-            ? template.Provider as PiWorkProvider
-            : _chat.ActiveProvider as PiWorkProvider;
+    private IAgentRunProvider? TemplateProvider(string conversationId) =>
+        (_turnTemplates.TryGetValue(conversationId, out var template) ? template.Provider
+            : StreamFor(conversationId) is { ProviderId: { } running } ? _chat.Providers.GetById(running)
+            : _chat.ActiveProvider) as IAgentRunProvider;
 
     /// <summary>
     /// Tasks the model has not heard the end of, appended to the message the user is

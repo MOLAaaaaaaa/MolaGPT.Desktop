@@ -24,7 +24,7 @@ namespace MolaGPT.Core.Chat.Agents.Pi;
 /// <see cref="PiRuntime"/>, which owns the processes. Only <c>molagpt-proxy</c>
 /// (Chat mode) bypasses it, because Chat has no agent loop to run.
 /// </summary>
-public sealed class PiWorkProvider : IChatProvider, IStatefulHistoryProvider, IOneShotTarget, IAsyncDisposable
+public sealed class PiWorkProvider : IAgentRunProvider, IStatefulHistoryProvider, IOneShotTarget, IAsyncDisposable
 {
     /// <summary>Provider id the sidecar extension registers (must match the value
     /// passed on the <c>pi --provider</c> flag and to <c>set_model</c>).</summary>
@@ -752,7 +752,7 @@ public sealed class PiWorkProvider : IChatProvider, IStatefulHistoryProvider, IO
     /// False when no turn is running or it has already settled — the caller then
     /// sends the text as an ordinary message instead.
     /// </summary>
-    public bool TryEnqueue(string? conversationId, string text, bool followUp)
+    public bool TryEnqueue(string? conversationId, string text, bool followUp, string? inputId = null)
     {
         if (!_activeTurns.TryGetValue(conversationId ?? PiRuntime.DraftKey, out var turn) || turn.Settled)
             return false;
@@ -760,17 +760,17 @@ public sealed class PiWorkProvider : IChatProvider, IStatefulHistoryProvider, IO
     }
 
     /// <summary>Take a queued message back out of the conversation's running turn.</summary>
-    public async Task<PiWithdrawal> TryWithdrawAsync(
+    public async Task<QueueWithdrawal> TryWithdrawAsync(
         string? conversationId,
         string text,
         bool followUp,
-        CancellationToken ct = default)
+        CancellationToken ct = default, string? inputId = null)
     {
         if (!_activeTurns.TryGetValue(conversationId ?? PiRuntime.DraftKey, out var turn) || turn.Settled)
-            return PiWithdrawal.TurnEnded;
+            return QueueWithdrawal.TurnEnded;
         return await turn.Session.WithdrawAsync(text, followUp, ct).ConfigureAwait(false)
-            ? PiWithdrawal.Withdrawn
-            : PiWithdrawal.AlreadyTaken;
+            ? QueueWithdrawal.Withdrawn
+            : QueueWithdrawal.AlreadyTaken;
     }
 
     /// <summary>
@@ -1015,6 +1015,10 @@ public sealed class PiWorkProvider : IChatProvider, IStatefulHistoryProvider, IO
                         || activity.ValueKind != JsonValueKind.String) return null;
                     var updateId = Str(root, "toolCallId");
                     if (!pendingArgs.ContainsKey(updateId)) return null;
+                    if (Str(root, "toolName") == Tasks.SubagentTool.ToolName && activity.GetString() is { } text
+                        && text.StartsWith(ToolActivity.SpawnedAgentPrefix, StringComparison.Ordinal))
+                        return new ChatChunk(Tool: new ToolCallDelta(preview.CardIdFor(updateId), Tasks.SubagentTool.ToolName,
+                            "running", ResultPreviewJson: JsonSerializer.Serialize(new { agent_id = text[ToolActivity.SpawnedAgentPrefix.Length..] })));
                     return new ChatChunk(Tool: new ToolCallDelta(
                         preview.CardIdFor(updateId), Str(root, "toolName"), "running", Activity: activity.GetString()));
                 }
@@ -1676,16 +1680,3 @@ public sealed record PiProviderCreds(
     bool StreamOnly = false,
     Action<System.Text.Json.Nodes.JsonObject>? AdaptBody = null,
     Action<HttpResponseMessage>? ResponseReceived = null);
-
-/// <summary>What became of a message taken back out of a running turn.</summary>
-public enum PiWithdrawal
-{
-    /// <summary>Removed from Pi's queue before the agent read it.</summary>
-    Withdrawn,
-
-    /// <summary>The agent had already read it; the transcript shows it as sent.</summary>
-    AlreadyTaken,
-
-    /// <summary>No turn is running, so nothing will deliver it.</summary>
-    TurnEnded,
-}

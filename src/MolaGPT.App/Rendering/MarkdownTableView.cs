@@ -175,6 +175,9 @@ public sealed class MarkdownTableView : TemplatedControl
         StreamTailFade.KeepTailOnLast(_host);
     }
 
+    // In a narrow report keep two columns visible and wrap wider tables cell by cell.
+    public bool FitColumns { get; init; }
+
     private void Rebuild()
     {
         _host.Children.Clear();
@@ -194,6 +197,9 @@ public sealed class MarkdownTableView : TemplatedControl
 
         for (var c = 0; c < columns; c++)
             _host.ColumnDefinitions.Add(new ColumnDefinition(GridLength.Auto));
+
+        if (FitColumns && columns == 2)
+            _host.ColumnDefinitions[0].Width = new GridLength(0.45, GridUnitType.Star);
 
         // Let the last column absorb slack so the table fills its measure
         // instead of hugging the text and leaving a ragged right edge.
@@ -220,6 +226,7 @@ public sealed class MarkdownTableView : TemplatedControl
             var content = new MarkdownTextBlock
             {
                 Markdown = text,
+                MaxWidth = FitColumns && _columns > 2 ? 244 : double.PositiveInfinity,
                 FontSize = FontSize,
                 LineHeight = LineHeight,
                 Foreground = Foreground,

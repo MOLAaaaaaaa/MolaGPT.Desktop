@@ -21,6 +21,31 @@ namespace MolaGPT.App.Views;
 
 public partial class TranscriptView : UserControl
 {
+    private void OnOpenTasks(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is ChatViewModel chat && sender is Button { DataContext: SubagentRow row })
+            chat.InspectTasks(row.Agents);
+    }
+
+    private async void OnOpenDelivery(object? sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { DataContext: DeliveryCard card } button ||
+            TopLevel.GetTopLevel(this) is not MainWindow { DataContext: MainViewModel main } owner ||
+            DataContext is not ChatViewModel chat || chat != main.Chat) return;
+        button.IsEnabled = false;
+        try
+        {
+            var item = await card.GetFileAsync(chat, owner);
+            if (item != null && chat.Artifacts.Contains(item)) main.OpenArtifact(item);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Net.Http.HttpRequestException
+                                   or OperationCanceledException or InvalidOperationException)
+        {
+            owner.NotificationCenter.Warning("无法预览文件", ex.Message, key: "delivery-preview");
+        }
+        finally { button.IsEnabled = true; }
+    }
+
     public static readonly StyledProperty<bool> AllowMessageEditingProperty =
         AvaloniaProperty.Register<TranscriptView, bool>(nameof(AllowMessageEditing));
     public static readonly StyledProperty<bool> IsRoleChatProperty =
@@ -91,6 +116,9 @@ public partial class TranscriptView : UserControl
     }
 
 
+    internal void SetDrawerHandlesVisible(bool visible) =>
+        PART_Scroll.Padding = new Thickness(40, 56, visible ? 56 : 40, 24);
+
     /// <summary>Space above the jump-to-latest button, over the reserve.</summary>
     private const double JumpLatestLift = 36;
 
@@ -137,10 +165,9 @@ public partial class TranscriptView : UserControl
         _rows = new TranscriptSource(_chat, CanAutoCollapseTools);
         _rows.CollectionChanged += (_, _) => OnRowsChanged();
         PART_Rows.ItemsSource = _rows;
-        PART_Hints.ItemsSource = _chat.HintChips;
         AttachTurns(previous, _chat);
 
-        UpdateWelcome();
+        UpdateEmptyState();
         RequestScrollToEnd(force: true);
         QueueMaybeLoadOlderMessages();
     }
@@ -150,7 +177,7 @@ public partial class TranscriptView : UserControl
         switch (e.PropertyName)
         {
             case nameof(ChatViewModel.ConversationId):
-                UpdateWelcome();
+                UpdateEmptyState();
                 // A different conversation always starts pinned to the newest
                 // message, whatever the user was doing in the previous one.
                 DismissTransientUi();
@@ -160,8 +187,7 @@ public partial class TranscriptView : UserControl
                 break;
             case nameof(ChatViewModel.IsEmpty):
             case nameof(ChatViewModel.IsConversationLoading):
-            case nameof(ChatViewModel.IsBYOKActive):
-                UpdateWelcome();
+                UpdateEmptyState();
                 break;
         }
     }
@@ -184,16 +210,14 @@ public partial class TranscriptView : UserControl
         _statsPinnedButton = null;
     }
 
-    private void UpdateWelcome()
+    private void UpdateEmptyState()
     {
         // Loading counts as not-empty. Opening a conversation clears Messages and
         // then awaits the database read, so for those frames the chat really is
-        // empty — and the welcome page, personas and hint chips flashed up
-        // between the old conversation and the new one on every switch.
+        // empty.
         var loading = _chat?.IsConversationLoading ?? false;
         var empty = (_chat?.IsEmpty ?? true) && !loading;
 
-        PART_Welcome.IsVisible = empty;
         // Local messages can arrive while the cloud refresh is still running.
         PART_LoadingSkeleton.IsVisible = loading && _chat?.IsEmpty == true;
 
@@ -208,7 +232,7 @@ public partial class TranscriptView : UserControl
         {
             // Assigned in two other places — ScrollChanged and AnimateToBottom —
             // neither of which necessarily runs when the rows are simply taken
-            // away. Left alone, "回到最新" stayed on screen over the welcome
+            // away. Left alone, "回到最新" stayed on screen over the start
             // page, pointing at a conversation that is no longer open.
             PART_JumpLatest.IsVisible = false;
             CancelWheelAnimation();
@@ -217,22 +241,7 @@ public partial class TranscriptView : UserControl
             if (_scroll is not null) _scroll.Offset = default;
         }
 
-        // Personas only exist for BYOK; a MolaGPT-account conversation gets its
-        // system prompt from the server, so the row is hidden rather than shown
-        // doing nothing.
-        var personas = _chat?.Personas?.Personas;
-        var offer = empty && _chat?.IsBYOKActive == true && personas is { Count: > 0 };
-        PART_PersonaPick.IsVisible = offer;
-        PART_Personas.ItemsSource = offer ? personas : null;
-
         UpdateTurnRail();
-
-    }
-
-    private void OnPersonaCard(object? sender, RoutedEventArgs e)
-    {
-        if (_chat is null) return;
-        if (sender is Control { Tag: string id } && id.Length > 0) _chat.SaveActivePersona(id);
     }
 
     internal bool CanAutoCollapseTools() => _followBottom && !_wheelAnimating && !_jumping
@@ -242,7 +251,7 @@ public partial class TranscriptView : UserControl
 
     private void OnRowsChanged()
     {
-        UpdateWelcome();
+        UpdateEmptyState();
         if (_followBottom) RequestScrollToEnd(force: false);
         QueueMaybeLoadOlderMessages();
     }
@@ -774,16 +783,6 @@ public partial class TranscriptView : UserControl
 
     // ---- row actions -------------------------------------------------------
 
-    /// <summary>Clicking a suggestion drops it into the composer, as in the
-    /// WPF WelcomeView.HintChip_Click.</summary>
-    private void OnHintChip(object? sender, RoutedEventArgs e)
-    {
-        if (sender is Button { Content: string text } && text.Length > 0)
-            HintChosen?.Invoke(this, text);
-    }
-
-    public event EventHandler<string>? HintChosen;
-
     /// <summary>Raised for actions the composer owns rather than the row.</summary>
     public event EventHandler<MessageViewModel>? RetryRequested;
     public event EventHandler<MessageViewModel>? EditRequested;
@@ -855,7 +854,7 @@ public partial class TranscriptView : UserControl
 
     private void OnBranchToConversation(object? sender, RoutedEventArgs e)
     {
-        if (AllowMessageEditing && sender is Control { DataContext: TranscriptRow row })
+        if (DataContext is ChatViewModel { CanBranch: true } && sender is Control { DataContext: TranscriptRow row })
             BranchToConversationRequested?.Invoke(this, row.Message);
     }
 
@@ -979,6 +978,8 @@ public partial class TranscriptView : UserControl
     {
         var rows = new List<(string Label, string Value)>(4);
         if (message.ModelLabel is { Length: > 0 } model) rows.Add(("模型", model));
+        if (_chat?.GetRoutedModelLabel(message) is { Length: > 0 } routed && routed != message.ModelLabel)
+            rows.Add(("使用模型", routed));
         if (message.FirstTokenText is { } ttft) rows.Add(("首字延迟", ttft));
         if (message.TokensText is { } tokens) rows.Add(("Tokens", tokens));
         if (message.Usage?.CacheReadTokens is { } cacheRead) rows.Add(("缓存命中", $"{cacheRead:N0} tokens"));

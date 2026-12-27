@@ -4,6 +4,7 @@ using System.Text.Json.Nodes;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using MolaGPT.Core.Chat;
+using MolaGPT.Core.Chat.Agents.External;
 using MolaGPT.Core.Chat.Agents.Pi;
 using MolaGPT.Core.Chat.Tasks;
 using MolaGPT.Core.Chat.Tools.PythonExecution;
@@ -11,6 +12,11 @@ using MolaGPT.Core.Models;
 using MolaGPT.Storage;
 
 namespace MolaGPT.ViewModels;
+
+public sealed record ExternalThread(ExternalAgentProvider Provider, string SessionId, string Folder)
+{
+    public string Batch => (Provider.Agent == ExternalAgentKind.Codex ? "codex:" : "claude:") + SessionId;
+}
 
 /// <summary>A running background task of the conversation on screen.</summary>
 public sealed partial class TaskChipViewModel : ObservableObject
@@ -28,7 +34,7 @@ public sealed partial class TaskChipViewModel : ObservableObject
 
     public string Id => _task.Id;
     public string Label => _task.Label;
-    public string KindLabel => _task.Kind == AgentTaskKinds.Agent ? "子 Agent" : "Python";
+    public string KindLabel => _task.Kind == AgentTaskKinds.Agent ? "子代理" : "Python";
     public bool CanInspect => _task.AgentId is not null;
     public string ElapsedText => TaskTools.FormatElapsed(_task.Elapsed);
 
@@ -66,13 +72,15 @@ public sealed partial class ChatViewModel
     public int RunningTaskCount => ConversationTasks.Count;
     public bool HasRunningTasks => ConversationTasks.Count > 0;
     public int SubagentCount => Subagents.Count;
+    public bool HasMultipleSubagents => Subagents.Count > 1;
     public bool HasSubagents => Subagents.Count > 0;
+    [ObservableProperty] private bool _hasRunningSubagents;
 
     /// <summary>Every task change in every conversation, on the UI thread.</summary>
     public event Action<AgentTask>? TaskChanged;
 
     public event Action<string>? AgentMessageQueued;
-    public event Action<string>? SubagentInspectRequested;
+    public event Action<string?>? SubagentInspectRequested;
 
     /// <param name="post">Runs an action on the UI thread. The registry raises its
     /// events wherever a task happened to end.</param>
@@ -102,6 +110,7 @@ public sealed partial class ChatViewModel
         Subagents.CollectionChanged += (_, _) =>
         {
             OnPropertyChanged(nameof(SubagentCount));
+            OnPropertyChanged(nameof(HasMultipleSubagents));
             OnPropertyChanged(nameof(HasSubagents));
         };
     }
@@ -167,16 +176,67 @@ public sealed partial class ChatViewModel
         }
     }
 
+    private IReadOnlyList<JsonObject> _externalChildren = [];
+
+    public ExternalThread? GetExternalThread(string conversationId)
+    {
+        if (!IsConversationLoading && ConversationId == conversationId && ActiveProvider is ExternalAgentProvider active
+            && RoleContext.Agent?.SessionId is { } session)
+            return new(active, session, ActiveProject?.Path ?? PythonExecutionTool.GetSessionDirectory(conversationId));
+        if (ReadStoredConversation(conversationId) is not { Provider: ExternalAgentProvider provider } stored
+            || stored.RoleContext.Agent?.SessionId is not { } parent) return null;
+        return new(provider, parent, Projects?.Find(stored.Row.ProjectId)?.Path ?? PythonExecutionTool.GetSessionDirectory(conversationId));
+    }
+
+    private async Task RestoreExternalChildrenAsync(ExternalThread thread, CancellationToken ct)
+    {
+        try
+        {
+            var children = await thread.Provider.ListChildrenAsync(thread.SessionId, thread.Folder, ct);
+            if (ct.IsCancellationRequested || RoleContext.Agent?.SessionId != thread.SessionId) return;
+            _externalChildren = children;
+            RefreshServerSubagents();
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        catch (Exception ex) when (ex is ExternalAgentException or IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
+        {
+            PerfTrace?.Invoke("agent.children", ex.Message);
+        }
+    }
+
+    internal void InspectExternalChild(SubagentViewModel item)
+    {
+        if (item.ExternalChildId is { } child && ConversationId is { } id && GetExternalThread(id) is { } thread
+            && item.Id == $"server:{thread.Batch}:{child}")
+            _ = item.ReadExternalAsync(thread, child, NavigationToken);
+    }
+
     public void RefreshServerSubagents()
     {
         var current = new Dictionary<string, JsonObject>(StringComparer.Ordinal);
+        var externalBatch = (ActiveProvider is ExternalAgentProvider { Agent: ExternalAgentKind.Codex } ? "codex:" : "claude:")
+            + RoleContext.Agent?.SessionId;
+        foreach (var child in _externalChildren)
+            current["server:" + externalBatch + ":" + ServerSubagents.Text(child, "id")] = child;
         var snapshots = _pendingOlderMessages.Select(message => message.Subagents)
             .Concat(Messages.Select(message => message.ServerSubagents));
         foreach (var snapshot in snapshots)
             if (snapshot is { } batches)
                 foreach (var batch in batches)
+                {
+                    if ((batch.Key.StartsWith("codex:", StringComparison.Ordinal) || batch.Key.StartsWith("claude:", StringComparison.Ordinal)) && batch.Key != externalBatch) continue;
                     foreach (var agent in batch.Value!.AsArray().OfType<JsonObject>())
-                        current["server:" + batch.Key + ":" + ServerSubagents.Text(agent, "id")] = agent;
+                    {
+                        var key = "server:" + batch.Key + ":" + ServerSubagents.Text(agent, "id");
+                        if (batch.Key == externalBatch && agent["model"] is null && current.TryGetValue(key, out var earlier))
+                        {
+                            var copy = (JsonObject)agent.DeepClone();
+                            copy["model"] = earlier["model"]?.DeepClone();
+                            current[key] = copy;
+                        }
+                        else current[key] = agent;
+                    }
+                }
         foreach (var item in Subagents.Where(item => item.IsServer && !current.ContainsKey(item.Id)).ToArray())
         {
             item.Dispose();
@@ -188,14 +248,41 @@ public sealed partial class ChatViewModel
             if (item is null) Subagents.Add(new SubagentViewModel(id, agent));
             else item.UpdateServer(agent);
         }
+        var byId = Subagents.ToDictionary(item => item.Id);
+        foreach (var message in Messages)
+        {
+            if (message.ServerSubagents is null && message.InlineAgents.Count == 0 && message.ToolCalls.Count == 0) continue;
+            var links = new List<(string? ToolId, SubagentViewModel Agent)>();
+            if (message.ServerSubagents is { } groups)
+            {
+                foreach (var (batch, value) in groups)
+                    if (value is JsonArray items)
+                        foreach (var item in items.OfType<JsonObject>())
+                            if (byId.TryGetValue("server:" + batch + ":" + ServerSubagents.Text(item, "id"), out var server)
+                                && server.ExternalChildId is null) links.Add((null, server));
+                var tools = message.ToolCalls.Where(t => t.Name == AgentTools.Task).Select(t => t.Id);
+                foreach (var (id, toolId) in ServerSubagents.ExternalChildren(groups, tools))
+                    if (byId.TryGetValue("server:" + id, out var agent)) links.Add((toolId, agent));
+            }
+            foreach (var tool in message.ToolCalls)
+                if (tool.SpawnedAgentId is { } id && byId.TryGetValue(id, out var agent))
+                    links.Add((tool.Id, agent));
+            if (!links.SequenceEqual(message.InlineAgents)) message.InlineAgents = links;
+        }
         UpdateTaskClock();
+    }
+
+    public void InspectTasks(IReadOnlyList<SubagentViewModel> agents)
+    {
+        if (agents.Count > 0 && Subagents.Contains(agents[0]))
+            SubagentInspectRequested?.Invoke(agents.Count == 1 ? agents[0].Id : null);
     }
 
     public void InspectServerSubagent(string batch)
     {
         RefreshServerSubagents();
-        var agent = Subagents.FirstOrDefault(item => item.Id.StartsWith("server:" + batch + ":", StringComparison.Ordinal));
-        if (agent is not null) SubagentInspectRequested?.Invoke(agent.Id);
+        var matches = Subagents.Where(item => item.Id.StartsWith("server:" + batch + ":", StringComparison.Ordinal)).ToArray();
+        if (matches.Length > 0) SubagentInspectRequested?.Invoke(matches.Length == 1 ? matches[0].Id : null);
     }
 
     private void RestoreSubagents(string conversationId, IReadOnlyList<PreparedMessage> messages, string? providerId)
@@ -213,6 +300,28 @@ public sealed partial class ChatViewModel
         }
         foreach (var (agent, startedAt) in latest.Values)
             _tasks.RestoreAgent(conversationId, agent, providerId ?? string.Empty, startedAt);
+    }
+
+    // Remote history can be opened without loading this conversation on the desktop.
+    // Reading its summaries must not register tasks or change delivery to the parent.
+    public static Dictionary<string, StoredSubagent> ReadStoredSubagents(IEnumerable<MessageRow> messages)
+    {
+        var latest = new Dictionary<string, StoredSubagent>(StringComparer.Ordinal);
+        foreach (var message in messages)
+        {
+            if (message.Role != ChatMessage.RoleAssistant || message.Meta is not { } meta
+                || (!meta.Contains(SubagentTool.ToolName, StringComparison.Ordinal)
+                    && !meta.Contains(SubagentTool.FollowupToolName, StringComparison.Ordinal))) continue;
+            try
+            {
+                using var doc = JsonDocument.Parse(meta);
+                if (doc.RootElement.ValueKind != JsonValueKind.Object) continue;
+                foreach (var tool in ParseToolCalls(doc.RootElement) ?? [])
+                    if (SubagentTool.ReadStored(tool) is { } agent) latest[agent.AgentId] = agent;
+            }
+            catch (JsonException) { /* A malformed old message must not prevent opening the conversation. */ }
+        }
+        return latest;
     }
 
     private void RestoreTaskStates(IReadOnlyList<PreparedMessage> messages)
@@ -311,7 +420,8 @@ public sealed partial class ChatViewModel
 
     private void UpdateTaskClock()
     {
-        if (ConversationTasks.Count == 0 && !Subagents.Any(a => a.IsRunning))
+        HasRunningSubagents = Subagents.Any(a => a.IsRunning);
+        if (ConversationTasks.Count == 0 && !HasRunningSubagents)
         {
             _taskClock?.Dispose();
             _taskClock = null;
@@ -426,19 +536,41 @@ public sealed partial class ChatViewModel
     public async Task<ConversationBranch?> BranchToNewConversationAsync(MessageViewModel message, CancellationToken ct = default)
     {
         var sourceId = ConversationId;
-        if (!CanEditHistory || string.IsNullOrEmpty(sourceId) || message.MessageId is null
+        if (!CanBranch || string.IsNullOrEmpty(sourceId) || message.MessageId is null
             || _conversationRepo is null || _messageRepo is null)
             return null;
-        var source = _conversationRepo.Get(sourceId!);
-        if (source is null) return null;
+        return await BranchFromAsync(sourceId, message, ct);
+    }
 
-        var history = _messageRepo.List(sourceId!);
+    internal async Task<ConversationBranch?> BranchFromAsync(string sourceId, MessageViewModel message, CancellationToken ct)
+    {
+        var source = _conversationRepo?.Get(sourceId);
+        if (_conversationRepo is null || source is not { DeletedAt: null } || _messageRepo is null) return null;
+        var history = _messageRepo.List(sourceId);
         var index = history.ToList().FindIndex(row => row.Id == message.MessageId);
         if (index < 0) throw new InvalidOperationException("找不到分支消息。");
 
         var atUser = message.Role == ChatMessage.RoleUser && !message.IsTaskNotification;
         var kept = history.Take(atUser ? index : index + 1).ToList();
         if (kept.Count == 0 && !atUser) return null;
+
+        var contextJson = source.RoleContextJson;
+        string? forkId = null;
+        var provider = sourceId == ConversationId ? ActiveProvider : _providers.GetById(source.ProviderId ?? string.Empty);
+        if (provider is ExternalAgentProvider external)
+        {
+            if (message.RetryAttempts is { Count: > 1 } attempts && message.RetryCurrentIndex != attempts.Count - 1)
+                throw new InvalidOperationException("请切回最新回答版本后再建立分支。");
+            var context = RoleJson.Deserialize<ConversationRoleContext>(contextJson);
+            if (message.Role != ChatMessage.RoleAssistant || context.Agent?.SessionId is not { } sessionId) return null;
+            var prompts = kept.Where(m => m.Role == ChatMessage.RoleUser).Select(m => m.Content).ToArray();
+            var folder = (sourceId == ConversationId ? ActiveProject : Projects?.Find(source.ProjectId))?.Path
+                ?? PythonExecutionTool.GetSessionDirectory(sourceId);
+            (forkId, context.Agent.PendingFork) = await external.ForkAsync(folder, sessionId, context.Agent.PendingFork, prompts, retry: false, ct);
+            context.Agent.SessionId = forkId;
+            context.Agent.ApprovalMode = default;
+            contextJson = RoleJson.Serialize(context);
+        }
 
         var branchId = ComposerViewModel.CreateWebCompatibleConversationId();
         var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
@@ -455,13 +587,13 @@ public sealed partial class ChatViewModel
             SystemPrompt = source.SystemPrompt,
             PersonaId = source.PersonaId,
             SystemPromptMode = source.SystemPromptMode,
-            RoleContextJson = source.RoleContextJson,
+            RoleContextJson = contextJson,
             ProjectId = source.ProjectId
         };
         _conversationRepo.CreateWithMessages(row, kept
             .Select(item => new MessageRow(
                 Guid.NewGuid().ToString("N"), branchId, item.Role, item.Content, item.Meta, item.CreatedAt, null))
-            .ToList());
+            .ToList(), forkId);
 
         await Task.Run(() => CopyWorkspace(sourceId!, branchId), ct).ConfigureAwait(true);
 

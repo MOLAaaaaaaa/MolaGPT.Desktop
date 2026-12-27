@@ -19,8 +19,8 @@ using MolaGPT.App.Views;
 using MolaGPT.Core.Auth;
 using MolaGPT.Core.Chat;
 using MolaGPT.Core.Chat.Agents;
+using MolaGPT.Core.Chat.Agents.External;
 using MolaGPT.Core.Chat.Agents.Pi;
-using MolaGPT.Core.Chat.Agents.Relay;
 using MolaGPT.Core.Chat.LocalTools;
 using MolaGPT.Core.Chat.Providers;
 using MolaGPT.Core.Chat.Tools;
@@ -35,7 +35,6 @@ using MolaGPT.Desktop.Services;
 using MolaGPT.Storage;
 using MolaGPT.Storage.Repositories;
 using MolaGPT.ViewModels;
-using MolaGPT.ViewModels.Agents;
 using MolaGPT.ViewModels.Services;
 
 namespace MolaGPT.App;
@@ -44,8 +43,6 @@ public partial class App : Application
 {
     private ServiceProvider? _services;
     private TrayIconHost? _tray;
-    private CancellationTokenSource? _agentRelayCts;
-    private Task? _agentRelayTask;
     private const string UpdateNotificationKey = "app-update";
     private const string CloudSyncNotificationKey = "cloud-sync";
     private const string CommunityNotificationKey = "community-prompt";
@@ -95,9 +92,6 @@ public partial class App : Application
             var proxy = _services.GetRequiredService<MolaGptProxyProvider>();
             var localTools = _services.GetRequiredService<MolaGptLocalToolsRegistrar>();
             var cloudSync = _services.GetRequiredService<CloudSyncService>();
-            var agentBridge = _services.GetRequiredService<AgentBridgeService>();
-            var agentConfig = _services.GetRequiredService<DesktopAgentConfigProvider>();
-            var agentStatus = _services.GetRequiredService<AgentBridgeStatusViewModel>();
             var updateCheck = _services.GetRequiredService<UpdateCheckService>();
             var piSidecar = _services.GetRequiredService<PiSidecarRuntimeManager>();
             var autoUpdate = _services.GetRequiredService<AppAutoUpdateService>();
@@ -132,6 +126,13 @@ public partial class App : Application
                 DiagnosticLog.Write("provider",
                     $"{restored.RuntimeUnavailable} 个已保存的服务全部未注册：Agent 运行环境不可用。"
                     + "模型选择器的本地侧会是空的。");
+
+            foreach (var agent in _services.GetServices<ExternalAgentProvider>())
+            {
+                providers.Register(agent);
+                // Registering again tells everyone listening that its models changed.
+                agent.Changed += changed => Dispatcher.UIThread.Post(() => providers.Register(changed));
+            }
 
             main.EnsureConversationDetailAsync = cloudSync.FetchConversationToLocalAsync;
             main.Composer.ConversationCompletedAsync = cloudSync.CompleteConversationTurnAsync;
@@ -312,6 +313,7 @@ public partial class App : Application
                     ? window.DisplayedImageTaskId
                     : main.Chat.ConversationId,
                 main.Composer.UserQuestions,
+                main.Composer.Approvals,
                 main.Chat.ConversationTitleOf);
             restored.ReportFailures(notifications);
 
@@ -340,55 +342,6 @@ public partial class App : Application
                     main.MarkUpdateFailed("无法启动更新安装：" + ex.Message);
                 }
             };
-
-            agentBridge.Start();
-            agentStatus.InitializeBridgeEnabled(agentConfig.BridgeEnabled, settings.IsLoggedIn);
-            agentStatus.ConfirmEnableAsync = async () =>
-                await new BridgePrivacyWindow().ShowDialog<bool>(window);
-            var agentRelaySync = new SemaphoreSlim(1, 1);
-            var agentRelayRestartNeeded = false;
-            agentStatus.ApplyBridgeEnabled = enabled =>
-            {
-                if (!enabled) Volatile.Write(ref agentRelayRestartNeeded, true);
-                agentConfig.BridgeEnabled = enabled;
-                SyncAgentRelay();
-            };
-            // The relay authenticates as the MolaGPT account. Run signed out, every
-            // heartbeat and meta post it made threw and was retried on a timer.
-            settings.PropertyChanged += (_, e) =>
-            {
-                if (e.PropertyName != nameof(SettingsViewModel.IsLoggedIn)) return;
-                if (!settings.IsLoggedIn) Volatile.Write(ref agentRelayRestartNeeded, true);
-                agentStatus.SetSignedIn(settings.IsLoggedIn);
-                SyncAgentRelay();
-            };
-            SyncAgentRelay();
-
-            void SyncAgentRelay() => _ = SyncAgentRelayAsync();
-
-            async Task SyncAgentRelayAsync()
-            {
-                await agentRelaySync.WaitAsync();
-                try
-                {
-                    if (_shuttingDown) return;
-                    var forceRestart = Volatile.Read(ref agentRelayRestartNeeded);
-                    Volatile.Write(ref agentRelayRestartNeeded, false);
-                    var shouldRun = agentConfig.BridgeEnabled && settings.IsLoggedIn;
-                    if (!shouldRun || forceRestart)
-                        await StopAgentRelayAsync(shutdown: false);
-                    if (shouldRun && !_shuttingDown)
-                        StartAgentRelay();
-                }
-                catch (Exception ex)
-                {
-                    DiagnosticLog.Write("AgentRelay", $"sync failed: {ex.GetType().Name}: {ex.Message}");
-                }
-                finally
-                {
-                    agentRelaySync.Release();
-                }
-            }
 
             // Remote clients control MolaGPT conversations while switched on: over the account
             // relay while signed in, and over the account-less link always.
@@ -564,6 +517,8 @@ public partial class App : Application
                     auth, providers, proxy, localTools, window),
                 DispatcherPriority.Background);
             _ = RunUpdateCheckAsync(main, updateCheck, notifications);
+            foreach (var agent in _services.GetServices<ExternalAgentProvider>())
+                _ = agent.RefreshAsync(maintenanceToken);
             _ = RunAgentRuntimeUpdateAfterStorageAsync(piSidecar, startupStorage,
                 () => agentRuntime.OfferInstall(window.OpenProviderSettings), maintenanceToken);
 
@@ -606,8 +561,6 @@ public partial class App : Application
                 _backgroundCheck?.Dispose();
                 cloudSync.StopPeriodicSync();
                 _notificationRouter?.Dispose();
-                try { StopAgentRelayAsync(shutdown: true).GetAwaiter().GetResult(); }
-                catch (Exception ex) { DiagnosticLog.Write("AgentRelay", "退出时停止中继失败：" + ex.Message); }
                 _tray?.Dispose();
                 _powerMode = null;
                 var services = _services;
@@ -1237,7 +1190,6 @@ public partial class App : Application
     private void EnterBackground()
     {
         _services?.GetService<MainViewModel>()?.Composer.Voice?.SetVisible(false);
-        _services?.GetRequiredService<AgentBridgeService>().SetBackgroundMode(true);
         _services?.GetRequiredService<PiRuntime>().SetBackgroundMode(true);
         _services?.GetRequiredService<CloudSyncService>().SetBackgroundMode(true);
 
@@ -1392,7 +1344,6 @@ public partial class App : Application
     {
         _services?.GetService<MainViewModel>()?.Composer.Voice?.SetVisible(true);
         _pendingBackgroundTrim = false;
-        _services?.GetRequiredService<AgentBridgeService>().SetBackgroundMode(false);
         _services?.GetRequiredService<PiRuntime>().SetBackgroundMode(false);
         _services?.GetRequiredService<CloudSyncService>().SetBackgroundMode(false);
         var main = _services?.GetService<MainViewModel>();
@@ -1406,89 +1357,6 @@ public partial class App : Application
         if (window.WindowState == WindowState.Minimized) window.WindowState = WindowState.Normal;
         if (!window.IsVisible) window.Show();
         window.Activate();
-    }
-
-    private void StartAgentRelay()
-    {
-        if (_shuttingDown || _agentRelayTask is not null || _services is null) return;
-
-        _agentRelayCts = new CancellationTokenSource();
-        var token = _agentRelayCts.Token;
-        var relay = _services.GetRequiredService<AgentRelayClient>();
-        _agentRelayTask = Task.Run(async () =>
-        {
-            var attempt = 0;
-            while (!token.IsCancellationRequested)
-            {
-                try
-                {
-                    await relay.StartAsync(token).ConfigureAwait(false);
-                    attempt = 0;
-                }
-                catch (OperationCanceledException) when (token.IsCancellationRequested)
-                {
-                    break;
-                }
-                catch (Exception ex)
-                {
-                    DiagnosticLog.Write("AgentRelay", $"disconnected: {ex.GetType().Name}: {ex.Message}");
-                }
-
-                try
-                {
-                    var delay = TimeSpan.FromSeconds(Math.Min(30, 2 + attempt * 2));
-                    attempt++;
-                    await Task.Delay(delay, token).ConfigureAwait(false);
-                }
-                catch (OperationCanceledException) when (token.IsCancellationRequested)
-                {
-                    break;
-                }
-            }
-        });
-    }
-
-    private async Task StopAgentRelayAsync(bool shutdown = false)
-    {
-        var cts = _agentRelayCts;
-        var task = _agentRelayTask;
-        if (shutdown)
-        {
-            _shuttingDown = true;
-            _agentRelayCts = null;
-            _agentRelayTask = null;
-        }
-
-        if (cts is null && task is null) return;
-
-        cts?.Cancel();
-        if (_services?.GetService<AgentRelayClient>() is { } relay)
-        {
-            using var offlineCts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
-            await relay.StopAsync(offlineCts.Token).ConfigureAwait(false);
-        }
-
-        if (task is not null)
-        {
-            if (shutdown)
-            {
-                await Task.WhenAny(task, Task.Delay(TimeSpan.FromSeconds(2))).ConfigureAwait(false);
-            }
-            else
-            {
-                try { await task.ConfigureAwait(false); }
-                catch (OperationCanceledException) { }
-                catch (Exception ex) { DiagnosticLog.Write("AgentRelay", $"stop error: {ex.GetType().Name}: {ex.Message}"); }
-            }
-        }
-
-        if (!shutdown)
-        {
-            if (ReferenceEquals(_agentRelayCts, cts)) _agentRelayCts = null;
-            if (ReferenceEquals(_agentRelayTask, task)) _agentRelayTask = null;
-        }
-        if (task is null || task.IsCompleted)
-            cts?.Dispose();
     }
 
     private void ApplyTheme(ThemeMode mode) =>

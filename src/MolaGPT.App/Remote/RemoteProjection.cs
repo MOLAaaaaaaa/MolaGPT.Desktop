@@ -1,6 +1,8 @@
+using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using MolaGPT.Core.Chat;
+using MolaGPT.Core.Chat.Agents.External;
 using MolaGPT.Core.Chat.Tasks;
 using MolaGPT.Storage;
 
@@ -21,6 +23,8 @@ internal static class RemoteProjection
     private const int ThinkingLimit = 16 * 1024;
     private const int ArgumentsLimit = 2 * 1024;
     private const int ResultLimit = 4 * 1024;
+    private const int DiffLimit = 16 * 1024;
+    private static readonly JsonSerializerOptions Relaxed = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
     /// <summary>Total size a snapshot aims for; older messages beyond it go as previews.</summary>
     public const int SnapshotBudget = 400 * 1024;
@@ -59,9 +63,37 @@ internal static class RemoteProjection
                 _ => content[..PreviewHead] + "\n\n…\n\n" + content[^PreviewTail..]
             };
         }
+        var meta = Meta(row.Meta, detail, taskState);
+        // The phone renders message text but has no desktop request-error card.
+        if (meta?["error"] is JsonObject error && Str(error, "type") == "external_agent"
+            && Str(error, "message") is { Length: > 0 } reason && !content.EndsWith(reason, StringComparison.Ordinal))
+            content = string.IsNullOrEmpty(content) ? reason : $"{content}\n\n> {reason}";
         result["content"] = content;
-        result["meta"] = Meta(row.Meta, detail, taskState);
+        result["meta"] = meta;
         return result;
+    }
+
+    /// <summary>File changes with their line counts. Diffs go whole until
+    /// <paramref name="budget"/> characters are spent; the ones after it are marked cut.</summary>
+    public static JsonArray FileChanges(IEnumerable<AgentFileChange> changes, int budget, string? folder)
+    {
+        var files = new JsonArray();
+        foreach (var change in changes)
+        {
+            var fits = change.Diff.Length <= budget;
+            if (fits) budget -= change.Diff.Length;
+            files.Add(new JsonObject
+            {
+                ["path"] = AgentFileChange.Relative(change.Path, folder),
+                ["movedTo"] = AgentFileChange.Relative(change.MovedTo, folder),
+                ["kind"] = change.Kind.ToString().ToLowerInvariant(),
+                ["added"] = change.Added,
+                ["removed"] = change.Removed,
+                ["diff"] = fits ? change.Diff : null,
+                ["cut"] = !fits
+            });
+        }
+        return files;
     }
 
     public static int Size(JsonNode node) => System.Text.Encoding.UTF8.GetByteCount(node.ToJsonString());
@@ -79,6 +111,19 @@ internal static class RemoteProjection
 
         // Images inline as base64, and request plumbing: nothing a phone renders.
         meta.Remove("content_parts");
+        if (meta.Remove("subagents", out var raw) && raw is JsonObject batches)
+        {
+            var calls = (meta["tool_calls"] as JsonArray)?.OfType<JsonObject>()
+                .Where(t => Str(t, "name") == AgentTools.Task).ToArray() ?? [];
+            var ids = new JsonArray();
+            foreach (var (id, toolId) in ServerSubagents.ExternalChildren(batches, calls.Select(t => Str(t, "id")!)))
+            {
+                ids.Add(id);
+                if (toolId is not null && calls.FirstOrDefault(t => Str(t, "id") == toolId) is { } call)
+                    call["agent_id"] = id;
+            }
+            if (ids.Count > 0) meta["childIds"] = ids;
+        }
         if (meta["retry"] is JsonObject retry)
         {
             meta.Remove("retry");
@@ -92,10 +137,7 @@ internal static class RemoteProjection
             foreach (var tool in tools.OfType<JsonObject>())
             {
                 ResolveBackgroundTask(tool, taskState);
-                if (detail == Detail.Full) continue;
-                CutField(tool, "arguments_json", detail == Detail.Compact ? 0 : ArgumentsLimit);
-                CutField(tool, "result_preview_json", detail == Detail.Compact ? 0 : ResultLimit);
-                CutField(tool, "detail", detail == Detail.Compact ? 0 : ResultLimit);
+                TrimTool(tool, detail);
             }
         }
         if (meta["thinking_segments"] is JsonArray segments && detail != Detail.Full)
@@ -117,6 +159,24 @@ internal static class RemoteProjection
             meta["attachments"] = kept;
         }
         return meta;
+    }
+
+    public static void TrimTool(JsonObject tool, Detail detail)
+    {
+        if (Str(tool, "name") == AgentTools.Edit)
+        {
+            // Cutting the arguments as text would leave nothing a phone could read.
+            var budget = detail switch { Detail.Full => int.MaxValue, Detail.Compact => 0, _ => DiffLimit };
+            tool["changes"] = FileChanges(AgentFileChange.FromArguments(Str(tool, "arguments_json")), budget, null);
+            tool.Remove("arguments_json");
+        }
+        if (detail == Detail.Full) return;
+        var compact = detail == Detail.Compact;
+        if (compact || Str(tool, "name") != AgentTools.Command || !CutInside(tool, "arguments_json", "command", ArgumentsLimit))
+            CutField(tool, "arguments_json", compact ? 0 : ArgumentsLimit);
+        if (compact || !CutInside(tool, "result_preview_json", "content", ResultLimit, onlyPlain: true))
+            CutField(tool, "result_preview_json", compact ? 0 : ResultLimit);
+        CutField(tool, "detail", compact ? 0 : ResultLimit);
     }
 
     private static void ResolveBackgroundTask(JsonObject tool, Func<string, string?>? taskState)
@@ -159,6 +219,24 @@ internal static class RemoteProjection
         if (value.Length <= limit) return;
         if (limit == 0) owner.Remove(name);
         else owner[name] = Cut(value, limit);
+    }
+
+    /// <summary>Cut one long value inside a field holding JSON, which cut as text could
+    /// not be read any more. False when the field is not of that shape.</summary>
+    /// <param name="onlyPlain">The field is the result of an external agent's tool, whose
+    /// end matters most.</param>
+    private static bool CutInside(JsonObject owner, string name, string key, int limit, bool onlyPlain = false)
+    {
+        if (Str(owner, name) is not { } text) return false;
+        JsonObject? json;
+        try { json = JsonNode.Parse(text) as JsonObject; }
+        catch (JsonException) { return false; }
+        if (json is null || Str(json, key) is not { } value) return false;
+        if (onlyPlain && json["plain"]?.GetValueKind() != JsonValueKind.True) return false;
+        if (value.Length <= limit) return true;
+        json[key] = onlyPlain ? "…\n" + value[^limit..] : Cut(value, limit);
+        owner[name] = json.ToJsonString(Relaxed);
+        return true;
     }
 
     private static string Cut(string text, int limit) => text.Length <= limit ? text : text[..limit] + "…";

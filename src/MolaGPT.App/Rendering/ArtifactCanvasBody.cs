@@ -276,6 +276,12 @@ public sealed class ArtifactCanvasBody : UserControl
 
     public void Clear() => Show(null, false, _conversationId);
 
+    // Keep native scroll/zoom state across rail switches, but never leave a page running.
+    internal void HidePreview()
+    {
+        if (_webMode || _item?.IsComplete == false || _streamingTimer.IsEnabled) Clear();
+    }
+
     private void Render()
     {
         _lastRender = DateTime.UtcNow;
@@ -290,6 +296,7 @@ public sealed class ArtifactCanvasBody : UserControl
             return;
         }
 
+        if (item.IsTable) item.TableDimensions = null;
         if (_sourceMode || !item.IsComplete)
         {
             var source = LoadText(item);
@@ -826,9 +833,14 @@ public sealed class ArtifactCanvasBody : UserControl
             if (rows.Count == 0) return Empty("表格没有数据");
 
             var columnCount = Math.Min(30, rows.Max(row => row.Length));
+            var partial = !parser.EndOfData || rows.Any(row => row.Length > columnCount);
+            if (!partial) item.TableDimensions = $"{rows.Count - 1} 行 · {columnCount} 列";
             var grid = new Grid();
             for (var column = 0; column < columnCount; column++)
-                grid.ColumnDefinitions.Add(new ColumnDefinition(GridLength.Auto) { MinWidth = 72 });
+                grid.ColumnDefinitions.Add(new ColumnDefinition(column == columnCount - 1 ? GridLength.Star : GridLength.Auto)
+                {
+                    MinWidth = 72
+                });
 
             for (var rowIndex = 0; rowIndex < rows.Count; rowIndex++)
             {
@@ -838,10 +850,11 @@ public sealed class ArtifactCanvasBody : UserControl
                     var cell = new Border
                     {
                         Classes = { rowIndex == 0 ? "artifacttableheader" : "artifacttablecell" },
+                        BorderThickness = new Thickness(column == 0 ? 0 : 1, rowIndex == 0 ? 0 : 1, 0, 0),
                         Child = new SelectableTextBlock
                         {
                             Text = column < rows[rowIndex].Length ? rows[rowIndex][column] : string.Empty,
-                            FontSize = 12,
+                            FontSize = 13,
                             FontWeight = rowIndex == 0 ? FontWeight.SemiBold : FontWeight.Normal,
                             TextWrapping = TextWrapping.Wrap,
                             MaxWidth = 320,
@@ -853,9 +866,9 @@ public sealed class ArtifactCanvasBody : UserControl
                 }
             }
 
-            var content = new StackPanel { Margin = new Thickness(12) };
-            content.Children.Add(grid);
-            if (!parser.EndOfData || rows.Any(row => row.Length > columnCount))
+            var content = new StackPanel();
+            content.Children.Add(new Border { Classes = { "reporttable" }, Child = grid });
+            if (partial)
             {
                 content.Children.Add(new TextBlock
                 {
@@ -884,51 +897,7 @@ public sealed class ArtifactCanvasBody : UserControl
         var source = LoadText(item);
         if (source is null) return Empty("无法读取 Markdown");
 
-        var panel = new StackPanel { Spacing = 8, Margin = new Thickness(18, 16) };
-        foreach (var block in MessageDocumentParser.Parse(source).Blocks)
-        {
-            Control? control = block switch
-            {
-                ParagraphBlock paragraph => new MarkdownTextBlock { Markdown = paragraph.Markdown, Classes = { "prose" } },
-                HeadingBlock heading => new MarkdownTextBlock
-                {
-                    Markdown = heading.Markdown,
-                    Classes = { "heading" },
-                    FontSize = heading.Level switch { 1 => 22, 2 => 19, 3 => 16.5, _ => 15 },
-                    FontWeight = FontWeight.SemiBold,
-                    Margin = new Thickness(0, heading.Level <= 2 ? 12 : 6, 0, 2),
-                },
-                CodeBlock code => new Border
-                {
-                    Classes = { "codepanel" },
-                    Child = new ScrollViewer
-                    {
-                        HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
-                        VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
-                        Content = new CodeTextBlock { Language = code.Language, Code = code.Code, Classes = { "code" }, Margin = new Thickness(12) },
-                    },
-                },
-                QuoteBlock quote => new Border
-                {
-                    Classes = { "artifactquote" },
-                    Child = new MarkdownTextBlock { Markdown = quote.Markdown, Classes = { "prose" } },
-                },
-                ListBlock list => new MarkdownListView { Block = list },
-                TableBlock table => new ScrollViewer
-                {
-                    HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
-                    VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
-                    Content = new MarkdownTableView { Block = table },
-                },
-                MathBlock math => new MathView { Latex = math.Latex, Margin = new Thickness(8) },
-                ImageBlock image => new MarkdownImageView { Url = image.Url, Alt = image.Alt },
-                ThematicBreakBlock => new Border { Height = 1, Classes = { "artifactdivider" }, Margin = new Thickness(0, 8) },
-                RawTextBlock raw => new SelectableTextBlock { Text = raw.Text, TextWrapping = TextWrapping.Wrap },
-                _ => null,
-            };
-            if (control is not null) panel.Children.Add(control);
-        }
-
+        var panel = new MarkdownDocumentView { Markdown = source, Margin = new Thickness(18, 16) };
         return new ScrollViewer { Content = panel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
     }
 

@@ -5,6 +5,7 @@ using MolaGPT.Storage;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using MolaGPT.Core.Chat;
+using MolaGPT.Core.Chat.Agents.External;
 using MolaGPT.Storage.Repositories;
 
 namespace MolaGPT.ViewModels;
@@ -114,7 +115,7 @@ public sealed partial class ConversationListViewModel : ObservableObject
     private readonly ProjectListViewModel? _projects;
     private readonly HashSet<string> _selectedIds = new(StringComparer.Ordinal);
     private readonly HashSet<string> _generatingIds = new(StringComparer.Ordinal);
-    private readonly HashSet<string> _awaitingQuestionIds = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> _awaiting = new(StringComparer.Ordinal);
     private bool _bulkUpdatingItems;
 
     // Sidebar search debounce. OnSearchQueryChanged fires once per keystroke
@@ -352,7 +353,7 @@ public sealed partial class ConversationListViewModel : ObservableObject
             rows.Add(row);
             if (!row.IsOpen) continue;
 
-            foreach (var item in own) item.Place(string.Empty, inProject: true);
+            foreach (var item in own) item.Place(string.Empty);
             // A row saying one more is left would take the place of that one.
             var isShort = own.Count > ProjectPreviewCount + 1 && !_fullProjects.Contains(project.Id)
                 && !own.Skip(ProjectPreviewCount).Any(item => item.Id == SelectedId);
@@ -472,7 +473,7 @@ public sealed partial class ConversationListViewModel : ObservableObject
         if (_repository is null || _personas is null) return;
         var byId = _repository.ListActivePersonaAssignments();
         foreach (var item in Items)
-            item.PersonaLabel = _personas.Find(byId.GetValueOrDefault(item.Id))?.Name;
+            if (byId.TryGetValue(item.Id, out var personaId)) item.PersonaLabel = _personas.Find(personaId)?.Name;
     }
 
     /// <summary>Reload from SQLite (or use mocks when no repository is wired).</summary>
@@ -595,12 +596,13 @@ public sealed partial class ConversationListViewModel : ObservableObject
         var updated = DateTimeOffset.FromUnixTimeMilliseconds(row.UpdatedAt);
         var group = ClassifyGroup(row.ProviderId);
         var image = IsImageWorkbenchProvider(row.ProviderId);
-        var personaLabel = _personas is null ? existing?.PersonaLabel : _personas.Find(row.PersonaId)?.Name;
+        var personaLabel = ExternalAgents.NameOfProvider(row.ProviderId)
+            ?? (_personas is null ? existing?.PersonaLabel : _personas.Find(row.PersonaId)?.Name);
         var query = _appliedSearchQuery.Trim();
         var snippet = query.Length == 0 ? string.Empty : _messageMatches.GetValueOrDefault(row.Id) ?? string.Empty;
         if (existing is not null && existing.Title == title && existing.UpdatedAt == updated
             && existing.Group == group && existing.IsImageTask == image && existing.Pinned == row.Pinned
-            && existing.ProjectId == row.ProjectId)
+            && existing.ProjectId == row.ProjectId && existing.AgentId == (ExternalAgents.IsExternal(row.ProviderId) ? row.ProviderId : null))
         {
             existing.PersonaLabel = personaLabel;
             if (query.Length != 0 || existing.SearchQuery.Length != 0) existing.UpdateSearchMatch(query, snippet);
@@ -610,12 +612,11 @@ public sealed partial class ConversationListViewModel : ObservableObject
         var item = new ConversationListItem(
             row.Id, title, updated, group,
             personaLabel, image,
-            row.Pinned) { ProjectId = row.ProjectId };
+            row.Pinned) { ProjectId = row.ProjectId, AgentId = ExternalAgents.IsExternal(row.ProviderId) ? row.ProviderId : null };
 
         if (_generatingIds.Contains(row.Id) || existing?.IsGenerating == true)
             item.IsGenerating = true;
-        if (_awaitingQuestionIds.Contains(row.Id))
-            item.IsAwaitingQuestion = true;
+        item.AwaitingLabel = _awaiting.GetValueOrDefault(row.Id);
         item.UpdateSearchMatch(query, snippet);
 
         return item;
@@ -777,7 +778,6 @@ public sealed partial class ConversationListViewModel : ObservableObject
             : IsImageWorkbenchProvider(providerId);
         var isPinned = pinned ?? (existingIdx >= 0 && Items[existingIdx].Pinned);
         var wasGenerating = existingIdx >= 0 && Items[existingIdx].IsGenerating;
-        var wasAwaiting = _awaitingQuestionIds.Contains(id);
         // Caller passes null personaLabel when it has no info to add (e.g.
         // sidebar refresh from cloud sync). Preserve the existing label in
         // that case so the badge doesn't flicker to "自定义" then back.
@@ -790,10 +790,12 @@ public sealed partial class ConversationListViewModel : ObservableObject
         };
         var next = new ConversationListItem(id, normalized, updatedAt, group, resolvedPersonaLabel, isImageTask, isPinned)
         {
+            AgentId = providerId is null && existingIdx >= 0 ? Items[existingIdx].AgentId
+                : ExternalAgents.IsExternal(providerId) ? providerId : null,
             ProjectId = existingIdx >= 0 ? Items[existingIdx].ProjectId : _repository?.Get(id)?.ProjectId
         };
         if (wasGenerating) next.IsGenerating = true;
-        if (wasAwaiting) next.IsAwaitingQuestion = true;
+        next.AwaitingLabel = _awaiting.GetValueOrDefault(id);
 
         // Preserve the same ordering as the database, including pinned rows.
         var position = 0;
@@ -1147,14 +1149,15 @@ public sealed partial class ConversationListViewModel : ObservableObject
         DeleteSelectedConversationsCommand.NotifyCanExecuteChanged();
     }
 
-    public void SetAwaitingQuestion(string conversationId, bool isAwaiting)
+    /// <param name="label">What the conversation waits for, or null when it no longer does.</param>
+    public void SetAwaiting(string conversationId, string? label)
     {
         if (string.IsNullOrEmpty(conversationId)) return;
-        if (isAwaiting) _awaitingQuestionIds.Add(conversationId);
-        else _awaitingQuestionIds.Remove(conversationId);
+        if (label is not null) _awaiting[conversationId] = label;
+        else _awaiting.Remove(conversationId);
         foreach (var item in Items)
         {
-            if (item.Id == conversationId) { item.IsAwaitingQuestion = isAwaiting; return; }
+            if (item.Id == conversationId) { item.AwaitingLabel = label; return; }
         }
     }
 
@@ -1204,6 +1207,9 @@ public sealed partial class ConversationListViewModel : ObservableObject
 public sealed class ConversationListItem : CommunityToolkit.Mvvm.ComponentModel.ObservableObject
 {
     public string Id { get; }
+    private string? _agentId;
+    public string? AgentId { get => _agentId; init => _agentId = value; }
+    public bool IsExternalAgent => AgentId is not null;
     private string? _projectId;
     public string? ProjectId { get => _projectId; init => _projectId = value; }
     private string _title;
@@ -1234,29 +1240,26 @@ public sealed class ConversationListItem : CommunityToolkit.Mvvm.ComponentModel.
     public string Tag => _tag;
     public bool HasTag => _tag.Length > 0;
 
-    private bool _isUnderProject;
-    /// <summary>Listed under its project, so indented and without an icon.</summary>
-    public bool IsUnderProject => _isUnderProject;
-
     private bool _isUnderDay;
 
     internal void RefreshTimeLabel() => OnPropertyChanged(nameof(TimeLabel));
 
-    internal void Place(string tag, bool inProject = false, bool underDay = false)
+    internal void Place(string tag, bool underDay = false)
     {
         if (SetProperty(ref _tag, tag, nameof(Tag))) OnPropertyChanged(nameof(HasTag));
-        SetProperty(ref _isUnderProject, inProject, nameof(IsUnderProject));
         if (_isUnderDay == underDay) return;
         _isUnderDay = underDay;
         OnPropertyChanged(nameof(TimeLabel));
     }
 
-    private bool _isAwaitingQuestion;
-    public bool IsAwaitingQuestion
+    private string? _awaitingLabel;
+    /// <summary>What the conversation waits for from the user, or null.</summary>
+    public string? AwaitingLabel
     {
-        get => _isAwaitingQuestion;
-        set => SetProperty(ref _isAwaitingQuestion, value);
+        get => _awaitingLabel;
+        set { if (SetProperty(ref _awaitingLabel, value)) OnPropertyChanged(nameof(IsAwaiting)); }
     }
+    public bool IsAwaiting => AwaitingLabel is not null;
 
     private bool _isGenerating;
     public bool IsGenerating
@@ -1324,10 +1327,11 @@ public sealed class ConversationListItem : CommunityToolkit.Mvvm.ComponentModel.
             OnPropertyChanged(nameof(IconGlyph));
         }
         SetProperty(ref _pinned, source.Pinned, nameof(Pinned));
+        if (SetProperty(ref _agentId, source.AgentId, nameof(AgentId))) OnPropertyChanged(nameof(IsExternalAgent));
         SetProperty(ref _projectId, source.ProjectId, nameof(ProjectId));
         PersonaLabel = source.PersonaLabel;
         IsGenerating = source.IsGenerating;
-        IsAwaitingQuestion = source.IsAwaitingQuestion;
+        AwaitingLabel = source.AwaitingLabel;
     }
 
     internal void UpdateSearchMatch(string query, string snippet)

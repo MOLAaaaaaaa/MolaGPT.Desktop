@@ -187,17 +187,8 @@
       <Setter Property="HeaderBackground" Value="{DynamicResource Brush.Bg.Secondary}" />
     </Style>
     <Style Selector="Border.codepanel">
-      <Setter Property="Background" Value="{DynamicResource Brush.Bg.Tertiary}" />
-      <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
-      <Setter Property="BorderThickness" Value="1" />
       <Setter Property="CornerRadius" Value="{DynamicResource Radius.Md}" />
-      <Setter Property="ClipToBounds" Value="True" />
-    </Style>
-    <Style Selector="SelectableTextBlock.code">
-      <Setter Property="FontFamily" Value="{DynamicResource Font.Mono}" />
-      <Setter Property="FontSize" Value="13" />
-      <Setter Property="LineHeight" Value="20" />
-      <Setter Property="TextWrapping" Value="NoWrap" />
+      <Setter Property="Margin" Value="0" />
     </Style>
   </Window.Styles>
 

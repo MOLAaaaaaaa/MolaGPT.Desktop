@@ -12,6 +12,26 @@ public static partial class ServerSubagents
     public static string? Batch(string source) => Placeholder().Match(source) is { Success: true } match
         ? match.Groups["batch"].Value : null;
 
+    // Older messages saved child threads without a tool id. Pair their native tool
+    // rows only when the two lists match, otherwise keep the unplaced history.
+    public static IEnumerable<(string Id, string? ToolId)> ExternalChildren(JsonObject batches, IEnumerable<string> toolIds)
+    {
+        var children = new List<(string Id, string? ToolId)>();
+        foreach (var (key, value) in batches)
+        {
+            if (!key.StartsWith("codex:", StringComparison.Ordinal) && !key.StartsWith("claude:", StringComparison.Ordinal)) continue;
+            if (value is not JsonArray list) continue;
+            foreach (var agent in list.OfType<JsonObject>())
+                if (Text(agent, "id") is { Length: > 0 } id)
+                    children.Add(($"{key}:{id}", Text(agent, "tool_id") is { Length: > 0 } tool ? tool : null));
+        }
+        var available = toolIds.Except(children.Select(c => c.ToolId)).ToArray();
+        var match = available.Length == children.Count(c => c.ToolId is null);
+        var index = 0;
+        foreach (var child in children)
+            yield return (child.Id, child.ToolId ?? (match ? available[index++] : null));
+    }
+
     public static JsonObject Merge(JsonObject? batches, JsonObject frame)
     {
         var merged = (JsonObject?)batches?.DeepClone() ?? new JsonObject();
@@ -53,7 +73,7 @@ public static partial class ServerSubagents
     public static string Status(JsonObject agent) => Text(agent, "status") switch
     {
         "running" => "运行中", "completed" => "已完成", "failed" => "失败",
-        "timeout" => "已超时", "rejected" => "未派出", _ => "已停止"
+        "timeout" => "已超时", "rejected" => "未派出", "history" => "历史记录", _ => "已停止"
     };
 
     public static string Report(JsonObject agent, int limit = int.MaxValue)

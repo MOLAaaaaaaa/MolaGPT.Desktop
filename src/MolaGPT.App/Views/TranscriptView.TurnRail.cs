@@ -21,14 +21,13 @@ namespace MolaGPT.App.Views;
 public partial class TranscriptView
 {
     /// <summary>Space between the rail's ends and the header above / composer below.</summary>
-    private const double TurnRailTop = 72;
+    private const double TurnRailTop = 56;
     private const double TurnRailBottomGap = 16;
     private const double TurnRailEdge = 10;
     private const double TurnPreviewGap = 8;
 
     /// <summary>
     /// How far below the scroller's top padding a row counts as "being read".
-    /// The padding is where the floating header ends.
     /// </summary>
     private const double TurnReadingLine = 24;
 

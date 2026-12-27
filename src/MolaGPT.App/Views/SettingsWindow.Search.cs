@@ -26,7 +26,7 @@ public partial class SettingsWindow
         ["PAGE_Account"] = "账号 账户 登录 退出 资料库 文件 图片 文档 存储 用量 额度 点数 次数 同步 云同步 Tracks 个性化 记忆 支持 赞助 捐赠 捐赠者 爱发电 afdian 感谢名单 GitHub Star 开源",
         ["PAGE_Appearance"] = "主题 深色 浅色 暗色 夜间 暗黑 外观 字体 字号 文字大小 缩放 圆角 直角 方角 边角 动画 红点 隐藏 账号 登录 网页版 简洁",
         ["PAGE_Chat"] = "Enter 回车 发送 换行 快捷键 输入 思考 推理 折叠 标题 画布 可视化 图表 HTML SVG Mermaid CSV",
-        ["PAGE_Tasks"] = "任务 后台 子 Agent 并发 插队 引导 排队 运行 唤醒 默认模型 问答 提问 交互式 超时 等待 跳过 交给 MolaGPT 决定",
+        ["PAGE_Tasks"] = "任务 后台 子代理 子 Agent 并发 插队引导 加入队列 排队 默认发送方式 运行 唤醒 默认模型 问答 提问 交互式 超时 等待 跳过 交给 MolaGPT 决定",
         ["PAGE_System"] = "通知 提醒 托盘 最小化 关闭 后台 系统",
         ["PAGE_Selection"] = "划词 选词 翻译 解释 提问 快捷键 快捷键执行 游戏 全屏 黑名单 剪贴板 位置 选区 右下角 左下角 右上角 左上角 暂停 排除",
         ["PAGE_Network"] = "代理 proxy 网络 梯子 VPN Clash v2ray SOCKS5 HTTP 端口 7890 连接 超时 直连 绕过 出口",
@@ -36,6 +36,7 @@ public partial class SettingsWindow
         ["PAGE_Memory"] = "记忆 本地记忆 个人资料 称呼 职业 所在地 语言 历史对话 整理",
         ["PAGE_PostProcessing"] = "文本替换 替换 正则 regex 后处理",
         ["PAGE_Providers"] = "模型服务 API Key 密钥 key 接口 地址 BaseURL OpenAI Anthropic Claude Gemini DeepSeek 阿里云 百炼 DashScope OpenRouter Kimi BYOK 自定义模型 价格 协议 Chat Completions Responses 快速填充 内置搜索 工具",
+        ["PAGE_ExternalAgents"] = "外部 Agent Claude Code Codex CLI 终端 命令行 编程 登录 安装 检测 版本",
         ["PAGE_Search"] = "联网 搜索 网页 MolaGPT Web Search 内置 账号 额度 Tavily Exa DuckDuckGo DeepSeek 网页读取 读取方式",
         ["PAGE_ImageGeneration"] = "图像生成 画图 绘图 生图 文生图 DALL·E gpt-image",
         ["PAGE_Vision"] = "视觉 识图 看图 图片 多模态",
@@ -45,7 +46,7 @@ public partial class SettingsWindow
         ["PAGE_Mcp"] = "MCP 工具 插件 服务器 Model Context Protocol",
         ["PAGE_Skills"] = "技能 skill SKILL.md 导入",
         ["PAGE_Approval"] = "隐私和安全 权限 审批 审批模式 按需审批 自动审批 完全权限 审批模型 授权 确认 始终允许 浏览器 Python 计算机使用",
-        ["PAGE_Agent"] = "远程 手机 移动端 网页 Web 浏览器 设备 请求配对 启用 停用 已停用 Bridge 桥接 Agent Claude Code Codex",
+        ["PAGE_Agent"] = "远程 手机 移动端 网页 Web 浏览器 设备 请求配对 启用 停用 已停用",
     };
 
     private readonly List<SearchEntry> _searchIndex = [];

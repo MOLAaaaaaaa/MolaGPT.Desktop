@@ -5,20 +5,8 @@
              x:Class="MolaGPT.App.Views.ChatHeader"
              x:DataType="vm:MainViewModel">
 
-  <!--
-    Floating header over the transcript, matching the WPF "Floating top header
-    centered above the active page": transparent, Margin 16,16,16,0,
-    Padding 16,8, with the model-selector pill left-aligned in the centre column.
-
-    It floats rather than occupying a layout row, which is why the transcript
-    below reserves 64px of top padding for it. The transcript does scroll under
-    it — that is the original's behaviour too — so every control in here must
-    paint an opaque background of its own.
-  -->
-
-  <Border Background="Transparent" Margin="16,16,16,0" Padding="16,8">
+  <Border Margin="26,0" Padding="0,12">
     <Grid ColumnDefinitions="Auto,*,Auto">
-
       <!-- Left: sidebar shortcuts, shown only while the sidebar is collapsed -->
       <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
         <Button Name="PART_ExpandSidebar"
@@ -48,156 +36,38 @@
              the bottom of the window, so it had to flip to fit. -->
       </StackPanel>
 
-      <!-- Centre: model selector pill -->
-      <Button Grid.Column="1"
-              Name="PART_ModelSelector"
-              Classes="outline"
-              RenderTransform="{x:Null}"
-              HorizontalAlignment="Left"
-              VerticalAlignment="Center"
-              Padding="14,6"
-              Margin="16,0,0,0"
-              IsVisible="{Binding !IsImageWorkbenchVisible}"
-              ToolTip.Tip="选择模型">
-        <Grid ColumnDefinitions="Auto,*,Auto" VerticalAlignment="Center">
-          <TextBlock Classes="icon" Text="&#xE99A;" FontSize="14" Margin="0,0,8,0"
-                     VerticalAlignment="Center" />
-          <!-- One TextBlock, two Runs: separate blocks get separate line boxes
-               and their baselines drift a pixel or two (14px name vs 12px
-               label). Runs share a baseline, so the junction stays flush. -->
-          <TextBlock Grid.Column="1" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
-                     MaxWidth="260" VerticalAlignment="Center">
-            <Run Text="{Binding Chat.ActiveModelLabel}" FontWeight="SemiBold" />
-            <Run Name="PART_ModeLabel"
-                 FontSize="{DynamicResource Font.Size.XSmall}"
-                 Foreground="{DynamicResource Brush.Text.Muted}" />
-          </TextBlock>
-          <TextBlock Grid.Column="2" Classes="icon" Text="&#xE70D;" FontSize="10" Margin="8,0,0,0"
-                     Opacity="0.6" VerticalAlignment="Center" />
-        </Grid>
-
-        <Button.Flyout>
-          <Flyout Placement="BottomEdgeAlignedLeft" ShowMode="Standard"
-                  FlyoutPresenterClasses="molaflyout">
-            <Border Name="PART_ModelPanel" Classes="flyoutsurface modelpanel">
-              <Grid RowDefinitions="Auto,Auto,*,Auto" Width="380">
-                <Border Grid.Row="0" Classes="searchbox" Margin="0,0,0,8" Padding="12,7">
-                  <Grid ColumnDefinitions="Auto,*">
-                    <TextBlock Grid.Column="0" Classes="icon" Text="&#xE721;" FontSize="12"
-                               Margin="0,0,8,0" VerticalAlignment="Center"
-                               Foreground="{DynamicResource Brush.Text.Muted}" />
-                    <TextBox Grid.Column="1" Name="PART_ModelSearch"
-                             PlaceholderText="搜索模型"
-                             FontSize="{DynamicResource Font.Size.Body}"
-                             VerticalContentAlignment="Center" />
-                  </Grid>
-                </Border>
-
-                <!-- Caution strip for the far side of the Chat boundary. It sits
-                     above the rows it describes rather than on the footer button:
-                     on the button, "选择后将新建对话" read as what the button
-                     itself would do. Hidden entirely on the near side, where
-                     picking a model costs nothing. -->
-                <Border Grid.Row="1" Name="PART_CrossModeNotice" Classes="crossnotice"
-                        Margin="0,0,0,8" IsVisible="False">
-                  <DockPanel LastChildFill="True">
-                    <TextBlock DockPanel.Dock="Left" Classes="icon" Text="&#xE7BA;" FontSize="13"
-                               VerticalAlignment="Center" Margin="0,0,8,0" />
-                    <TextBlock Name="PART_CrossModeNoticeText"
-                               FontSize="{DynamicResource Font.Size.XSmall}"
-                               TextWrapping="Wrap" VerticalAlignment="Center" />
-                  </DockPanel>
-                </Border>
-
-                <ListBox Grid.Row="2" Name="PART_ModelList"
-                         MaxHeight="420"
-                         Background="Transparent"
-                         BorderThickness="0"
-                         Padding="0"
-                         ScrollViewer.HorizontalScrollBarVisibility="Disabled">
-                  <ListBox.ItemTemplate>
-                    <DataTemplate x:DataType="views:ModelSelectorRow">
-                      <Panel>
-                        <!-- Header / empty rows are not selectable content; they
-                             share the template so the list stays one flat
-                             collection rather than nested groups. -->
-                        <TextBlock Text="{Binding HeaderText}" IsVisible="{Binding IsHeader}"
-                                   Margin="2,10,2,4"
-                                   FontSize="{DynamicResource Font.Size.XSmall}"
-                                   FontWeight="SemiBold"
-                                   Foreground="{DynamicResource Brush.Text.Secondary}" />
-
-                        <TextBlock Text="{Binding EmptyText}" IsVisible="{Binding IsEmpty}"
-                                   Margin="2,16" TextAlignment="Center"
-                                   FontSize="{DynamicResource Font.Size.Small}"
-                                   Foreground="{DynamicResource Brush.Text.Muted}" />
-
-                        <Grid IsVisible="{Binding IsModel}" ColumnDefinitions="*,Auto"
-                              Margin="0,1">
-                          <StackPanel Grid.Column="0" Classes="inlinerow" Orientation="Horizontal" Spacing="6"
-                                      Opacity="{Binding RowOpacity}">
-                            <TextBlock Text="{Binding ModelName}" FontSize="13"
-                                       VerticalAlignment="Center"
-                                       TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
-                            <!-- Capability pips, same three the WPF row shows. -->
-                            <TextBlock Classes="icon pip" Text="&#xEA80;" IsVisible="{Binding SupportsThinking}"
-                                       ToolTip.Tip="支持推理" />
-                            <TextBlock Classes="icon pip" Text="&#xE90F;" IsVisible="{Binding SupportsTools}"
-                                       ToolTip.Tip="支持工具调用" />
-                            <TextBlock Classes="icon pip" Text="&#xE7B3;" IsVisible="{Binding SupportsVision}"
-                                       ToolTip.Tip="支持图片输入" />
-                          </StackPanel>
-                          <TextBlock Grid.Column="1" Text="暂不支持制作 PPT"
-                                     IsVisible="{Binding IsSlidesUnsupported}"
-                                     FontSize="{DynamicResource Font.Size.XSmall}"
-                                     Foreground="{DynamicResource Brush.Text.Muted}"
-                                     VerticalAlignment="Center" Margin="8,0,0,0" />
-                          <TextBlock Grid.Column="1" Classes="icon" Text="&#xE73E;" FontSize="12"
-                                     IsVisible="{Binding ShowActiveCheck}"
-                                     VerticalAlignment="Center"
-                                     Foreground="{DynamicResource Brush.Primary}" />
-                        </Grid>
-                      </Panel>
-                    </DataTemplate>
-                  </ListBox.ItemTemplate>
-                </ListBox>
-
-                <!-- Swaps the list between the two sides of the Chat boundary.
-                     Deliberately NOT a row in the list above: as a ListBoxItem,
-                     clicking it replaced the very containers under the cursor
-                     mid-gesture, and the pointer-over that survived the swap
-                     landed on a neighbouring model. Out here it is also pinned,
-                     so the way back never scrolls away.
-
-                     Arrows sit on the side they point to — leaving reads right,
-                     coming back reads left — so the two states can't be mistaken
-                     for each other at a glance.
-
-                     One line, and only about where it goes. The cost of picking
-                     a model over there is announced by a banner afterwards: on
-                     this button it read as the button's own consequence. -->
-                <Button Grid.Row="3" Name="PART_OtherModes" Classes="modeswitch" Margin="0,8,0,0">
-                  <Grid ColumnDefinitions="Auto,*,Auto">
-                    <TextBlock Grid.Column="0" Name="PART_OtherModesBack"
-                               Classes="icon" Text="&#xE76B;" FontSize="10"
-                               Margin="0,0,8,0" VerticalAlignment="Center" Opacity="0.7"
-                               Foreground="{DynamicResource Brush.Primary}" />
-                    <TextBlock Grid.Column="1" Name="PART_OtherModesTitle"
-                               FontSize="{DynamicResource Font.Size.Small}"
-                               FontWeight="SemiBold" TextWrapping="Wrap"
-                               VerticalAlignment="Center"
-                               Foreground="{DynamicResource Brush.Primary}" />
-                    <TextBlock Grid.Column="2" Name="PART_OtherModesGo"
-                               Classes="icon" Text="&#xE76C;" FontSize="10"
-                               Margin="8,0,0,0" VerticalAlignment="Center" Opacity="0.7"
-                               Foreground="{DynamicResource Brush.Primary}" />
-                  </Grid>
-                </Button>
-              </Grid>
-            </Border>
-          </Flyout>
-        </Button.Flyout>
-      </Button>
+      <Border Grid.Column="1" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="6,0,12,0"
+              Height="36" CornerRadius="{DynamicResource Radius.Sm}" Background="{DynamicResource Brush.Bg.Elevated}"
+              BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1">
+        <Border.IsVisible>
+          <MultiBinding Converter="{x:Static BoolConverters.And}">
+            <Binding Path="!Composer.IsStartPage" />
+            <Binding Path="!IsImageWorkbenchVisible" />
+          </MultiBinding>
+        </Border.IsVisible>
+        <DockPanel>
+          <Button Name="PART_ModelSelector" DockPanel.Dock="Left" Classes="headericon"
+                  RenderTransform="{x:Null}"
+                  Width="NaN" Height="NaN" Padding="10,5" VerticalAlignment="Stretch"
+                  ToolTip.Tip="选择模型" IsEnabled="{Binding !Chat.IsConversationLoading}">
+            <Grid ColumnDefinitions="Auto,*,Auto">
+              <TextBlock Classes="icon" Text="&#xE99A;" Margin="0,0,7,0" VerticalAlignment="Center" />
+              <TextBlock Grid.Column="1" Text="{Binding Chat.ActiveModel.DisplayName, TargetNullValue=未选择, FallbackValue=未选择}"
+                         Foreground="{DynamicResource Brush.Text.Primary}"
+                         MaxWidth="200" FontSize="12" VerticalAlignment="Center" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
+              <TextBlock Grid.Column="2" Classes="icon" Text="&#xE70D;" FontSize="8"
+                         Margin="6,0,0,0" Opacity="0.6" VerticalAlignment="Center" />
+            </Grid>
+          </Button>
+          <Border BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1,0,0,0"
+                  Padding="10,0,12,0" VerticalAlignment="Center"
+                  IsVisible="{Binding Chat.ConversationId, Converter={x:Static ObjectConverters.IsNotNull}}">
+            <TextBlock Text="{Binding Chat.ConversationTitle}" MaxWidth="260" FontSize="12"
+                       Foreground="{DynamicResource Brush.Text.Primary}" ToolTip.Tip="{Binding Chat.ConversationTitle}"
+                       TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+          </Border>
+        </DockPanel>
+      </Border>
 
       <Button Grid.Column="1"
               Name="PART_WorkbenchSelector"
@@ -366,33 +236,6 @@
                      Button#PART_NewConversation:pointerover /template/ Border#PART_Root">
       <Setter Property="Background" Value="{DynamicResource Brush.Bg.Tertiary}" />
     </Style>
-    <!-- Same tokens as ToolApprovalWindow's danger banner, so "this costs you
-         something" looks the same wherever the app says it. -->
-    <Style Selector="Border.crossnotice">
-      <Setter Property="Background" Value="{DynamicResource Brush.Danger.Surface}" />
-      <Setter Property="BorderBrush" Value="{DynamicResource Brush.Danger.Border}" />
-      <Setter Property="BorderThickness" Value="1" />
-      <Setter Property="CornerRadius" Value="{DynamicResource Radius.Sm}" />
-      <Setter Property="Padding" Value="10,7" />
-    </Style>
-    <Style Selector="Border.crossnotice TextBlock">
-      <Setter Property="Foreground" Value="{DynamicResource Brush.Danger.Foreground}" />
-    </Style>
-
-    <Style Selector="Button.modeswitch">
-      <Setter Property="Background" Value="{DynamicResource Brush.Primary.Soft}" />
-      <Setter Property="BorderBrush" Value="{DynamicResource Brush.Primary.Border}" />
-      <Setter Property="BorderThickness" Value="1" />
-      <Setter Property="CornerRadius" Value="{DynamicResource Radius.Sm}" />
-      <Setter Property="Padding" Value="10,7" />
-      <Setter Property="MinHeight" Value="34" />
-      <Setter Property="HorizontalAlignment" Value="Stretch" />
-      <Setter Property="HorizontalContentAlignment" Value="Stretch" />
-      <Setter Property="VerticalContentAlignment" Value="Center" />
-    </Style>
-    <Style Selector="Button.modeswitch:pointerover /template/ Border#PART_Root">
-      <Setter Property="Background" Value="{DynamicResource Brush.Primary.Border}" />
-    </Style>
     <Style Selector="Border.capbadge">
       <Setter Property="Background" Value="{DynamicResource Brush.Bg.Tertiary}" />
       <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border.Subtle}" />
@@ -425,11 +268,6 @@
     </Style>
     <!-- Border.searchbox moved to Theme/Controls.axaml — the composer's persona
          picker needs the same shape and cannot see a rule defined here. -->
-    <Style Selector="TextBlock.pip">
-      <Setter Property="FontSize" Value="11" />
-      <Setter Property="Opacity" Value="0.55" />
-      <Setter Property="VerticalAlignment" Value="Center" />
-    </Style>
     <Style Selector="ListBoxItem">
       <Setter Property="Padding" Value="10,6" />
       <Setter Property="CornerRadius" Value="{DynamicResource Radius.Sm}" />

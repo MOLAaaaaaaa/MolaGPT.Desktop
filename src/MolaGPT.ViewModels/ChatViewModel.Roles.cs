@@ -91,10 +91,11 @@ public sealed partial class ChatViewModel
     }
     public ConversationRoleContext RoleContext { get; private set; } = new();
     public IReadOnlyList<LorebookHit> ActiveLoreEntries { get; private set; } = [];
-    public bool CanEditHistory => CurrentMode.IsLocalAgent() && !IsStreaming && !IsConversationLoading;
-    public bool IsRoleChat => CurrentMode.IsLocalAgent();
+    public bool CanEditHistory => IsRoleChat && !IsStreaming && !IsConversationLoading;
+    /// <summary>A local conversation whose history and persona are MolaGPT's to change.</summary>
+    public bool IsRoleChat => CurrentMode.IsLocalAgent() && !IsExternalAgent;
     public ConversationMode InteractionMode => ActivePersona?.Mode ?? ConversationMode.Chat;
-    public bool IsAtmosphereMode => CurrentMode.IsLocalAgent() && InteractionMode == ConversationMode.Atmosphere;
+    public bool IsAtmosphereMode => IsRoleChat && InteractionMode == ConversationMode.Atmosphere;
     public string InteractionModeLabel => IsAtmosphereMode ? "氛围" : "对话";
     public event Action<bool>? RoleOptionsRequested;
     public event Action<string>? HistorySaveFailed;
@@ -430,7 +431,12 @@ public sealed partial class ChatViewModel
     {
         foreach (var message in Messages) message.HistoryLocked = value;
         OnPropertyChanged(nameof(CanEditHistory));
+        OnPropertyChanged(nameof(CanBranch));
     }
 
-    partial void OnIsConversationLoadingChanged(bool value) => OnPropertyChanged(nameof(CanEditHistory));
+    partial void OnIsConversationLoadingChanged(bool value)
+    {
+        OnPropertyChanged(nameof(CanEditHistory));
+        OnPropertyChanged(nameof(CanBranch));
+    }
 }

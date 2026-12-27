@@ -33,7 +33,9 @@ public enum ProviderKind
     OpenAICompatible,
     Anthropic,
     Gemini,
-    Custom
+    Custom,
+    /// <summary>Claude Code or Codex, installed on this computer by the user.</summary>
+    ExternalAgent
 }
 
 public static class MolaGptProviderIds

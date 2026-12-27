@@ -12,6 +12,11 @@ public sealed partial class ComposerViewModel
     private void ApplyRoleOptions(bool restoring)
     {
         if (!_chat.CurrentMode.IsLocalAgent()) return;
+        if (_chat.IsExternalAgent)
+        {
+            RestoreAgentOptions();
+            return;
+        }
         _applyingRoleOptions = true;
         try
         {
@@ -52,7 +57,7 @@ public sealed partial class ComposerViewModel
 
     private void PersistRoleOptions()
     {
-        if (_applyingRoleOptions || _chat.IsConversationLoading || !_chat.CurrentMode.IsLocalAgent()) return;
+        if (_applyingRoleOptions || _chat.IsConversationLoading || !_chat.IsRoleChat) return;
         var context = _chat.RoleContext;
         context.EnableNetwork = EnableNetwork;
         context.EnableWebFetch = EnableNetwork;

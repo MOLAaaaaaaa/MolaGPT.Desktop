@@ -231,6 +231,9 @@ public sealed class ProcessTimelineView : Decorator
 
         _icon.Text = _row.IconGlyph;
         _title.Text = _row.Title;
+        var hasSteps = _row.Steps.Count > 0;
+        _chevron.IsVisible = hasSteps;
+        _header.IsHitTestVisible = hasSteps;
         _chevron.IsExpanded = _row.IsExpanded;
         Shimmer.SetIsActive(_title, _row.IsActive);
         ApplyHeaderBrushes();
@@ -243,7 +246,7 @@ public sealed class ProcessTimelineView : Decorator
                 SyncSteps();
             }
         }
-        _reveal.IsOpen = _row.IsExpanded;
+        _reveal.IsOpen = _row.IsExpanded && hasSteps;
     }
 
     private void SyncSteps()

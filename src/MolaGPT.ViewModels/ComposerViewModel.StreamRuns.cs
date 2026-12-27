@@ -205,10 +205,15 @@ public sealed partial class ComposerViewModel
 
         BindQuestions(decoder, proxy, turn, runId, accountGeneration, ct);
         assistant.RoutesModelKey = null;
+        assistant.RoutesModelName = null;
         request = request with
         {
             ResolvedEndpoint = _ => turn.IsDispatched = true,
-            ResolvedRoutesModelKey = key => assistant.RoutesModelKey = key
+            ResolvedRoutesModel = (key, name) =>
+            {
+                assistant.RoutesModelKey = key;
+                assistant.RoutesModelName = name;
+            }
         };
 
         using var loopBgCts = CancellationTokenSource.CreateLinkedTokenSource(ct);

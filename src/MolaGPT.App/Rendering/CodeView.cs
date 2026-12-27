@@ -89,6 +89,13 @@ internal sealed class CodeView : Control
 
     public string Code => _code;
 
+    /// <summary>The text is a diff: added and removed lines are tinted.</summary>
+    public bool IsDiff { get; init; }
+
+    private IBrush? _added;
+    private IBrush? _removed;
+    private IBrush _muted = Brushes.Gray;
+
     private Thickness _padding = DefaultPadding;
 
     public Thickness Padding
@@ -169,6 +176,12 @@ internal sealed class CodeView : Control
         _typeface = new Typeface(family);
         _foreground = this.TryFindResource("Brush.Text.Primary", ActualThemeVariant, out var fg) && fg is IBrush text ? text : Brushes.Black;
         _selection = this.TryFindResource("Brush.Selection", ActualThemeVariant, out var sel) && sel is IBrush s ? s : Brushes.LightBlue;
+        if (IsDiff)
+        {
+            _added = Tint("Brush.Success");
+            _removed = Tint("Brush.Error");
+            _muted = this.TryFindResource("Brush.Text.Muted", ActualThemeVariant, out var m) && m is IBrush muted ? muted : Brushes.Gray;
+        }
         _cell = new TextLayout("0000000000", _typeface, CodeFontSize).WidthIncludingTrailingWhitespace / 10;
 
         // Colours come from a light or dark TextMate theme, so a variant switch
@@ -185,6 +198,11 @@ internal sealed class CodeView : Control
         InvalidateVisual();
         if (retokenize) RequestHighlight();
     }
+
+    private IBrush? Tint(string key) =>
+        this.TryFindResource(key, ActualThemeVariant, out var found) && found is ISolidColorBrush brush
+            ? new SolidColorBrush(brush.Color, 0.14)
+            : null;
 
     private void Forget(Line line, bool tokens)
     {
@@ -299,7 +317,8 @@ internal sealed class CodeView : Control
             }
         }
 
-        var layout = new TextLayout(line.Text, _typeface, CodeFontSize, _foreground, lineHeight: LineHeight, textStyleOverrides: overrides);
+        var foreground = IsDiff && line.Text.StartsWith("@@", StringComparison.Ordinal) ? _muted : _foreground;
+        var layout = new TextLayout(line.Text, _typeface, CodeFontSize, foreground, lineHeight: LineHeight, textStyleOverrides: overrides);
         line.Layout = layout;
         _layouts++;
 
@@ -336,6 +355,8 @@ internal sealed class CodeView : Control
         {
             var layout = GetLayout(i);
             var y = Padding.Top + i * LineHeight;
+            if (IsDiff && (_lines[i].Text is ['+', ..] ? _added : _lines[i].Text is ['-', ..] ? _removed : null) is { } tint)
+                context.FillRectangle(tint, new Rect(0, y, Bounds.Width, LineHeight));
             if (selecting && i >= start.Line && i <= end.Line) DrawSelection(context, layout, i, y, start, end);
             layout.Draw(context, new Point(Padding.Left, y));
         }

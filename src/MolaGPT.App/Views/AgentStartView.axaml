@@ -1,0 +1,114 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="clr-namespace:MolaGPT.ViewModels;assembly=MolaGPT.ViewModels"
+             xmlns:views="clr-namespace:MolaGPT.App.Views"
+             x:Class="MolaGPT.App.Views.AgentStartView"
+             x:DataType="vm:ComposerViewModel">
+  <UserControl.Styles>
+    <Style Selector="Button.row">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="Padding" Value="12,9" />
+      <Setter Property="CornerRadius" Value="{DynamicResource Radius.Sm}" />
+      <Setter Property="HorizontalAlignment" Value="Stretch" />
+      <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+    </Style>
+    <Style Selector="Button.row:pointerover /template/ Border#PART_Root, Button.row:focus-visible /template/ Border#PART_Root">
+      <Setter Property="Background" Value="{DynamicResource Brush.Bg.HoverOverlay}" />
+    </Style>
+    <Style Selector="Button.tab">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderBrush" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="0,0,0,2" />
+      <Setter Property="CornerRadius" Value="0" />
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Secondary}" />
+      <Setter Property="Padding" Value="4,8" />
+      <Setter Property="FontSize" Value="13" />
+    </Style>
+    <Style Selector="Button.tab.selected">
+      <Setter Property="BorderBrush" Value="{DynamicResource Brush.Primary}" />
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Primary}" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+    </Style>
+  </UserControl.Styles>
+  <StackPanel>
+    <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,0,0,14" IsVisible="{Binding !IsImageOptionsVisible}">
+      <Button Classes="outline" Click="OnCreateSlides" IsVisible="{Binding IsSlidesMenuVisible}">
+        <StackPanel Classes="inlinerow">
+          <TextBlock Classes="icon" Text="&#xE786;" FontSize="13" Margin="0,0,8,0" />
+          <TextBlock Text="制作 PPT" FontSize="13" />
+        </StackPanel>
+      </Button>
+      <Button Classes="outline" Click="OnCreateImage" IsVisible="{Binding IsImageGenerationAvailable}">
+        <StackPanel Classes="inlinerow">
+          <TextBlock Classes="icon" Text="&#xE91B;" FontSize="13" Margin="0,0,8,0" />
+          <TextBlock Text="生成图像" FontSize="13" />
+        </StackPanel>
+      </Button>
+      <Button Classes="outline" Click="OnCreateImage" IsVisible="{Binding Chat.IsWork}">
+        <StackPanel Classes="inlinerow">
+          <TextBlock Classes="icon" Text="&#xE91B;" FontSize="13" Margin="0,0,8,0" />
+          <TextBlock Text="图像工作台" FontSize="13" />
+        </StackPanel>
+      </Button>
+    </StackPanel>
+
+    <Border Name="PART_Tabs" BorderBrush="{DynamicResource Brush.Divider}" BorderThickness="0,0,0,1" Margin="0,0,0,5">
+      <StackPanel Orientation="Horizontal" Spacing="18">
+        <Button Name="PART_RecentTab" Classes="tab" Content="最近对话" Click="OnTab" />
+        <Button Name="PART_SessionsTab" Classes="tab" Content="终端会话" Click="OnTab" />
+        <Button Name="PART_RolesTab" Classes="tab" Content="角色" Click="OnTab" />
+      </StackPanel>
+    </Border>
+    <ItemsControl Name="PART_Recent">
+      <ItemsControl.ItemTemplate>
+        <DataTemplate x:DataType="vm:ConversationListItem">
+          <Button Classes="row" Click="OnRecent" ToolTip.Tip="{Binding Hint}">
+            <Grid ColumnDefinitions="Auto,*,Auto,Auto" Margin="0,3">
+              <Image Width="18" Height="18" Margin="0,0,12,0" RenderOptions.BitmapInterpolationMode="HighQuality"
+                     Source="{Binding AgentId, Converter={x:Static views:WorkEnginePicker.IconConverter}}" />
+              <TextBlock Grid.Column="1" Text="{Binding Title}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" FontSize="13" VerticalAlignment="Center" />
+              <TextBlock Grid.Column="2" Text="{Binding AwaitingLabel}" IsVisible="{Binding IsAwaiting}" FontSize="12" Margin="10,0,0,0"
+                         VerticalAlignment="Center" Foreground="{DynamicResource Brush.Warning}" />
+              <TextBlock Grid.Column="3" Classes="muted" Text="{Binding TimeLabel}" FontSize="12" Margin="14,0,0,0" VerticalAlignment="Center" />
+            </Grid>
+          </Button>
+        </DataTemplate>
+      </ItemsControl.ItemTemplate>
+    </ItemsControl>
+    <ItemsControl Name="PART_Roles" ItemsSource="{Binding Chat.Personas.Personas}">
+      <ItemsControl.ItemsPanel>
+        <ItemsPanelTemplate><WrapPanel /></ItemsPanelTemplate>
+      </ItemsControl.ItemsPanel>
+      <ItemsControl.ItemTemplate>
+        <DataTemplate x:DataType="vm:PersonaItemViewModel">
+          <Button Classes="row" Click="OnRole" Width="168" Margin="0,4,8,4" BorderThickness="1" BorderBrush="{DynamicResource Brush.Border}">
+            <Grid ColumnDefinitions="Auto,*">
+              <views:PersonaAvatar Value="{Binding Avatar}" Width="20" Height="20" Margin="0,0,10,0" />
+              <TextBlock Text="{Binding Name}" Grid.Column="1" FontSize="13" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+            </Grid>
+          </Button>
+        </DataTemplate>
+      </ItemsControl.ItemTemplate>
+    </ItemsControl>
+    <StackPanel Name="PART_Sessions">
+      <ScrollViewer MaxHeight="300" HorizontalScrollBarVisibility="Disabled">
+        <ItemsControl ItemsSource="{Binding AgentSessions}">
+          <ItemsControl.ItemTemplate>
+            <DataTemplate x:DataType="vm:AgentSessionItem">
+              <Button Classes="row" Click="OnPickSession" ToolTip.Tip="{Binding Title}">
+                <Grid ColumnDefinitions="*,Auto">
+                  <TextBlock Text="{Binding Title}" FontSize="13" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
+                  <TextBlock Grid.Column="1" Classes="muted" Text="{Binding TimeText}" FontSize="12" Margin="12,0,0,0"
+                             VerticalAlignment="Center" />
+                </Grid>
+              </Button>
+            </DataTemplate>
+          </ItemsControl.ItemTemplate>
+        </ItemsControl>
+      </ScrollViewer>
+      <TextBlock Classes="muted" Text="{Binding AgentSessionsError}" FontSize="12" TextWrapping="Wrap" Margin="12,8"
+               TextAlignment="Center" IsVisible="{Binding AgentSessionsError, Converter={x:Static ObjectConverters.IsNotNull}}" />
+    </StackPanel>
+  </StackPanel>
+</UserControl>

@@ -1,0 +1,109 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="clr-namespace:MolaGPT.ViewModels;assembly=MolaGPT.ViewModels"
+             xmlns:views="clr-namespace:MolaGPT.App.Views"
+             x:Class="MolaGPT.App.Views.AgentApprovalCard"
+             x:DataType="vm:AgentApprovalCardViewModel"
+             Focusable="True" IsVisible="{Binding IsVisible}">
+  <UserControl.Styles>
+    <Style Selector="Button.act">
+      <Setter Property="Padding" Value="10,5" />
+      <Setter Property="CornerRadius" Value="7" />
+      <Setter Property="FontSize" Value="12" />
+      <Setter Property="MinHeight" Value="30" />
+      <Setter Property="Margin" Value="0,0,6,4" />
+    </Style>
+  </UserControl.Styles>
+  <Grid RowDefinitions="Auto,Auto,Auto,Auto" Margin="2,1">
+    <Grid ColumnDefinitions="Auto,Auto,*,Auto,Auto" Margin="1,0,0,7">
+      <TextBlock Text="待审批" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center"
+                 Foreground="{DynamicResource Brush.Primary}" />
+      <TextBlock Grid.Column="1" Text="{Binding Title}" FontSize="13" FontWeight="SemiBold" Margin="10,0,0,0"
+                 VerticalAlignment="Center" MaxWidth="320" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding Title}" />
+      <TextBlock Grid.Column="2" Classes="muted" Text="{Binding QueueText}" FontSize="12" Margin="10,0"
+                 VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+      <Button Grid.Column="3" Name="PART_Mode" Background="Transparent" BorderThickness="0" Padding="8,0" Height="30"
+              CornerRadius="8" ToolTip.Tip="审批模式" AutomationProperties.Name="审批模式">
+        <StackPanel Orientation="Horizontal" Spacing="5">
+          <TextBlock Text="{Binding $parent[views:ComposerView].((vm:ComposerViewModel)DataContext).ApprovalModeLabel}"
+                     FontSize="12" VerticalAlignment="Center" Foreground="{DynamicResource Brush.Text.Secondary}" />
+          <TextBlock Classes="icon" Text="&#xE70D;" FontSize="8" VerticalAlignment="Center"
+                     Foreground="{DynamicResource Brush.Text.Secondary}" />
+        </StackPanel>
+        <Button.Flyout>
+          <MenuFlyout Placement="TopEdgeAlignedRight">
+            <MenuItem Header="按需审批" Tag="Approval" Click="OnPickMode" />
+            <MenuItem Header="自动审批" Tag="AutoReview" Click="OnPickMode" />
+            <MenuItem Header="完全权限" Tag="FullAccess" Click="OnPickMode" />
+          </MenuFlyout>
+        </Button.Flyout>
+      </Button>
+      <Button Grid.Column="4" Background="{DynamicResource Brush.Bg.Secondary}" Width="30" Height="30" Padding="0"
+              CornerRadius="8" Margin="4,0,0,0"
+              Command="{Binding $parent[views:ComposerView].((vm:ComposerViewModel)DataContext).StopCommand}"
+              ToolTip.Tip="停止任务" AutomationProperties.Name="停止任务">
+        <Border Width="10" Height="10" CornerRadius="2" Background="{DynamicResource Brush.Text.Secondary}" />
+      </Button>
+    </Grid>
+
+    <ScrollViewer Name="PART_Body" Grid.Row="1" MaxHeight="300" VerticalScrollBarVisibility="Auto"
+                  HorizontalScrollBarVisibility="Disabled">
+      <StackPanel Spacing="6" Margin="1,0,3,2">
+        <TextBlock Text="{Binding Reason}" IsVisible="{Binding HasReason}" FontSize="12.5" TextWrapping="Wrap"
+                   Foreground="{DynamicResource Brush.Text.Secondary}" />
+        <Border IsVisible="{Binding HasCommand}" Background="{DynamicResource Brush.Bg.Tertiary}"
+                BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1"
+                CornerRadius="{DynamicResource Radius.Sm}" Padding="10,8">
+          <SelectableTextBlock Text="{Binding Command}" FontFamily="{DynamicResource Font.Mono}" FontSize="12.5"
+                               TextWrapping="Wrap" />
+        </Border>
+        <TextBlock Classes="muted" Text="{Binding WorkingDirectory}" IsVisible="{Binding HasWorkingDirectory}"
+                   FontSize="{DynamicResource Font.Size.XSmall}" FontFamily="{DynamicResource Font.Mono}"
+                   TextWrapping="NoWrap" TextTrimming="PathSegmentEllipsis" ToolTip.Tip="{Binding WorkingDirectory}" />
+        <ItemsControl ItemsSource="{Binding Changes}" IsVisible="{Binding HasChanges}">
+          <ItemsControl.ItemTemplate>
+            <DataTemplate x:DataType="vm:AgentFileChangeViewModel"><views:AgentFileChangeView /></DataTemplate>
+          </ItemsControl.ItemTemplate>
+        </ItemsControl>
+        <Border IsVisible="{Binding HasArguments}" Background="{DynamicResource Brush.Bg.Tertiary}"
+                BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1"
+                CornerRadius="{DynamicResource Radius.Sm}" Padding="10,8">
+          <SelectableTextBlock Text="{Binding Arguments}" FontFamily="{DynamicResource Font.Mono}" FontSize="12"
+                               TextWrapping="Wrap" />
+        </Border>
+      </StackPanel>
+    </ScrollViewer>
+
+    <Grid Grid.Row="2" ColumnDefinitions="*,Auto" IsVisible="{Binding IsNoteOpen}" Margin="1,6,3,0">
+      <TextBox Name="PART_Note" Classes="field" Text="{Binding Note, Mode=TwoWay}" PlaceholderText="{Binding NotePlaceholder}"
+               AcceptsReturn="True" TextWrapping="Wrap" MaxHeight="86" FontSize="13" Padding="9,6" />
+      <Button Grid.Column="1" Classes="primary act" Content="发送" Margin="8,0,0,0" VerticalAlignment="Bottom"
+              Command="{Binding SendNoteCommand}" />
+    </Grid>
+
+    <Border Grid.Row="3" BorderThickness="0,1,0,0" BorderBrush="{DynamicResource Brush.Border}" Margin="0,6,0,0" Padding="0,7,0,0">
+      <Panel>
+        <DockPanel IsVisible="{Binding IsAction}" LastChildFill="False">
+          <WrapPanel DockPanel.Dock="Left">
+            <Button Classes="act" Content="拒绝" Command="{Binding DenyCommand}" />
+            <Button Classes="act" Content="拒绝并说明" Command="{Binding ToggleNoteCommand}" />
+          </WrapPanel>
+          <WrapPanel DockPanel.Dock="Right" HorizontalAlignment="Right">
+            <Button Classes="act" IsVisible="{Binding HasSessionGrant}" Command="{Binding AllowSessionCommand}"
+                    ToolTip.Tip="{Binding SessionGrantLabel}">
+              <TextBlock Text="{Binding SessionGrantLabel}" FontSize="12" MaxWidth="260" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
+            </Button>
+            <Button Name="PART_Allow" Classes="primary act" Content="允许一次" Command="{Binding AllowOnceCommand}" />
+          </WrapPanel>
+        </DockPanel>
+        <DockPanel IsVisible="{Binding IsPlan}" LastChildFill="False">
+          <Button DockPanel.Dock="Left" Classes="act" Content="继续修改" Command="{Binding ToggleNoteCommand}" />
+          <WrapPanel DockPanel.Dock="Right" HorizontalAlignment="Right">
+            <Button Classes="act" Content="批准，自动审批" Command="{Binding ApprovePlanAutoReviewCommand}" />
+            <Button Classes="primary act" Content="批准，按需审批" Command="{Binding ApprovePlanCommand}" />
+          </WrapPanel>
+        </DockPanel>
+      </Panel>
+    </Border>
+  </Grid>
+</UserControl>

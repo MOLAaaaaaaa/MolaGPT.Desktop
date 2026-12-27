@@ -123,6 +123,11 @@ public sealed partial class ChatViewModel
         var convRow = _conversationRepo.Get(conversationId);
         if (convRow is { DeletedAt: not null }) return null;
 
+        // A turn seed carries only the current pair. Wait for earlier messages to sync.
+        var active = kind == "turn" ? _messageRepo.List(conversationId) : null;
+        if (active is not null && ReadLong(seed, "anchor_count") > active.Count + 2)
+            return null;
+
         var createdConv = false;
         if (convRow is null)
         {
@@ -180,8 +185,7 @@ public sealed partial class ChatViewModel
         {
             var userSeed = seed["user_message"] as JsonObject;
             var userText = ExtractSeedUserText(userSeed);
-            var active = _messageRepo.List(conversationId);
-            var last = active.LastOrDefault();
+            var last = active?.LastOrDefault();
             string? parentId = last?.Id;
 
             if (userSeed is not null && !string.IsNullOrWhiteSpace(userText))

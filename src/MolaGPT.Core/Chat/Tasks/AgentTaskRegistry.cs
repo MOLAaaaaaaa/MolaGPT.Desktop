@@ -445,6 +445,12 @@ public sealed class AgentTaskRegistry
                 activity.Append(stored.Task);
                 agent.Activities.Add(activity);
             }
+            if (!string.IsNullOrWhiteSpace(stored.Report))
+            {
+                var report = new AgentActivityState(Guid.NewGuid().ToString("N"), "text", "报告", "completed");
+                report.Append(stored.Report);
+                agent.Activities.Add(report);
+            }
             var task = new AgentTask(stored.TaskId, new AgentTaskOwner(conversationId, null),
                 AgentTaskKinds.Agent, stored.Label, null, default, stored.AgentId)
             {
