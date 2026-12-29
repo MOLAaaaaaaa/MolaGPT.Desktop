@@ -10,7 +10,7 @@
         CanResize="True" MinWidth="540" MinHeight="540"
         ShowInTaskbar="False"
         WindowStartupLocation="CenterOwner"
-        Background="{DynamicResource Brush.Bg.Elevated}"
+        Background="{DynamicResource Brush.Bg.Primary}"
         FontFamily="{DynamicResource Font.Cjk}"
         FontSize="{DynamicResource Font.Size.Body}"
         Foreground="{DynamicResource Brush.Text.Primary}">
@@ -20,8 +20,8 @@
          has no SVG renderer, and a hand-built one follows the theme instead of
          being a light-mode bitmap sitting in dark mode. -->
     <Style Selector="Border.mockframe">
-      <Setter Property="Background" Value="{DynamicResource Brush.Bg.Primary}" />
-      <Setter Property="BorderBrush" Value="{DynamicResource Brush.Divider}" />
+      <Setter Property="Background" Value="{DynamicResource Brush.Bg.Tertiary}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
       <Setter Property="BorderThickness" Value="1" />
       <Setter Property="CornerRadius" Value="{DynamicResource Radius.Md}" />
       <Setter Property="ClipToBounds" Value="True" />
@@ -31,11 +31,14 @@
       <Setter Property="Padding" Value="10,6" />
     </Style>
     <Style Selector="Border.mockurl">
-      <Setter Property="Background" Value="{DynamicResource Brush.Bg.Primary}" />
+      <Setter Property="Background" Value="{DynamicResource Brush.Bg.Sunken}" />
       <Setter Property="BorderBrush" Value="{DynamicResource Brush.Divider}" />
       <Setter Property="BorderThickness" Value="1" />
       <Setter Property="CornerRadius" Value="{DynamicResource Radius.Pill}" />
       <Setter Property="Padding" Value="9,3" />
+    </Style>
+    <Style Selector="TextBlock.rowtitle">
+      <Setter Property="FontWeight" Value="SemiBold" />
     </Style>
     <Style Selector="Ellipse.mockdot">
       <Setter Property="Width" Value="7" />
@@ -76,7 +79,7 @@
       <Setter Property="Margin" Value="0,9,8,0" />
     </Style>
     <Style Selector="TextBlock.mockmuted">
-      <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Tertiary}" />
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Muted}" />
       <Setter Property="FontSize" Value="11" />
     </Style>
     <Style Selector="Border.stepnum">
@@ -88,15 +91,15 @@
       <Setter Property="Margin" Value="0,1,0,0" />
     </Style>
     <Style Selector="Border.stepnum > TextBlock">
-      <Setter Property="Foreground" Value="White" />
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Text.OnPrimary}" />
       <Setter Property="FontSize" Value="12" />
       <Setter Property="FontWeight" Value="SemiBold" />
       <Setter Property="HorizontalAlignment" Value="Center" />
       <Setter Property="VerticalAlignment" Value="Center" />
     </Style>
     <Style Selector="Border.cmdbox">
-      <Setter Property="Background" Value="{DynamicResource Brush.Bg.Secondary}" />
-      <Setter Property="BorderBrush" Value="{DynamicResource Brush.Divider}" />
+      <Setter Property="Background" Value="{DynamicResource Brush.Bg.Sunken}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
       <Setter Property="BorderThickness" Value="1" />
       <Setter Property="CornerRadius" Value="{DynamicResource Radius.Sm}" />
       <Setter Property="Padding" Value="12,9" />

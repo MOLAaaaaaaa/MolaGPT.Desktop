@@ -79,11 +79,10 @@
 
         <Border Grid.Row="1"
                 Name="PART_StatusPanel"
+                Classes="statuspanel"
                 Margin="0,14,0,0"
                 Padding="10,8"
                 MaxHeight="92"
-                Background="{DynamicResource Brush.Bg.Tertiary}"
-                BorderBrush="{DynamicResource Brush.Error}"
                 BorderThickness="1"
                 CornerRadius="{DynamicResource Radius.Sm}"
                 IsVisible="False">
@@ -91,7 +90,6 @@
             <ScrollViewer VerticalScrollBarVisibility="Auto"
                           HorizontalScrollBarVisibility="Disabled">
               <TextBlock Name="PART_StatusText"
-                         Foreground="{DynamicResource Brush.Error}"
                          FontSize="{DynamicResource Font.Size.Small}"
                          TextWrapping="Wrap" />
             </ScrollViewer>
@@ -123,10 +121,24 @@
       <Setter Property="FontSize" Value="{DynamicResource Font.Size.Small}" />
       <Setter Property="Margin" Value="0,0,0,4" />
     </Style>
+    <Style Selector="Border.statuspanel">
+      <Setter Property="Background" Value="{DynamicResource Brush.Bg.Tertiary}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
+    </Style>
+    <Style Selector="Border.statuspanel TextBlock#PART_StatusText">
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Secondary}" />
+    </Style>
+    <Style Selector="Border.statuspanel.error">
+      <Setter Property="Background" Value="{DynamicResource Brush.Danger.Surface}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource Brush.Danger.Border}" />
+    </Style>
+    <Style Selector="Border.statuspanel.error TextBlock#PART_StatusText">
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Danger.Foreground}" />
+    </Style>
     <Style Selector="TextBox.logininput">
       <Setter Property="MinHeight" Value="40" />
       <Setter Property="Padding" Value="11,8" />
-      <Setter Property="Background" Value="{DynamicResource Brush.Bg.Tertiary}" />
+      <Setter Property="Background" Value="{DynamicResource Brush.Bg.Secondary}" />
       <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
       <Setter Property="BorderThickness" Value="1" />
       <Setter Property="CornerRadius" Value="{DynamicResource Radius.Sm}" />

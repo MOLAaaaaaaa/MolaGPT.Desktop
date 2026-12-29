@@ -40,6 +40,8 @@ internal static class ClaudeItems
                 return (AgentTools.WebSearch, null, AgentTools.SearchArgs(input.Str("query")), null);
             case "WebFetch":
                 return (AgentTools.WebFetch, null, AgentTools.Args(("url", input.Str("url"))), null);
+            case "mcp__molagpt__delegate_task" or "mcp__molagpt__send_message":
+                return (name["mcp__molagpt__".Length..], null, input.ValueKind == JsonValueKind.Object ? input.GetRawText() : null, null);
             case "Task" or "Agent":
                 return (AgentTools.Task, null, AgentTools.Args(("prompt", input.Str("description") ?? input.Str("prompt"))), null);
             case "TodoWrite":
@@ -86,7 +88,8 @@ internal static class ClaudeItems
         {
             Status = declined ? "declined" : failed ? "failed" : "completed",
             ArgumentsJson = arguments,
-            ResultPreviewJson = AgentTools.Result(!failed, output)
+            ResultPreviewJson = !failed && started.Name is "delegate_task" or "send_message"
+                ? output : AgentTools.Result(!failed, output)
         };
     }
 

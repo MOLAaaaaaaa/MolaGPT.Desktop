@@ -2,6 +2,7 @@ using System.Text.Json.Nodes;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Layout;
+using Avalonia.Media;
 using Microsoft.Web.WebView2.Core;
 using MolaGPT.App.Rendering.Canvas;
 using MolaGPT.Desktop.Services;
@@ -146,6 +147,10 @@ internal sealed class SlidesTextEditor
             _view.Park();
             _host.Children.Insert(1, _view);
         }
+        var bg = _host.TryFindResource("Color.Bg.Sunken", _host.ActualThemeVariant, out var val) && val is Color c
+            ? c
+            : (_host.ActualThemeVariant == Avalonia.Styling.ThemeVariant.Dark ? Color.Parse("#131316") : Colors.White);
+        _view.SetBackground(bg);
         var view = _view;
         view.RenderOffstage = true;
         _started = _finishRequested = false;

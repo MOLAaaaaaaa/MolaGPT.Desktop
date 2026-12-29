@@ -13,7 +13,7 @@
             <TextBlock Text="{Binding Label}" TextWrapping="Wrap" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center" />
             <Border Grid.Column="1" IsVisible="{Binding IsRecommended}" Background="{DynamicResource Brush.Primary.Tint}"
                     CornerRadius="4" Margin="8,0,0,0" Padding="5,1" VerticalAlignment="Center">
-              <TextBlock Text="推荐" FontSize="11" Foreground="{DynamicResource Brush.Primary}" />
+              <TextBlock Text="推荐" FontSize="11" Foreground="{DynamicResource Brush.Primary.Text}" />
             </Border>
           </Grid>
           <TextBlock Classes="muted" Text="{Binding Description}" IsVisible="{Binding HasDescription}"
@@ -65,7 +65,7 @@
       <Setter Property="MinHeight" Value="30" />
     </Style>
     <Style Selector="Button.mode.active">
-      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary}" />
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Text}" />
       <Setter Property="Background" Value="{DynamicResource Brush.Primary.Tint}" />
       <Setter Property="BorderBrush" Value="{DynamicResource Brush.Primary.Border}" />
       <Setter Property="BorderThickness" Value="1" />
@@ -83,7 +83,7 @@
   <Grid RowDefinitions="Auto,Auto,Auto" Margin="2,1">
       <Grid ColumnDefinitions="Auto,Auto,*,Auto,Auto,Auto" Margin="1,0,0,7">
         <TextBlock Text="待回答" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center"
-                   Foreground="{DynamicResource Brush.Primary}" />
+                   Foreground="{DynamicResource Brush.Primary.Text}" />
         <TextBlock Grid.Column="1" Classes="muted" FontSize="12" Margin="10,0,0,0"
                    Text="{Binding ProgressText}" VerticalAlignment="Center" />
         <TextBlock Name="PART_Header" Grid.Column="2" Text="{Binding HeaderText}" TextTrimming="CharacterEllipsis"
@@ -93,7 +93,7 @@
         <TextBlock Grid.Column="4" Classes="clock" Classes.warning="{Binding IsCountdownWarning}" Margin="5,0,8,0"
                    Classes.critical="{Binding IsCountdownCritical}" Text="{Binding CountdownText}" VerticalAlignment="Center"
                    FontSize="12" FontWeight="SemiBold" ToolTip.Tip="{Binding TimeoutLabel}" />
-        <Button Grid.Column="5" Name="PART_StopQuestion" Background="{DynamicResource Brush.Bg.Secondary}" Width="30" Height="30" Padding="0" CornerRadius="8"
+        <Button Grid.Column="5" Name="PART_StopQuestion" Background="{DynamicResource Brush.Bg.Control}" Width="30" Height="30" Padding="0" CornerRadius="8"
                 Command="{Binding $parent[views:ComposerView].((vm:ComposerViewModel)DataContext).StopCommand}"
                 ToolTip.Tip="停止任务" AutomationProperties.Name="停止任务">
           <Border Width="10" Height="10" CornerRadius="2" Background="{DynamicResource Brush.Text.Secondary}" />

@@ -47,7 +47,7 @@ public sealed partial class RemoteControlHost
         }
         foreach (var pending in settled)
             Resolve(pending, pending.PhoneDecision ?? RemoteApprovalDecisions.Once, pending.PhoneDecision is null ? "desktop" : "phone");
-        foreach (var pending in added) Push(conversationId, "approval", PromptJson(pending.Prompt));
+        foreach (var pending in added) PushApproval(pending);
         if (added.Count == 0) return;
         Push(conversationId, "state", StateJson(conversationId, true));
         ScheduleList(TimeSpan.Zero);
@@ -70,7 +70,9 @@ public sealed partial class RemoteControlHost
     private static RemoteApprovalPrompt AgentPrompt(AgentApprovalRequest request)
     {
         var options = request.Kind == AgentApprovalKind.Plan
-            ? new[] { RemoteApprovalDecisions.Plan, RemoteApprovalDecisions.PlanAuto, RemoteApprovalDecisions.Deny }
+            ? request.AllowPlanAuto
+                ? new[] { RemoteApprovalDecisions.Plan, RemoteApprovalDecisions.PlanAuto, RemoteApprovalDecisions.Deny }
+                : [RemoteApprovalDecisions.Plan, RemoteApprovalDecisions.Deny]
             : request.SessionGrant is null
                 ? [RemoteApprovalDecisions.Once, RemoteApprovalDecisions.Deny]
                 : [RemoteApprovalDecisions.Once, RemoteApprovalDecisions.Session, RemoteApprovalDecisions.Deny];
@@ -165,6 +167,7 @@ public sealed partial class RemoteControlHost
         var result = new JsonObject();
         await _onUi(async () =>
         {
+            RequireInputSubscription(peer, id);
             var item = _composer.PendingInputs(id).FirstOrDefault(i => i.Id == inputId);
             if (item is null || !await _composer.ChangePendingInputAsync(id, inputId, promote))
                 throw new RemoteError("resolved", "该消息已送达或无法再调整");
@@ -194,6 +197,7 @@ public sealed partial class RemoteControlHost
         JsonObject? settings = null;
         await _onUi(() =>
         {
+            CheckAccess(args);
             if (_chat.ReadStoredConversation(id)?.Provider is not ExternalAgentProvider)
                 throw new RemoteError("not_found", "对话不存在或 Agent 不可用");
             if (_composer.IsConversationBusy(id))
@@ -212,6 +216,7 @@ public sealed partial class RemoteControlHost
         ConversationBranch? branch = null;
         await _onUi(async () =>
         {
+            CheckAccess(args);
             try { branch = await _composer.BranchAgentFromRemoteAsync(id, messageId); }
             catch (RemoteSendRefusedException ex) { throw new RemoteError(ex.Code, ex.Message); }
             catch (Exception ex) when (ex is InvalidOperationException or ExternalAgentException)
@@ -229,6 +234,7 @@ public sealed partial class RemoteControlHost
         var sessions = Array.Empty<ExternalAgentSession>() as IReadOnlyList<ExternalAgentSession>;
         await _onUi(async () =>
         {
+            CheckAccess(args);
             var (agent, folder) = AgentFolder(args);
             sessions = await ListSessionsAsync(agent, folder);
         }).ConfigureAwait(false);
@@ -250,11 +256,13 @@ public sealed partial class RemoteControlHost
         ConversationBranch? imported = null;
         await _onUi(async () =>
         {
+            CheckAccess(args);
             var (agent, folder) = AgentFolder(args);
             var session = (await ListSessionsAsync(agent, folder)).FirstOrDefault(s => s.Id == sessionId)
                           ?? throw new RemoteError("not_found", "会话不存在或已接续");
             try
             {
+                CheckAccess(args);
                 var project = _chat.Projects!.Find(RegisteredProject(Text(args, "projectId")))!;
                 imported = await _chat.ImportAgentSessionAsync(agent, project, session);
             }
@@ -297,6 +305,7 @@ public sealed partial class RemoteControlHost
         var projects = new JsonArray();
         await _onUi(() =>
         {
+            CheckAccess(args);
             foreach (var project in _chat.Projects?.NotYetAdded(found) ?? [])
             {
                 var id = "agent:" + Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(project.Path)))[..32];
@@ -421,7 +430,7 @@ public sealed partial class RemoteControlHost
                 {
                     if (_externalAgents.GetValueOrDefault(conversationId)?[thread.Batch] is JsonArray agents &&
                         agents.OfType<JsonObject>().FirstOrDefault(a => Text(a, "id") == child) is { } snapshot &&
-                        Text(snapshot, "status") == "history")
+                        Text(snapshot, "status") is "history" or "unknown")
                     {
                         snapshot["status"] = status == "interrupted" ? "stopped" : status;
                         MarkStateSyncNeeded();

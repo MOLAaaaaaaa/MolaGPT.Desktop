@@ -398,6 +398,7 @@ public sealed partial class MessageViewModel : ObservableObject, IDisposable
 
     /// <summary>The files an external agent changed in this reply, each with its totals.</summary>
     public IReadOnlyList<AgentFileTotalsViewModel> FileChanges { get; private set; } = [];
+    [ObservableProperty] private bool _isFileChangesExpanded;
     public bool HasFileChanges => FileChanges.Count > 0;
     public string FileChangesLabel => $"改动 {FileChanges.Count} 个文件";
     public string FileChangesAdded => $"+{FileChanges.Sum(f => f.Added)}";
@@ -428,6 +429,14 @@ public sealed partial class MessageViewModel : ObservableObject, IDisposable
     public TaskNotice? TaskNotification => _taskNotice;
     public bool IsTaskNotification => _taskNotice is not null;
     private TaskNotice? _taskNotice;
+
+    /// <summary>The report sent to the model leaves out the delegated task's title; the notice line shows it.</summary>
+    internal void NameTaskNotice(string title)
+    {
+        if (_taskNotice is not { } notice || notice.Label == title) return;
+        _taskNotice = notice with { Label = title };
+        OnPropertyChanged(nameof(TaskNotification));
+    }
 
     public string VisibleContent => ProcessCitationRefs(ChatMessageText.StripSystemHints(Content));
     public IReadOnlyList<string> BranchSiblingIds { get; private set; } = [];
@@ -2485,7 +2494,8 @@ public sealed partial class ToolCallViewModel : ObservableObject
                     CardString(root, "label") ?? CardString(root, "task_id") ?? "任务",
                     status,
                     CardString(root, "recent_output") ?? CardString(root, "report"),
-                    CardString(root, "task_id"))];
+                    // Delegated tasks are not in the local registry, which would call them interrupted.
+                    CardString(root, "task_id") is { } id && !id.StartsWith("dispatch-", StringComparison.Ordinal) ? id : null)];
                 _cardResultOutput = null;
             }
             else if (Name == TaskTools.StopToolName && CardString(root, "status") is { } stopStatus)
@@ -2504,8 +2514,11 @@ public sealed partial class ToolCallViewModel : ObservableObject
         "running" => "运行中",
         "completed" => "已完成",
         "failed" => "失败",
-        "cancelled" => "已停止",
+        "cancelled" or "stopped" => "已停止",
         "interrupted" => "已中断",
+        "waiting" => "等待用户",
+        "queued" => "排队中",
+        "unknown" => "状态未知",
         "stop_requested" => "停止中",
         "idle" => "空闲",
         _ => status ?? string.Empty
@@ -2698,6 +2711,11 @@ public sealed partial class ToolCallViewModel : ObservableObject
         UserQuestionDefaults.ToolName => "向你提问",
         MemoryTools.RecallToolName => "检索记忆",
         MemoryTools.WriteToolName => "更新记忆",
+        "delegate_task" => "委派任务",
+        "list_agents" => "查看可用引擎",
+        "list_conversations" => "查找工作对话",
+        "read_conversation" => "读取工作对话",
+        "send_message" => "发送消息",
         SubagentTool.ToolName => "派发子代理",
         "send_agent_message" => "发送消息",
         "followup_agent" => "追加任务",

@@ -39,7 +39,7 @@
                        Margin="0,9,0,0" Height="3" MinWidth="0"
                        Minimum="0" Maximum="1"
                        Foreground="{DynamicResource Brush.Primary}"
-                       Background="{DynamicResource Brush.Bg.Tertiary}" />
+                       Background="{DynamicResource Brush.Bg.Sunken}" />
 
           <Button Name="PART_Action" Classes="pillprimary"
                   Margin="0,9,0,0" Padding="13,5" MinHeight="0"
@@ -62,7 +62,7 @@
            looks like a glitch; with it, the disappearance was announced. -->
       <Border Name="PART_Timer" Height="2" Width="0"
               VerticalAlignment="Bottom" HorizontalAlignment="Left"
-              Opacity="0.28" IsVisible="False" />
+              Opacity="0.58" IsVisible="False" />
     </Panel>
   </Border>
 
@@ -71,7 +71,7 @@
       <Setter Property="Background" Value="{DynamicResource Brush.Bg.Elevated}" />
       <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border.Strong}" />
       <Setter Property="CornerRadius" Value="{DynamicResource Radius.Md}" />
-      <Setter Property="BoxShadow" Value="0 10 30 0 #3D16202A" />
+      <Setter Property="BoxShadow" Value="{DynamicResource Shadow.Toast}" />
     </Style>
     <Style Selector="Grid#PART_Layout">
       <Setter Property="Margin" Value="14,12,12,12" />
@@ -87,7 +87,7 @@
       <Setter Property="Background" Value="{DynamicResource Brush.Bg.Elevated}" />
       <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border.Strong}" />
       <Setter Property="CornerRadius" Value="{DynamicResource Radius.Sm}" />
-      <Setter Property="BoxShadow" Value="0 6 18 0 #2616202A" />
+      <Setter Property="BoxShadow" Value="{DynamicResource Shadow.Toast.Secondary}" />
     </Style>
     <Style Selector="views|NotificationBanner.secondarywindow Grid#PART_Layout">
       <Setter Property="Margin" Value="12,10" />
@@ -103,7 +103,7 @@
       <Setter Property="TextWrapping" Value="Wrap" />
     </Style>
     <Style Selector="views|NotificationBanner.secondarywindow.details Border#PART_Card">
-      <Setter Property="Background" Value="{DynamicResource Brush.Bg.Secondary}" />
+      <Setter Property="Background" Value="{DynamicResource Brush.Bg.Tertiary}" />
       <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
       <Setter Property="BoxShadow" Value="none" />
     </Style>

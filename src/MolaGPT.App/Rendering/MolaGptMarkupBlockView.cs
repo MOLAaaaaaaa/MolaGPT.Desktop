@@ -485,13 +485,13 @@ public sealed class MolaGptMarkupBlockView : ContentControl
             Width = 32,
             Height = 32,
             VerticalAlignment = VerticalAlignment.Top,
-            Background = error ? Brush("Brush.Bg.Tertiary") : Brush("Brush.Primary.Tint"),
+            Background = Brush(error ? "Brush.Danger.Surface" : "Brush.Primary.Tint"),
             Child = new TextBlock
             {
                 Text = icon,
                 FontFamily = Font("Font.Icon"),
                 FontSize = 14,
-                Foreground = Brush(error ? "Brush.Error" : "Brush.Primary"),
+                Foreground = Brush(error ? "Brush.Danger.Foreground" : "Brush.Primary.Text"),
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center
             }
@@ -535,11 +535,11 @@ public sealed class MolaGptMarkupBlockView : ContentControl
             Text = status,
             FontSize = 11,
             FontWeight = FontWeight.SemiBold,
-            Foreground = Brush(error ? "Brush.Error" : "Brush.Text.Muted")
+            Foreground = Brush(error ? "Brush.Danger.Foreground" : "Brush.Text.Muted")
         };
         var statusChip = new Border
         {
-            Background = Brush(error ? "Brush.Bg.Tertiary" : "Brush.Primary.Tint"),
+            Background = Brush(error ? "Brush.Danger.Surface" : "Brush.Primary.Tint"),
             CornerRadius = new CornerRadius(999),
             Padding = new Thickness(8, 2),
             Margin = new Thickness(10, 0, 0, 0),
@@ -591,7 +591,7 @@ public sealed class MolaGptMarkupBlockView : ContentControl
 
     private Border Chip(Control child) => new Border
     {
-        Background = Brush("Brush.Bg.Elevated"),
+        Background = Brush("Brush.Bg.Tertiary"),
         BorderBrush = Brush("Brush.Border.Subtle"),
         BorderThickness = new Thickness(1),
         Padding = new Thickness(8, 4),

@@ -18,6 +18,10 @@ internal static partial class CodexItems
             "fileChange" => new(id, AgentTools.Edit, Status(item),
                 ArgumentsJson: AgentFileChange.ToArguments(Changes(item), folder),
                 ResultPreviewJson: Finished(item) ? AgentTools.Result(item.Str("status") == "completed", null) : null),
+            "mcpToolCall" when item.Str("server") == "molagpt" && item.Str("tool") is "delegate_task" or "send_message" =>
+                new(id, item.Str("tool")!, Status(item),
+                    ArgumentsJson: item.TryGetProperty("arguments", out var dispatchArgs) ? dispatchArgs.GetRawText() : null,
+                    ResultPreviewJson: Finished(item) ? ContentText(item.Obj("result")) : null),
             "mcpToolCall" => new(id, AgentTools.Other, Status(item),
                 Label: $"{item.Str("server")} · {item.Str("tool")}",
                 ArgumentsJson: item.TryGetProperty("arguments", out var mcpArgs) ? mcpArgs.GetRawText() : null,

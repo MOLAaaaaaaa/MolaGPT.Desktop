@@ -34,6 +34,16 @@ public sealed class BackgroundStreamTask
 
     /// <summary>Started by a message sent from a paired phone.</summary>
     public bool IsRemoteTurn { get; init; }
+    internal bool AgentInput { get; init; }
+    internal bool IsDispatchWake { get; init; }
+    internal bool UnconfirmedChild { get; set; }
+    internal List<Task<string>>? LateChildren { get; set; }
+    internal bool NoticeQueued { get; set; }
+    internal HashSet<string> DispatchIds { get; } = [];
+    internal string? DispatchStartMessage { get; init; }
+    internal HashSet<string> PendingDispatches { get; } = [];
+    internal HashSet<string> ReadDispatchResults { get; } = [];
+    internal MolaGPT.Core.Chat.Agents.AgentDispatch? Dispatch { get; set; }
     public CancellationTokenSource Cts { get; init; } = default!;
     public bool IsDetached { get; set; }
     public Task Completion => _completion.Task;

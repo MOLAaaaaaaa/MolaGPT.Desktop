@@ -66,7 +66,8 @@ public static class ToolDeltaBuilder
         try
         {
             using var doc = JsonDocument.Parse(resultJson);
-            return doc.RootElement.TryGetProperty("success", out var success)
+            return doc.RootElement.ValueKind == JsonValueKind.Object
+                   && doc.RootElement.TryGetProperty("success", out var success)
                    && success.ValueKind == JsonValueKind.False;
         }
         catch (JsonException)
@@ -390,6 +391,11 @@ public static class ToolDeltaBuilder
             ImageGenerationTool.ToolName => "生成图片",
             MemoryTools.RecallToolName => "检索记忆",
             MemoryTools.WriteToolName => "更新记忆",
+            "delegate_task" => "委派任务",
+            "list_agents" => "查看可用引擎",
+            "list_conversations" => "查找工作对话",
+            "read_conversation" => "读取工作对话",
+            "send_message" => "发送消息",
             SubagentTool.ToolName => "派发子代理",
             SubagentTool.SendToolName => "发送消息",
             SubagentTool.FollowupToolName => "追加任务",

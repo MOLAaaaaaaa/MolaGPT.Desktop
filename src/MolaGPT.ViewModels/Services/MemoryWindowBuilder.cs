@@ -84,7 +84,14 @@ public static partial class MemoryWindowBuilder
         slice = slice.Take(lastAssistant + 1).ToList();
 
         var seenThrough = slice[^1].CreatedAt;
-        var kept = slice
+        // Agent messages use the user role on the wire. Neither those prompts nor
+        // their replies are personal statements. Still advance the watermark.
+        var automated = false;
+        var kept = slice.Where(row =>
+            {
+                if (row.Role == ChatMessage.RoleUser) automated = TaskNotice.TryParse(row.Content) is not null;
+                return !automated;
+            })
             .Select(row => row with { Content = Strip(row.Content) })
             .Where(row => row.Content.Length >= MinimumUsefulLength)
             .ToList();

@@ -34,7 +34,6 @@
                      FontSize="{DynamicResource Font.Size.Body}"
                      HorizontalAlignment="Center"
                      Margin="0,10,0,24"
-                     Opacity="0.75"
                      Foreground="{DynamicResource Brush.Text.Secondary}" />
           <WrapPanel Name="PART_PromptStarters" HorizontalAlignment="Center">
             <Button Classes="hintchip liftable" Content="人像写真"
@@ -67,7 +66,7 @@
           <TextBlock Text="添加支持图像生成的模型服务后，即可在这里生成与编辑图片。"
                      FontSize="{DynamicResource Font.Size.Body}"
                      HorizontalAlignment="Center" TextAlignment="Center"
-                     Margin="0,10,0,20" Opacity="0.75"
+                     Margin="0,10,0,20"
                      Foreground="{DynamicResource Brush.Text.Secondary}" />
           <Button Name="PART_EmptyOpenSettings" Classes="primary"
                   Content="前往模型服务设置" HorizontalAlignment="Center" />
@@ -465,9 +464,10 @@
             <StackPanel Orientation="Horizontal">
               <TextBlock Classes="icon" Text="&#xE7BA;" FontSize="14" Margin="0,0,10,0"
                          VerticalAlignment="Center"
-                         Foreground="{DynamicResource Brush.Error}" />
+                         Foreground="{DynamicResource Brush.Danger.Foreground}" />
               <TextBlock Text="{Binding ErrorDisplay}" TextWrapping="Wrap" MaxWidth="640"
                          FontSize="{DynamicResource Font.Size.Small}" LineHeight="20"
+                         Foreground="{DynamicResource Brush.Danger.Foreground}"
                          VerticalAlignment="Center" />
             </StackPanel>
           </Border>
@@ -481,7 +481,7 @@
          tints its border while you type, and this one used to stay grey, so the
          same box looked inert in one mode and live in the other. -->
     <Style Selector="Border.workbenchcomposer">
-      <Setter Property="Background" Value="{DynamicResource Brush.Bg.Elevated}" />
+      <Setter Property="Background" Value="{DynamicResource Brush.Bg.Tertiary}" />
       <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border.Strong}" />
       <Setter Property="BorderThickness" Value="1.5" />
       <Setter Property="CornerRadius" Value="{DynamicResource Radius.Xl}" />
@@ -507,7 +507,7 @@
       <Setter Property="Padding" Value="7,6,10,6" />
     </Style>
     <Style Selector="Border.contextstrip TextBlock.contexttitle">
-      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Hover}" />
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Text}" />
     </Style>
     <Style Selector="Border.contextstrip.manual">
       <Setter Property="Background" Value="{DynamicResource Brush.Bg.Secondary}" />
@@ -532,7 +532,7 @@
     <!-- No Margin: the masonry panel owns the gaps, and a card margin would be
          added on top of RowSpacing and break the column arithmetic. -->
     <Style Selector="Border.gallerycard">
-      <Setter Property="Background" Value="{DynamicResource Brush.Bg.Elevated}" />
+      <Setter Property="Background" Value="{DynamicResource Brush.Bg.Tertiary}" />
       <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border.Subtle}" />
       <Setter Property="BorderThickness" Value="1" />
       <Setter Property="CornerRadius" Value="{DynamicResource Radius.Md}" />
@@ -547,7 +547,7 @@
     <!-- The picture is the button. Square corners and no padding so it meets the
          card's own rounded clip instead of floating inside it. -->
     <Style Selector="Button.galleryimage">
-      <Setter Property="Background" Value="{DynamicResource Brush.Bg.Tertiary}" />
+      <Setter Property="Background" Value="{DynamicResource Brush.Bg.Sunken}" />
       <Setter Property="BorderThickness" Value="0" />
       <Setter Property="CornerRadius" Value="0" />
       <Setter Property="Padding" Value="0" />
@@ -555,7 +555,7 @@
       <Setter Property="VerticalContentAlignment" Value="Stretch" />
     </Style>
     <Style Selector="Button.galleryimage:pointerover /template/ Border#PART_Root">
-      <Setter Property="Background" Value="{DynamicResource Brush.Bg.Tertiary}" />
+      <Setter Property="Background" Value="{DynamicResource Brush.Bg.Sunken}" />
     </Style>
     <!-- A block of text that happens to be clickable, not a button: the base
          Button theme already gives it no chrome and a hand cursor, so all that
@@ -572,10 +572,10 @@
          way, so inheritance through the content presenter is not something to
          rely on here. -->
     <Style Selector="Button.captionlink:pointerover">
-      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary}" />
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Text}" />
     </Style>
     <Style Selector="Button.captionlink:pointerover TextBlock">
-      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary}" />
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Text}" />
     </Style>
 
     <!-- Border.assistantcol's geometry, for the same reason: what came back is
@@ -587,8 +587,8 @@
       <Setter Property="MaxWidth" Value="{DynamicResource Size.Assistant.MaxWidth}" />
     </Style>
     <Style Selector="Border.errorbox">
-      <Setter Property="Background" Value="{DynamicResource Brush.Bg.Tertiary}" />
-      <Setter Property="BorderBrush" Value="{DynamicResource Brush.Error}" />
+      <Setter Property="Background" Value="{DynamicResource Brush.Danger.Surface}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource Brush.Danger.Border}" />
       <Setter Property="BorderThickness" Value="1" />
       <Setter Property="CornerRadius" Value="{DynamicResource Radius.Md}" />
       <Setter Property="Padding" Value="12,10" />
@@ -618,7 +618,7 @@
       <Setter Property="RenderTransform" Value="scale(0.975)" />
     </Style>
     <Style Selector="Button.segment.active">
-      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary}" />
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Text}" />
       <Setter Property="FontWeight" Value="SemiBold" />
     </Style>
 
@@ -626,7 +626,7 @@
          Padding 10,4 · 12px · Margin 0,0,5,4. These are the same two settings,
          so they get the same metrics rather than a second, smaller size. -->
     <Style Selector="Button.optionchip">
-      <Setter Property="Background" Value="{DynamicResource Brush.Bg.Elevated}" />
+      <Setter Property="Background" Value="{DynamicResource Brush.Bg.Control}" />
       <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
       <Setter Property="BorderThickness" Value="1" />
       <Setter Property="CornerRadius" Value="{DynamicResource Radius.Md}" />
@@ -634,10 +634,13 @@
       <Setter Property="Margin" Value="0,0,5,4" />
       <Setter Property="FontSize" Value="12" />
     </Style>
+    <Style Selector="Button.optionchip:pointerover /template/ Border#PART_Root">
+      <Setter Property="Background" Value="{DynamicResource Brush.Bg.Control.Hover}" />
+    </Style>
     <Style Selector="Button.optionchip.active">
       <Setter Property="Background" Value="{DynamicResource Brush.Primary.Soft}" />
-      <Setter Property="BorderBrush" Value="{DynamicResource Brush.Primary}" />
-      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource Brush.Primary.Border}" />
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Text}" />
       <Setter Property="FontWeight" Value="SemiBold" />
     </Style>
     <Style Selector="Border.modebadge">
@@ -656,18 +659,18 @@
       <Setter Property="BorderBrush" Value="{DynamicResource Brush.Primary.Border}" />
     </Style>
     <Style Selector="Border.modebadge.edit TextBlock#PART_ModeLabel">
-      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Hover}" />
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Text}" />
       <Setter Property="FontWeight" Value="Medium" />
     </Style>
     <Style Selector="Button.modebadgelink">
       <Setter Property="Padding" Value="2,0" />
       <Setter Property="FontSize" Value="12" />
       <Setter Property="FontWeight" Value="Medium" />
-      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary}" />
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Text}" />
       <Setter Property="VerticalAlignment" Value="Center" />
     </Style>
     <Style Selector="Button.modebadgelink:pointerover">
-      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Hover}" />
+      <Setter Property="Opacity" Value="0.85" />
     </Style>
     <Style Selector="Button.inlineaction.labeled">
       <Setter Property="Width" Value="NaN" />
@@ -682,10 +685,10 @@
       <Setter Property="Background" Value="{DynamicResource Brush.Primary.Soft}" />
     </Style>
     <Style Selector="Button.inlineaction.labeled:pointerover">
-      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Hover}" />
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Text}" />
     </Style>
     <Style Selector="Button.inlineaction.labeled:pointerover TextBlock">
-      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Hover}" />
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Text}" />
     </Style>
   </UserControl.Styles>
 </UserControl>

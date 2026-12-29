@@ -45,6 +45,7 @@ public partial class NotificationBanner : UserControl
         PART_Card.PointerPressed += OnCardPressed;
         PointerEntered += (_, _) => SetHovered(true);
         PointerExited += (_, _) => SetHovered(false);
+        ActualThemeVariantChanged += (_, _) => ApplyAccentBrushes();
     }
 
     internal void SetSecondaryWindowLayout(bool secondaryWindow)
@@ -202,9 +203,15 @@ public partial class NotificationBanner : UserControl
             ancestor.PropertyChanged += OnAncestorVisibilityChanged;
         }
         UpdateProgressAnimation();
-        PART_Icon.Foreground = AccentFor(Notification.Kind);
-        PART_Timer.Background = AccentFor(Notification.Kind);
+        ApplyAccentBrushes();
         SetHovered(false);
+    }
+
+    private void ApplyAccentBrushes()
+    {
+        var accent = AccentFor(Notification.Kind);
+        PART_Icon.Foreground = accent;
+        PART_Timer.Background = accent;
     }
 
     private void OnAncestorVisibilityChanged(object? sender, AvaloniaPropertyChangedEventArgs e)
@@ -234,7 +241,7 @@ public partial class NotificationBanner : UserControl
             NotifyKind.Success => "Brush.Success",
             NotifyKind.Warning => "Brush.Warning",
             NotifyKind.Error => "Brush.Error",
-            NotifyKind.Progress => "Brush.Primary",
+            NotifyKind.Progress => "Brush.Primary.Text",
             _ => "Brush.Info"
         };
 

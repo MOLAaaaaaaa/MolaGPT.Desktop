@@ -30,13 +30,13 @@ public static class TaskTools
         function = new
         {
             name = StatusToolName,
-            description = "查看本对话后台任务的状态与最近输出。只有当前回答必须依赖任务结果时才按 ID 限时等待；到期仍在运行就继续独立工作，无事可做时回复用户并结束本轮，不要连续等待。任务结束时会自动通知。",
+            description = "查看任务状态与最近输出。delegate_task 的任务须传 task_id，立即返回状态。只有当前回答必须依赖任务结果时才按 ID 限时等待，到期后不要连续等待。",
             parameters = new
             {
                 type = "object",
                 properties = new
                 {
-                    task_id = new { type = "string", description = "任务 ID；省略则列出本对话全部任务。" },
+                    task_id = new { type = "string", description = "任务 ID；省略则列出本对话全部后台任务。" },
                     wait_seconds = new { type = "integer", description = "按任务 ID 最长等待的秒数，0 到 60；默认 0，立即返回。等待到期时返回当前状态，不会停止任务。" }
                 }
             }

@@ -62,10 +62,7 @@ public sealed class UserMessageRow : TranscriptRow
 /// </summary>
 public sealed class TaskNoticeRow : TranscriptRow
 {
-    public TaskNoticeRow(MessageViewModel message) : base(message, message.RowKey() + ":task")
-        => Notice = message.TaskNotification!;
-
-    public TaskNotice Notice { get; }
+    public TaskNoticeRow(MessageViewModel message) : base(message, message.RowKey() + ":task") { }
 }
 
 /// <summary>Assistant avatar plus model name — row 0 of the AssistantGrid.</summary>
@@ -471,6 +468,10 @@ public sealed class SubagentRow(MessageViewModel message, string key, SubagentVi
     : TranscriptRow(message, message.RowKey() + ":agents:" + key), INotifyPropertyChanged
 {
     public SubagentViewModel[] Agents { get; } = agents;
+    public bool IsDispatch => Agents[0].ConversationId is not null;
+    public bool Expanded { get; set; } = true;
+    public bool Graph { get; set; } = agents.Length <= 5;
+    public bool CanStopDispatch => Agents is [{ CanStopDispatch: true }];
     public string Title => Agents.Length == 1 ? Agents[0].Label : $"{Agents.Length} 个子代理";
     public string State
     {
@@ -503,6 +504,7 @@ public sealed class SubagentRow(MessageViewModel message, string key, SubagentVi
 
     private void Changed(object? sender, PropertyChangedEventArgs e)
     {
+        if (e.PropertyName == nameof(SubagentViewModel.CanStopDispatch)) _changed?.Invoke(this, new(nameof(CanStopDispatch)));
         if (e.PropertyName == nameof(SubagentViewModel.Label)) _changed?.Invoke(this, new(nameof(Title)));
         if (e.PropertyName == nameof(SubagentViewModel.StatusText) ||
             (Agents.Length == 1 && e.PropertyName == nameof(SubagentViewModel.ElapsedText)))

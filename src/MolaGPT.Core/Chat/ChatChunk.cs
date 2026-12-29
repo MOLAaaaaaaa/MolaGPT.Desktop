@@ -22,7 +22,12 @@ public sealed record ChatChunk(
     RolePromptTrace? PromptTrace = null,
     InjectedMessageDelta? Injected = null,
     System.Text.Json.Nodes.JsonObject? Subagents = null,
-    Agents.External.ExternalAgentStateDelta? AgentState = null);
+    Agents.External.ExternalAgentStateDelta? AgentState = null)
+{
+    // Local continuation for a Claude notification arriving after the final snapshot.
+    [System.Text.Json.Serialization.JsonIgnore]
+    public Task<string>? ChildResolution { get; init; }
+}
 
 /// <summary>
 /// A user-role message the agent took in mid-run: a message the user sent while the

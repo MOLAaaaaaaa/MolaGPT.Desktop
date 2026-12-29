@@ -5,13 +5,13 @@ using MolaGPT.Core.Chat.Agents.External;
 
 namespace MolaGPT.Storage.Repositories;
 
-public sealed class ConversationRepository
+public sealed partial class ConversationRepository
 {
     private const string SelectColumns =
         "id AS Id, title AS Title, model_id AS ModelId, provider_id AS ProviderId, " +
         "created_at AS CreatedAt, updated_at AS UpdatedAt, pinned AS Pinned, deleted_at AS DeletedAt, " +
         "system_prompt AS SystemPrompt, persona_id AS PersonaId, system_prompt_mode AS SystemPromptMode, " +
-        "role_context_json AS RoleContextJson, active_timeline_id AS ActiveTimelineId, project_id AS ProjectId";
+        "role_context_json AS RoleContextJson, active_timeline_id AS ActiveTimelineId, project_id AS ProjectId, parent_id AS ParentId, work_dir AS WorkDir, dispatch_ceiling AS DispatchCeiling";
 
     private readonly MolaGptDatabase _db;
     public ConversationRepository(MolaGptDatabase db) => _db = db;
@@ -22,6 +22,8 @@ public sealed class ConversationRepository
 
     /// <summary>The active branch of a conversation changed, so its message path did.</summary>
     public event Action<string>? TimelineChanged;
+
+    public event Action<string>? Deleting;
 
     public IReadOnlyList<ConversationRow> ListActive()
     {
@@ -38,7 +40,7 @@ public sealed class ConversationRepository
         using var conn = _db.Open();
         return conn.Query<ConversationRow>(
             "SELECT id AS Id, title AS Title, provider_id AS ProviderId, updated_at AS UpdatedAt, " +
-            "pinned AS Pinned, persona_id AS PersonaId, project_id AS ProjectId FROM conversations " +
+            "pinned AS Pinned, persona_id AS PersonaId, project_id AS ProjectId, parent_id AS ParentId, work_dir AS WorkDir FROM conversations " +
             "WHERE deleted_at IS NULL ORDER BY pinned DESC, updated_at DESC, id").AsList();
     }
 
@@ -48,7 +50,7 @@ public sealed class ConversationRepository
         using var conn = _db.Open();
         return conn.Query<ConversationRow>(
             "SELECT id AS Id, title AS Title, provider_id AS ProviderId, model_id AS ModelId, " +
-            "updated_at AS UpdatedAt, project_id AS ProjectId FROM conversations " +
+            "updated_at AS UpdatedAt, project_id AS ProjectId, parent_id AS ParentId, work_dir AS WorkDir FROM conversations " +
             "WHERE deleted_at IS NULL AND provider_id IN @providerIds " +
             "ORDER BY updated_at DESC, pinned DESC LIMIT @limit", new { providerIds, limit }).AsList();
     }
@@ -176,8 +178,8 @@ public sealed class ConversationRepository
     private static void Upsert(SqliteConnection conn, SqliteTransaction tx, ConversationRow row)
     {
         conn.Execute(
-            @"INSERT INTO conversations (id, title, model_id, provider_id, created_at, updated_at, pinned, deleted_at, system_prompt, persona_id, system_prompt_mode, role_context_json, active_timeline_id, project_id)
-              VALUES (@Id, @Title, @ModelId, @ProviderId, @CreatedAt, @UpdatedAt, @Pinned, @DeletedAt, @SystemPrompt, @PersonaId, @SystemPromptMode, @RoleContextJson, @ActiveTimelineId, @ProjectId)
+            @"INSERT INTO conversations (id, title, model_id, provider_id, created_at, updated_at, pinned, deleted_at, system_prompt, persona_id, system_prompt_mode, role_context_json, active_timeline_id, project_id, parent_id, work_dir, dispatch_ceiling)
+              VALUES (@Id, @Title, @ModelId, @ProviderId, @CreatedAt, @UpdatedAt, @Pinned, @DeletedAt, @SystemPrompt, @PersonaId, @SystemPromptMode, @RoleContextJson, @ActiveTimelineId, @ProjectId, @ParentId, @WorkDir, @DispatchCeiling)
               ON CONFLICT(id) DO UPDATE SET
                 title=excluded.title, model_id=excluded.model_id, provider_id=excluded.provider_id,
                 updated_at=excluded.updated_at, pinned=excluded.pinned, deleted_at=excluded.deleted_at,
@@ -284,6 +286,7 @@ public sealed class ConversationRepository
 
     public void SoftDelete(string id, long timestampMs)
     {
+        Deleting?.Invoke(id);
         using var conn = _db.Open();
         conn.Execute("UPDATE conversations SET deleted_at = @t WHERE id = @id", new { id, t = timestampMs });
         ConversationChanged?.Invoke(id);
@@ -303,14 +306,14 @@ public sealed class ConversationRepository
         var timelineId = row.ActiveTimelineId ?? row.Id + ":main";
         conn.Execute(
             @"INSERT INTO conversations (id, title, model_id, provider_id, created_at, updated_at,
-                pinned, deleted_at, system_prompt, persona_id, system_prompt_mode, role_context_json, active_timeline_id, project_id)
+                pinned, deleted_at, system_prompt, persona_id, system_prompt_mode, role_context_json, active_timeline_id, project_id, parent_id, work_dir)
               VALUES (@Id, @Title, @ModelId, @ProviderId, @CreatedAt, @UpdatedAt,
-                @Pinned, @DeletedAt, @SystemPrompt, @PersonaId, @SystemPromptMode, @RoleContextJson, @timelineId, @ProjectId)",
+                @Pinned, @DeletedAt, @SystemPrompt, @PersonaId, @SystemPromptMode, @RoleContextJson, @timelineId, @ProjectId, @ParentId, @WorkDir)",
             new
             {
                 row.Id, row.Title, row.ModelId, row.ProviderId, row.CreatedAt, row.UpdatedAt,
                 row.Pinned, row.DeletedAt, row.SystemPrompt, row.PersonaId, row.SystemPromptMode,
-                row.RoleContextJson, timelineId, row.ProjectId
+                row.RoleContextJson, timelineId, row.ProjectId, row.ParentId, row.WorkDir
             }, tx);
 
         string? parentId = null;
@@ -435,6 +438,7 @@ public sealed class ConversationRepository
     public void SoftDeleteMany(IReadOnlyList<string> ids, long timestampMs)
     {
         if (ids.Count == 0) return;
+        foreach (var id in ids) Deleting?.Invoke(id);
         using var conn = _db.Open();
         using var tx = conn.BeginTransaction();
         foreach (var id in ids)

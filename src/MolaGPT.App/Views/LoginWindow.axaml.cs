@@ -69,7 +69,7 @@ public partial class LoginWindow : MolaContentWindow
         }
 
         SetAppealToken(null);
-        ShowStatus("登录中...");
+        ShowStatus("登录中...", isError: false);
         SetBusy(true);
         try
         {
@@ -137,7 +137,7 @@ public partial class LoginWindow : MolaContentWindow
             return;
         }
 
-        ShowStatus("已在系统浏览器中打开授权页，完成后会自动返回；若未自动返回，可点取消重试。");
+        ShowStatus("已在系统浏览器中打开授权页，完成后会自动返回；若未自动返回，可点取消重试。", isError: false);
         SetBusy(true);
     }
 
@@ -187,9 +187,10 @@ public partial class LoginWindow : MolaContentWindow
         finally { SetBusy(false); }
     }
 
-    private void ShowStatus(string message)
+    private void ShowStatus(string message, bool isError = true)
     {
         PART_StatusText.Text = message;
+        PART_StatusPanel.Classes.Set("error", isError);
         PART_StatusPanel.IsVisible = true;
     }
 

@@ -72,9 +72,11 @@ public sealed partial class ChatViewModel
     /// the persona asked for (else the default one). Null when no such model exists.
     /// </summary>
     public StoredConversation? DraftConversation(
-        string id, string? providerId, string? modelId, string? personaId, ConversationRoleContext? context = null)
+        string id, string? providerId, string? modelId, string? personaId, ConversationRoleContext? context = null,
+        Func<string, bool>? providerAllowed = null)
     {
-        var models = AgentModels().Where(choice => choice.Provider is IAgentRunProvider).ToList();
+        var models = AgentModels().Where(choice => choice.Provider is IAgentRunProvider
+            && providerAllowed?.Invoke(choice.Provider.Id) != false).ToList();
         var matches = providerId is not null && modelId is not null
             ? models.Where(c => c.Provider.Id == providerId && c.Model.Id == modelId)
             : models.Where(c => c.Provider == ActiveProvider && c.Model == ActiveModel)

@@ -39,7 +39,7 @@
   <Window.Styles>
     <Style Selector="Border.attachmenttoolbar">
       <Setter Property="Padding" Value="6" />
-      <Setter Property="Background" Value="{DynamicResource Brush.Bg.Secondary}" />
+      <Setter Property="Background" Value="{DynamicResource Brush.Bg.Tertiary}" />
       <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border.Subtle}" />
       <Setter Property="BorderThickness" Value="1" />
       <Setter Property="CornerRadius" Value="{DynamicResource Radius.Md}" />
@@ -59,12 +59,14 @@
     </Style>
     <Style Selector="ToggleButton.attachmenttool:checked /template/ Border#PART_Root">
       <Setter Property="Background" Value="{DynamicResource Brush.Primary.Tint}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource Brush.Primary.Border}" />
+      <Setter Property="BorderThickness" Value="1" />
     </Style>
     <Style Selector="ToggleButton.attachmenttool:checked">
-      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Hover}" />
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Text}" />
     </Style>
     <Style Selector="Border.attachmentstage">
-      <Setter Property="Background" Value="{DynamicResource Brush.Bg.Secondary}" />
+      <Setter Property="Background" Value="{DynamicResource Brush.Bg.Sunken}" />
       <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border.Subtle}" />
       <Setter Property="BorderThickness" Value="1" />
       <Setter Property="CornerRadius" Value="{DynamicResource Radius.Md}" />

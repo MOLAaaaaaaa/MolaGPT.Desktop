@@ -332,7 +332,7 @@ internal sealed partial class MolaUi2View : UserControl
         {
             Paint = node =>
             {
-                Coloured(text, node.Text("tone") switch { "good" => "Brush.Success", "bad" => "Brush.Danger.Foreground", _ => "Brush.Text.Secondary" });
+                Coloured(text, node.Text("tone") switch { "good" => "Brush.Success", "bad" => "Brush.Error", _ => "Brush.Text.Secondary" });
                 RichText.Set(text, node.Text("text"), node.Props.GetValueOrDefault("icon"));
                 return null;
             },
@@ -369,7 +369,7 @@ internal sealed partial class MolaUi2View : UserControl
             {
                 RichText.Set(label, node.Text("label"), node.Props.GetValueOrDefault("icon"));
                 value.Text = MolaUiFormat.Format(node.Props.GetValueOrDefault("value"), node.Text("format"));
-                Coloured(value, node.Text("tone") switch { "good" => "Brush.Success", "bad" => "Brush.Danger.Foreground", _ => "Brush.Text.Primary" });
+                Coloured(value, node.Text("tone") switch { "good" => "Brush.Success", "bad" => "Brush.Error", _ => "Brush.Text.Primary" });
                 unit.Text = node.Text("unit");
                 unit.IsVisible = !string.IsNullOrEmpty(unit.Text);
                 note.IsVisible = !string.IsNullOrEmpty(node.Text("note"));

@@ -97,7 +97,8 @@ public sealed class MarkdownTextBlock : Avalonia.Controls.SelectableTextBlock
         FontWeightProperty.Changed.AddClassHandler<MarkdownTextBlock>((x, _) => x.Rebuild());
         ForegroundProperty.Changed.AddClassHandler<MarkdownTextBlock>((x, _) =>
         {
-            if (x._containsInlineMath) x.Rebuild();
+            if (x._containsInlineMath || x._containsInlineBox || x._dimBrush is not null)
+                x.Rebuild();
         });
 
         // The rebuild when the flag goes *false* is the one that matters. A
@@ -106,6 +107,15 @@ public sealed class MarkdownTextBlock : Avalonia.Controls.SelectableTextBlock
         // rebuild a row that has stopped changing.
         StreamTailFade.IsTailProperty.Changed.AddClassHandler<MarkdownTextBlock>(
             (x, _) => x.Rebuild());
+    }
+
+    public MarkdownTextBlock()
+    {
+        ActualThemeVariantChanged += (_, _) =>
+        {
+            if (_attached && (_containsInlineMath || _containsInlineBox || _dimBrush is not null))
+                Rebuild();
+        };
     }
 
     private bool _attached;

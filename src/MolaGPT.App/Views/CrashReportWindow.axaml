@@ -108,7 +108,7 @@
       <Setter Property="Cursor" Value="Hand" />
     </Style>
     <Style Selector="Button.textlink:pointerover">
-      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Hover}" />
+      <Setter Property="Opacity" Value="0.85" />
     </Style>
     <Style Selector="Button.textlink.quiet">
       <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Secondary}" />

@@ -89,6 +89,11 @@ internal sealed partial class SlidesEditorWindow : MolaContentWindow
         _account = _doc.Account;
         Styles.Add(EditorStyles());
         Title = title ?? "演示文稿"; Width = 1280; Height = 800; MinWidth = 900; MinHeight = 560;
+        ActualThemeVariantChanged += (_, _) =>
+        {
+            PaintOverlay();
+            if (_activity != null) BuildProperties();
+        };
 
         _undoButton = IconButton(GlyphUndo, "撤销（Ctrl+Z）", () => _ = Guard(() => UndoAsync(false)));
         _redoButton = IconButton(GlyphRedo, "重做（Ctrl+Y）", () => _ = Guard(() => UndoAsync(true)));

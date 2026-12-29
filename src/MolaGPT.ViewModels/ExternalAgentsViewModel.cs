@@ -46,6 +46,7 @@ public sealed class ExternalAgentItemViewModel : ObservableObject
         _ => null
     };
     public bool HasDetail => !string.IsNullOrEmpty(Detail);
+    public bool IsReady => Agent.Status.Availability == ExternalAgentAvailability.Ready;
     public bool IsNotInstalled => Agent.Status.Availability == ExternalAgentAvailability.NotInstalled;
     public string InstallUrl => Agent.Agent == ExternalAgentKind.ClaudeCode
         ? "https://code.claude.com/docs/en/setup" : "https://developers.openai.com/codex/cli";

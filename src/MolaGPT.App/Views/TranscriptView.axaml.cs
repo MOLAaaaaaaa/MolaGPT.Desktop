@@ -21,10 +21,21 @@ namespace MolaGPT.App.Views;
 
 public partial class TranscriptView : UserControl
 {
-    private void OnOpenTasks(object? sender, RoutedEventArgs e)
+    private void OnStopDispatch(object? sender, RoutedEventArgs e)
     {
-        if (DataContext is ChatViewModel chat && sender is Button { DataContext: SubagentRow row })
-            chat.InspectTasks(row.Agents);
+        if (sender is not Button { DataContext: SubagentRow { Agents: [var task] } }
+            || TopLevel.GetTopLevel(this) is not MainWindow { DataContext: MainViewModel main } owner
+            || main.Chat.ConversationId is not { } parent) return;
+        try { main.Composer.StopDispatchTask(parent, task.Id); }
+        catch (InvalidOperationException ex) { owner.NotificationCenter.Error("无法停止任务", ex.Message, "dispatch-action"); }
+    }
+
+    private async void OnOpenTasks(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is not ChatViewModel chat || sender is not Button { DataContext: SubagentRow row }) return;
+        if (row.Agents is [{ ConversationId: { } id }] && TopLevel.GetTopLevel(this) is MainWindow { DataContext: MainViewModel main })
+            await main.OpenConversationAsync(id);
+        else chat.InspectTasks(row.Agents);
     }
 
     private async void OnOpenDelivery(object? sender, RoutedEventArgs e)
@@ -177,6 +188,7 @@ public partial class TranscriptView : UserControl
         switch (e.PropertyName)
         {
             case nameof(ChatViewModel.ConversationId):
+                PART_NewReports.IsVisible = false;
                 UpdateEmptyState();
                 // A different conversation always starts pinned to the newest
                 // message, whatever the user was doing in the previous one.
@@ -328,6 +340,7 @@ public partial class TranscriptView : UserControl
         // which is intent, not geometry: while following, a gap is just the panel
         // still measuring rows, and the button would sit on top of the message
         // being read.
+        if (atBottom) PART_NewReports.IsVisible = false;
         PART_JumpLatest.IsVisible = !_jumping && !_followBottom && !atBottom && (_rows?.Count ?? 0) > 0;
 
         if (_loadingOlder) return;
@@ -391,6 +404,7 @@ public partial class TranscriptView : UserControl
             _followBottom = true;
         }
 
+        if (atBottom) PART_NewReports.IsVisible = false;
         PART_JumpLatest.IsVisible = !_jumping && !_followBottom && !atBottom && (_rows?.Count ?? 0) > 0;
         QueueMaybeLoadOlderMessages();
     }

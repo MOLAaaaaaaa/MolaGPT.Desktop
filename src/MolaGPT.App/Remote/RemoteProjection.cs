@@ -51,6 +51,12 @@ internal static class RemoteProjection
         };
         if (row.Role == "user" && content.TrimStart().StartsWith(TaskTools.NotificationOpenTag, StringComparison.Ordinal))
             result["kind"] = "task_notification";
+        else if (row.Role == "user" && content.StartsWith("<agent-message>", StringComparison.Ordinal)
+                 && ViewModels.TaskNotice.TryParse(content) is { AgentMessage: { } text } notice)
+        {
+            result["kind"] = "agent_message";
+            content = $"{notice.Label} · {text}";
+        }
 
         var limit = detail switch { Detail.Full => FullLimit, Detail.Compact => CompactPreview, _ => PreviewThreshold };
         if (content.Length > limit)
@@ -195,6 +201,9 @@ internal static class RemoteProjection
                         && root.TryGetProperty("background", out var background) && background.ValueKind == JsonValueKind.True
                         && root.TryGetProperty("task_id", out var id) && id.ValueKind == JsonValueKind.String)
                         taskId = id.GetString();
+                    if (name is "delegate_task" or "send_message"
+                        && root.TryGetProperty("task_id", out var dispatch) && dispatch.ValueKind == JsonValueKind.String)
+                        tool["agent_id"] = dispatch.GetString();
                     if ((name is SubagentTool.ToolName or SubagentTool.FollowupToolName)
                         && root.TryGetProperty("agent_id", out var agent) && agent.ValueKind == JsonValueKind.String)
                         tool["agent_id"] = agent.GetString();

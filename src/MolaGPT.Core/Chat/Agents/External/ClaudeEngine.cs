@@ -1,8 +1,10 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
+using System.Threading.Channels;
 using MolaGPT.Core.Chat.Tools;
 using MolaGPT.Core.Models;
 
@@ -16,6 +18,9 @@ internal sealed partial class ClaudeEngine : IExternalAgentEngine
 {
     private static readonly TimeSpan IdleLimit = TimeSpan.FromMinutes(10);
     private static readonly TimeSpan StopLimit = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan ReconnectLimit = TimeSpan.FromSeconds(5);
+
+    internal Action<ExternalAgentRun, Func<CancellationToken, Task>>? ReplyStarted { get; set; }
 
     private readonly ConcurrentDictionary<string, Session> _sessions = new(StringComparer.Ordinal);
 
@@ -103,14 +108,17 @@ internal sealed partial class ClaudeEngine : IExternalAgentEngine
         public string? Attachments;
         public string? Effort;
         public string? ModelId;
-        public Turn? Turn;
+        public readonly Lock Gate = new();
+        public volatile Turn? Turn;
         public Timer? Idle;
         /// <summary>Whether this version reports what became of each message handed over.
         /// Without that a mid-run message is kept back and sent as the next one.</summary>
         public bool ReportsDelivery;
-        /// <summary>What the agent did between runs: a background task of its own
-        /// finished and it went on. Shown at the start of the next reply.</summary>
-        public readonly List<JsonElement> Unseen = [];
+        public volatile string[] Background = [];
+        public ExternalAgentRun? NextReply;
+        public readonly Dictionary<string, TaskCompletionSource<string>> Unconfirmed = [];
+        public bool McpConfigured;
+        public IReadOnlyList<string> McpTools = [];
 
         public async ValueTask DisposeAsync()
         {
@@ -133,14 +141,22 @@ internal sealed partial class ClaudeEngine : IExternalAgentEngine
         public string? MessageId;
         public bool Declined;
         public int ContextTokens;
-        public TaskCompletionSource<JsonElement> Result = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public readonly Channel<JsonElement> Results = Channel.CreateUnbounded<JsonElement>();
+        public volatile bool BetweenReplies;
+        public bool AwaitingReply;
+        public readonly HashSet<string> Removed = new(StringComparer.Ordinal);
+        public readonly HashSet<string> StopConfirmed = new(StringComparer.Ordinal);
     }
 
     private async Task<Session> OpenAsync(ExternalAgentRun run, CancellationToken ct)
     {
         var session = _sessions.GetOrAdd(run.ConversationId, id => new Session(id));
-        if (session.Turn is not null) throw new ExternalAgentException("上一轮尚未结束。");
-        session.Idle?.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+        lock (session.Gate)
+        {
+            if (session.Turn is not null) throw new ExternalAgentException("上一轮尚未结束。");
+            session.Idle?.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+            session.NextReply = null;
+        }
 
         // Claude Code ignores an added folder that does not exist yet.
         var attachments = run.Options.AttachmentRoot != run.Options.WorkingDirectory && Directory.Exists(run.Options.AttachmentRoot)
@@ -148,9 +164,11 @@ internal sealed partial class ClaudeEngine : IExternalAgentEngine
 
         // The effort is fixed when the process starts, and so are the folders.
         if (session.Process is { } old && (!old.IsRunning || session.Effort != run.Effort || session.Attachments != attachments
-            || session.WorkingDirectory != run.Options.WorkingDirectory || session.SessionId != run.Options.SessionId))
+            || session.WorkingDirectory != run.Options.WorkingDirectory || session.SessionId != run.Options.SessionId
+            || !session.McpTools.SequenceEqual(run.Options.Mcp?.Tools ?? [])))
         {
             await old.DisposeAsync().ConfigureAwait(false);
+            lock (session.Gate) session.Unconfirmed.Clear();
             session.Process = null;
         }
 
@@ -175,6 +193,8 @@ internal sealed partial class ClaudeEngine : IExternalAgentEngine
                 // Allows switching to full access later; does not switch it on.
                 "--allow-dangerously-skip-permissions"
             ];
+            session.McpTools = run.Options.Mcp?.Tools ?? [];
+            if (session.McpTools.Count > 0) arguments.AddRange(["--allowedTools", "mcp__molagpt"]);
             if (fork is not null)
             {
                 var source = ClaudeSessionFiles.Transcript(fork.SourceDirectory, fork.SessionId);
@@ -187,6 +207,9 @@ internal sealed partial class ClaudeEngine : IExternalAgentEngine
             if (attachments is not null) arguments.AddRange(["--add-dir", attachments]);
             session.Process = ClaudeProcess.Start(path, run.Options.WorkingDirectory, arguments,
                 message => OnMessage(session, message), (request, withdrawn) => OnPermissionAsync(session, request, withdrawn));
+            session.Background = [];
+            session.NextReply = null;
+            session.McpConfigured = false;
             if (isNew) run.State(new(SessionId: session.SessionId));
             return session;
         }
@@ -212,8 +235,12 @@ internal sealed partial class ClaudeEngine : IExternalAgentEngine
 
     private async Task RetireAsync(Session session)
     {
-        if (session.Turn is not null) return;
-        _sessions.TryRemove(new(session.ConversationId, session));
+        lock (session.Gate)
+        {
+            if (session.Turn is not null || session.Background.Length > 0) return;
+            if (!_sessions.TryRemove(new(session.ConversationId, session))) return;
+            session.NextReply = null;
+        }
         await session.DisposeAsync().ConfigureAwait(false);
     }
 
@@ -228,40 +255,79 @@ internal sealed partial class ClaudeEngine : IExternalAgentEngine
     public async Task RunAsync(ExternalAgentRun run, CancellationToken ct)
     {
         var session = await OpenAsync(run, ct).ConfigureAwait(false);
+        await DriveAsync(session, session.Turn = new Turn(run), false, ct).ConfigureAwait(false);
+    }
+
+    private async Task DriveAsync(Session session, Turn turn, bool startedByCli, CancellationToken ct)
+    {
+        var run = turn.Run;
         var process = session.Process!;
-        var turn = session.Turn = new Turn(run);
         try
         {
-            JsonElement[] unseen;
-            lock (session.Unseen)
+            if (!session.McpConfigured && run.Options.Mcp is { } mcp)
             {
-                unseen = [.. session.Unseen];
-                session.Unseen.Clear();
+                await process.ControlAsync(new() { ["subtype"] = "initialize" }, ct).ConfigureAwait(false);
+                var reply = await process.ControlAsync(new()
+                {
+                    ["subtype"] = "mcp_set_servers",
+                    ["servers"] = new JsonObject
+                    {
+                        ["molagpt"] = new JsonObject { ["type"] = "http", ["url"] = mcp.Url, ["headers"] = mcp.Headers }
+                    }
+                }, ct).ConfigureAwait(false);
+                if (reply.Obj("errors")?.Str("molagpt") is { } error) throw new ExternalAgentException(error);
+                session.McpConfigured = true;
             }
-            foreach (var message in unseen) Show(turn, message);
-            turn.Result = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-            var input = run.Input;
+            AgentInput? input = startedByCli ? null : run.Input;
             while (true)
             {
-                turn.OpeningId = Guid.NewGuid().ToString();
-                turn.Queued[turn.OpeningId] = input.Text;
-                await process.SendUserAsync(turn.OpeningId, Content(input)).ConfigureAwait(false);
+                if (input is not null)
+                {
+                    turn.OpeningId = Guid.NewGuid().ToString();
+                    turn.Queued[turn.OpeningId] = input.Text;
+                    await process.SendUserAsync(turn.OpeningId, Content(input)).ConfigureAwait(false);
+                }
                 await WaitForResultAsync(session, process, turn, ct).ConfigureAwait(false);
                 if (run.Options.PendingFork is not null && input == run.Input)
                     run.State(new(SessionId: session.SessionId));
-                if (run.NextOrSettle() is not { } queued) break;
-                run.Injected(queued);
-                input = new(queued.Text, []);
+                lock (session.Gate)
+                {
+                    // The reader may have started another reply since the result was dequeued.
+                    if (!CanSettle(session, turn))
+                    {
+                        input = null;
+                        continue;
+                    }
+                    if (run.NextOrSettle() is not { } queued)
+                    {
+                        ReleaseTurn(session, turn);
+                        return;
+                    }
+                    turn.BetweenReplies = false;
+                    run.Injected(queued);
+                    input = new(queued.Text, []);
+                }
             }
         }
         finally
         {
-            session.Turn = null;
-            session.Idle ??= new Timer(_ => _ = RetireAsync(session));
-            session.Idle.Change(IdleLimit, Timeout.InfiniteTimeSpan);
+            lock (session.Gate)
+                if (session.Turn == turn) ReleaseTurn(session, turn);
         }
     }
+
+    private void ReleaseTurn(Session session, Turn turn)
+    {
+        session.NextReply = turn.Run.Stopping ? null : turn.Run.NextReply(session.SessionId);
+        session.Turn = null;
+        session.Idle ??= new Timer(_ => _ = RetireAsync(session));
+        session.Idle.Change(IdleLimit, Timeout.InfiniteTimeSpan);
+    }
+
+    private static bool CanSettle(Session session, Turn turn) =>
+        session.Background.Length == 0 && turn.Removed.Count == 0 && !turn.AwaitingReply && turn.BetweenReplies
+        && (turn.Queued.IsEmpty || !session.ReportsDelivery) && !turn.Results.Reader.TryPeek(out _);
 
     /// <summary>Wait until the agent has answered everything it was handed. A message
     /// that came too late for one turn gets a turn, and a result, of its own; so does
@@ -270,7 +336,8 @@ internal sealed partial class ClaudeEngine : IExternalAgentEngine
     {
         while (true)
         {
-            var over = Task.WhenAny(turn.Result.Task, process.Exited);
+            var next = turn.Results.Reader.ReadAsync().AsTask();
+            var over = Task.WhenAny(next, process.Exited);
             try
             {
                 await over.WaitAsync(ct).ConfigureAwait(false);
@@ -281,17 +348,21 @@ internal sealed partial class ClaudeEngine : IExternalAgentEngine
                 Task interrupt = process.ControlAsync(new() { ["subtype"] = "interrupt", ["cancel_queued"] = true }, CancellationToken.None);
                 await Task.WhenAll(interrupt, over).WaitAsync(StopLimit, CancellationToken.None).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
                 // It would answer the next message with the rest of this one.
-                if (!turn.Result.Task.IsCompleted) await process.DisposeAsync().ConfigureAwait(false);
+                if (!next.IsCompleted || session.Background.Length > 0)
+                    await process.DisposeAsync().ConfigureAwait(false);
                 throw;
             }
-            if (!turn.Result.Task.IsCompleted) throw process.Gone();
+            if (!next.IsCompleted) throw process.Gone();
 
-            var result = await turn.Result.Task.ConfigureAwait(false);
-            turn.Result = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            var result = await next.ConfigureAwait(false);
+            if (result.ValueKind == JsonValueKind.Undefined) return;
             Report(turn, result);
             if (result.True("is_error") && !turn.Declined) throw Failure(result);
             turn.Declined = false;
-            if (turn.Queued.IsEmpty || !session.ReportsDelivery) return;
+            // Keep the stream (and its approval route) alive between CLI turns.
+            // A background completion can start a fresh reply without any new user input.
+            lock (session.Gate)
+                if (CanSettle(session, turn)) return;
         }
     }
 
@@ -381,12 +452,111 @@ internal sealed partial class ClaudeEngine : IExternalAgentEngine
 
     // ---- events --------------------------------------------------------------------------------
 
-    private static void OnMessage(Session session, JsonElement message)
+    public async Task StopBackgroundAsync(string conversationId, string taskId)
     {
-        if (message.Str("type") == "command_lifecycle") session.ReportsDelivery = true;
-        if (session.Turn is { } turn) Show(turn, message);
-        else if (message.Str("type") is "assistant" or "user")
-            lock (session.Unseen) session.Unseen.Add(message);
+        if (_sessions.TryGetValue(conversationId, out var session) && session.Process is { IsRunning: true } process
+            && session.Background.Contains(taskId) && session.Turn is { } turn)
+        {
+            await process.ControlAsync(new() { ["subtype"] = "stop_task", ["task_id"] = taskId }, CancellationToken.None)
+                .ConfigureAwait(false);
+            lock (session.Gate)
+                if (session.Turn == turn) turn.StopConfirmed.Add(taskId);
+        }
+    }
+
+    // Claude can initiate another turn even when no task was listed at the
+    // preceding result. The output channel buffers it until the UI attaches.
+    private Turn? ContinueIdle(Session session)
+    {
+        if (session.Turn is { } active) return active;
+        if (session.NextReply is not { } run || ReplyStarted is not { } start) return null;
+        session.Idle?.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+        session.NextReply = null;
+        var turn = session.Turn = new Turn(run);
+        start(run, ct => DriveAsync(session, turn, true, ct));
+        return turn;
+    }
+
+    private void OnMessage(Session session, JsonElement message)
+    {
+        lock (session.Gate) ProcessMessage(session, message);
+    }
+
+    private void ProcessMessage(Session session, JsonElement message)
+    {
+        var type = message.Str("type");
+        if (type == "command_lifecycle") session.ReportsDelivery = true;
+        var turn = session.Turn;
+        if (turn is null && type is "stream_event" or "assistant" && message.Str("parent_tool_use_id") is null)
+            turn = ContinueIdle(session);
+        if (type == "system" && message.Str("subtype") == "background_tasks_changed" && message.Array("tasks") is { } tasks)
+        {
+            var previous = session.Background;
+            session.Background = tasks.EnumerateArray().Select(t => t.Str("task_id")).OfType<string>().ToArray();
+            if (turn is null)
+            {
+                if (session.Background.Length == 0) session.Idle?.Change(IdleLimit, Timeout.InfiniteTimeSpan);
+                return;
+            }
+            foreach (var task in tasks.EnumerateArray())
+                if (task.Str("task_id") is { } id && !previous.Contains(id))
+                {
+                    turn.Removed.Remove(id);
+                    var label = turn.Children.Add(id) ? task.Str("description") ?? "Claude Code" : null;
+                    UpdateChild(turn, message, id, "running", label, toolId: task.Str("tool_use_id"), background: true);
+                }
+            foreach (var id in previous.Except(session.Background))
+                if (turn.Children.Contains(id) && turn.Removed.Add(id))
+                    _ = FinishMissingNotificationAsync(session, turn, message, id);
+            if (CanSettle(session, turn)) turn.Results.Writer.TryWrite(default);
+            return;
+        }
+        if (type == "system" && message.Str("subtype") == "task_notification" &&
+            message.Str("task_id") is { } late && message.Str("session_id") == session.SessionId &&
+            session.Unconfirmed.Remove(late, out var pending))
+        {
+            pending.TrySetResult(message.Str("status") switch
+            {
+                "completed" => "completed", "failed" => "failed", "stopped" => "stopped", _ => "unknown"
+            });
+            return;
+        }
+        if (turn is null) return;
+        if (type == "system" && message.Str("subtype") == "task_notification"
+            && message.Str("task_id") is { } ended && (turn.Removed.Remove(ended) || session.Background.Contains(ended)))
+        {
+            if (message.Str("status") != "stopped") turn.AwaitingReply = true;
+            OnSystem(turn, message);
+            if (CanSettle(session, turn)) turn.Results.Writer.TryWrite(default);
+            return;
+        }
+        if (turn.BetweenReplies && message.Str("parent_tool_use_id") is null && type is "stream_event" or "assistant")
+        {
+            turn.BetweenReplies = false;
+            turn.Run.Injected(new(string.Empty));
+        }
+        Show(turn, message);
+    }
+
+    // A disappearing task alone does not prove cancellation. Give a trailing
+    // notification time to supply its status before releasing the stream.
+    private static async Task FinishMissingNotificationAsync(Session session, Turn turn, JsonElement message, string id)
+    {
+        await Task.Delay(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+        lock (session.Gate)
+        {
+            if (session.Turn != turn || !turn.Removed.Remove(id)) return;
+            if (turn.Children.Remove(id))
+            {
+                if (turn.StopConfirmed.Contains(id)) UpdateChild(turn, message, id, "stopped");
+                else
+                {
+                    var pending = session.Unconfirmed[id] = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                    UpdateChild(turn, message, id, "unknown", resolution: pending.Task);
+                }
+            }
+            if (CanSettle(session, turn)) turn.Results.Writer.TryWrite(default);
+        }
     }
 
     private static void Show(Turn turn, JsonElement message)
@@ -423,6 +593,7 @@ internal sealed partial class ClaudeEngine : IExternalAgentEngine
                 // Read by the agent, or dropped by an interrupt; either way no longer waiting.
                 if (message.Str("state") == "started" && turn.Queued.TryRemove(uuid, out var text))
                 {
+                    turn.BetweenReplies = false;
                     if (uuid != turn.OpeningId) turn.Run.Injected(new(text, uuid));
                 }
                 else if (message.Str("state") == "cancelled") turn.Queued.TryRemove(uuid, out _);
@@ -431,7 +602,9 @@ internal sealed partial class ClaudeEngine : IExternalAgentEngine
                 OnSystem(turn, message);
                 break;
             case "result":
-                turn.Result.TrySetResult(message);
+                turn.BetweenReplies = true;
+                turn.AwaitingReply = false;
+                turn.Results.Writer.TryWrite(message);
                 break;
         }
     }
@@ -504,11 +677,13 @@ internal sealed partial class ClaudeEngine : IExternalAgentEngine
     }
 
     private static void UpdateChild(Turn turn, JsonElement message, string child, string status,
-        string? label = null, string? model = null, long? tools = null, string? step = null, string? toolId = null)
+        string? label = null, string? model = null, long? tools = null, string? step = null, string? toolId = null, bool background = false,
+        Task<string>? resolution = null)
     {
         if (message.Str("session_id") is not { Length: > 0 } sessionId) return;
         var agent = new JsonObject { ["id"] = child, ["status"] = status };
         if (toolId is not null) agent["tool_id"] = toolId;
+        if (background) agent["background"] = true;
         if (label is not null)
         {
             agent["label"] = label;
@@ -521,7 +696,7 @@ internal sealed partial class ClaudeEngine : IExternalAgentEngine
         turn.Run.Emit(new ChatChunk(Subagents: new JsonObject
         {
             ["batch"] = "claude:" + sessionId, ["agents"] = new JsonArray(agent)
-        }));
+        }) { ChildResolution = resolution });
     }
 
     private static void OnSystem(Turn turn, JsonElement message)
@@ -558,9 +733,14 @@ internal sealed partial class ClaudeEngine : IExternalAgentEngine
 
     // ---- requests --------------------------------------------------------------------------------
 
-    private static async Task<JsonObject> OnPermissionAsync(Session session, JsonElement request, CancellationToken withdrawn)
+    private async Task<JsonObject> OnPermissionAsync(Session session, JsonElement request, CancellationToken withdrawn)
     {
-        var turn = session.Turn ?? throw new ExternalAgentException("No turn is running in this conversation.");
+        Turn turn;
+        lock (session.Gate)
+        {
+            turn = ContinueIdle(session) ?? throw new ExternalAgentException("此对话已结束。");
+            if (turn.BetweenReplies) turn.AwaitingReply = true;
+        }
         var run = turn.Run;
         var tool = request.Str("tool_name") ?? string.Empty;
         var input = request.Obj("input") ?? default;
@@ -614,6 +794,10 @@ internal sealed partial class ClaudeEngine : IExternalAgentEngine
                     ["updatedPermissions"] = grant!.Value.Updates
                 };
             case AgentApprovalDecision.ApprovePlan or AgentApprovalDecision.ApprovePlanAutoReview:
+                if (run.Options.Mcp is { } mcp)
+                    await RefreshPlanToolsAsync(session, mcp, withdrawn).ConfigureAwait(false);
+                else
+                    withdrawn.ThrowIfCancellationRequested();
                 run.PlanMode = false;
                 run.Mode = answer.Decision == AgentApprovalDecision.ApprovePlan ? ToolPermissionMode.Approval : ToolPermissionMode.AutoReview;
                 run.State(new(ApprovalMode: run.Mode, PlanMode: false));
@@ -637,6 +821,44 @@ internal sealed partial class ClaudeEngine : IExternalAgentEngine
                     ["interrupt"] = stop
                 };
         }
+    }
+
+    private static async Task RefreshPlanToolsAsync(Session session, AgentMcpEndpoint mcp, CancellationToken withdrawn)
+    {
+        using var reconnect = CancellationTokenSource.CreateLinkedTokenSource(withdrawn);
+        reconnect.CancelAfter(ReconnectLimit);
+        AgentDispatch? dispatch = null;
+        var refreshed = false;
+        try
+        {
+            dispatch = await mcp.ResolveAsync().AsTask().WaitAsync(reconnect.Token).ConfigureAwait(false);
+            withdrawn.ThrowIfCancellationRequested();
+            if (dispatch is not { Plan: true }) return;
+            dispatch.PreviewExecutionTools = true;
+            await session.Process!.ControlAsync(new()
+            {
+                ["subtype"] = "mcp_reconnect", ["serverName"] = "molagpt"
+            }, reconnect.Token).ConfigureAwait(false);
+            refreshed = true;
+        }
+        catch (OperationCanceledException) when (!withdrawn.IsCancellationRequested)
+        {
+            Trace.TraceWarning("Claude MCP reconnect timed out after plan approval.");
+        }
+        catch (ExternalAgentException ex)
+        {
+            Trace.TraceWarning("Claude MCP reconnect failed after plan approval: {0}", ex.Message);
+        }
+        finally
+        {
+            if (dispatch is not null) dispatch.PreviewExecutionTools = false;
+            // A withdrawn refresh may still have changed Claude's cached tool list.
+            if (withdrawn.IsCancellationRequested) session.McpTools = [];
+        }
+        withdrawn.ThrowIfCancellationRequested();
+        if (dispatch is null) return;
+        mcp.ApprovePlan(dispatch);
+        if (refreshed) session.McpTools = mcp.Tools;
     }
 
     private static JsonElement ToolUse(string id, string name, JsonElement input) => JsonSerializer.SerializeToElement(new JsonObject

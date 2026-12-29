@@ -88,6 +88,7 @@ public sealed class MarkdownTableView : TemplatedControl
     static MarkdownTableView()
     {
         BlockProperty.Changed.AddClassHandler<MarkdownTableView>((x, _) => x.Invalidate(full: false));
+        ForegroundProperty.Changed.AddClassHandler<MarkdownTableView>((x, _) => x.Invalidate(full: true));
         AccentBrushProperty.Changed.AddClassHandler<MarkdownTableView>((x, _) => x.Invalidate(full: true));
         CodeBackgroundProperty.Changed.AddClassHandler<MarkdownTableView>((x, _) => x.Invalidate(full: true));
         LineBrushProperty.Changed.AddClassHandler<MarkdownTableView>((x, _) => x.Invalidate(full: true));
@@ -99,6 +100,7 @@ public sealed class MarkdownTableView : TemplatedControl
     public MarkdownTableView()
     {
         Template = new FuncControlTemplate<MarkdownTableView>((view, _) => view._host);
+        ActualThemeVariantChanged += (_, _) => Invalidate(full: true);
     }
 
     // Built when measured, not when each property lands. A fresh table is

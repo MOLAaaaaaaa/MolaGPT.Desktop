@@ -98,7 +98,7 @@ internal static class CitationPill
         // Domains are ASCII, so there is nothing to clip.
         var labelLine = Math.Ceiling(size * 1.25);
 
-        row.Children.Add(new TextBlock
+        var siteLabel = new TextBlock
         {
             Text = lead.Site,
             FontSize = size,
@@ -106,21 +106,23 @@ internal static class CitationPill
             LineSpacing = 0,
             MaxWidth = 150,
             TextTrimming = TextTrimming.CharacterEllipsis,
-            Foreground = Brush(host, "Brush.Text.Secondary"),
             VerticalAlignment = VerticalAlignment.Center
-        });
+        };
+        siteLabel.Bind(TextBlock.ForegroundProperty, siteLabel.GetResourceObservable("Brush.Text.Secondary"));
+        row.Children.Add(siteLabel);
 
         if (citations.Count > 1)
         {
-            row.Children.Add(new TextBlock
+            var extraLabel = new TextBlock
             {
                 Text = $"+{citations.Count - 1}",
                 FontSize = size,
                 LineHeight = labelLine,
                 LineSpacing = 0,
-                Foreground = Brush(host, "Brush.Text.Muted"),
                 VerticalAlignment = VerticalAlignment.Center
-            });
+            };
+            extraLabel.Bind(TextBlock.ForegroundProperty, extraLabel.GetResourceObservable("Brush.Text.Muted"));
+            row.Children.Add(extraLabel);
         }
 
         var pill = new Border
@@ -138,11 +140,11 @@ internal static class CitationPill
             RenderTransform = new TranslateTransform(0, -Math.Round(fontSize * 0.15)),
             CornerRadius = new CornerRadius(999),
             BorderThickness = new Thickness(1),
-            BorderBrush = Brush(host, "Brush.Border.Subtle"),
-            Background = Brush(host, "Brush.Bg.Tertiary"),
             VerticalAlignment = VerticalAlignment.Center,
             Cursor = new Cursor(StandardCursorType.Hand)
         };
+        pill.Bind(Border.BorderBrushProperty, pill.GetResourceObservable("Brush.Border.Subtle"));
+        pill.Bind(Border.BackgroundProperty, pill.GetResourceObservable("Brush.Bg.Tertiary"));
 
         // The press has to be swallowed here, or the pill never sees the release.
         // SelectableTextBlock captures the pointer on press to start a selection,
@@ -173,10 +175,10 @@ internal static class CitationPill
         var site = new TextBlock
         {
             FontSize = 12,
-            Foreground = Brush(owner, "Brush.Text.Secondary"),
             VerticalAlignment = VerticalAlignment.Center,
             TextTrimming = TextTrimming.CharacterEllipsis
         };
+        site.Bind(TextBlock.ForegroundProperty, site.GetResourceObservable("Brush.Text.Secondary"));
         var icon = new Image { Width = 14, Height = 14, Stretch = Stretch.Uniform };
         RenderOptions.SetBitmapInterpolationMode(icon, BitmapInterpolationMode.HighQuality);
 
@@ -187,24 +189,24 @@ internal static class CitationPill
             TextWrapping = TextWrapping.Wrap,
             MaxLines = 3,
             TextTrimming = TextTrimming.CharacterEllipsis,
-            Foreground = Brush(owner, "Brush.Text.Primary"),
             Cursor = new Cursor(StandardCursorType.Hand),
             Margin = new Thickness(0, 9, 0, 6)
         };
+        title.Bind(TextBlock.ForegroundProperty, title.GetResourceObservable("Brush.Text.Primary"));
         var meta = new TextBlock
         {
             FontSize = 12,
-            Foreground = Brush(owner, "Brush.Text.Muted"),
             TextTrimming = TextTrimming.CharacterEllipsis
         };
+        meta.Bind(TextBlock.ForegroundProperty, meta.GetResourceObservable("Brush.Text.Muted"));
 
         var counter = new TextBlock
         {
             FontSize = 12,
             Margin = new Thickness(3, 0, 0, 0),
-            Foreground = Brush(owner, "Brush.Text.Muted"),
             VerticalAlignment = VerticalAlignment.Center
         };
+        counter.Bind(TextBlock.ForegroundProperty, counter.GetResourceObservable("Brush.Text.Muted"));
         var previous = NavButton(owner, "");
         var next = NavButton(owner, "");
 
@@ -237,16 +239,18 @@ internal static class CitationPill
         header.Children.Add(site);
         header.Children.Add(nav);
 
+        const int shadowMargin = 12;
         var card = new Border
         {
             Width = 300,
+            Margin = new Thickness(shadowMargin),
             Padding = new Thickness(14, 12, 14, 13),
             BorderThickness = new Thickness(1),
-            BorderBrush = Brush(owner, "Brush.Border"),
-            Background = Brush(owner, "Brush.Bg.Elevated") ?? Brush(owner, "Brush.Bg.Canvas"),
-            BoxShadow = BoxShadows.Parse("0 8 24 0 #22000000"),
             Child = new StackPanel { Children = { header, title, meta } }
         }.WithRadius("Radius.Md");
+        card.Bind(Border.BorderBrushProperty, card.GetResourceObservable("Brush.Border.Strong"));
+        card.Bind(Border.BackgroundProperty, card.GetResourceObservable("Brush.Bg.Elevated"));
+        card.Bind(Border.BoxShadowProperty, card.GetResourceObservable("Shadow.Menu"));
 
         var popup = new Popup
         {
@@ -259,8 +263,8 @@ internal static class CitationPill
             // Let the window system push the card back inside the screen rather
             // than doing the arithmetic here: this is the one case Avalonia's
             // placement already solves, and it solves it per monitor.
-            HorizontalOffset = 0,
-            VerticalOffset = -6,
+            HorizontalOffset = -shadowMargin,
+            VerticalOffset = shadowMargin - 6,
             IsLightDismissEnabled = true,
             OverlayDismissEventPassThrough = true
         };
@@ -316,10 +320,16 @@ internal static class CitationPill
         var flyout = new Flyout
         {
             Placement = PlacementMode.TopEdgeAlignedLeft,
-            ShowMode = FlyoutShowMode.Standard
+            ShowMode = FlyoutShowMode.Standard,
+            FlyoutPresenterClasses = { "molaflyout" }
         };
 
-        flyout.Content = BuildSourceList(owner, citations, () => flyout.Hide());
+        flyout.Content = new Border
+        {
+            Classes = { "flyoutsurface" },
+            Padding = new Thickness(8),
+            Child = BuildSourceList(owner, citations, () => flyout.Hide())
+        };
         flyout.ShowAt(owner);
     }
 
@@ -361,25 +371,28 @@ internal static class CitationPill
         LoadFavicon(icon, citation.Url);
 
         var text = new StackPanel { Spacing = 2 };
-        text.Children.Add(new TextBlock
+        var rowTitle = new TextBlock
         {
             Text = citation.Title.Length > 0 ? citation.Title : citation.Url,
             FontSize = 13,
             LineHeight = 18,
             TextWrapping = TextWrapping.Wrap,
             MaxLines = 2,
-            TextTrimming = TextTrimming.CharacterEllipsis,
-            Foreground = Brush(host, "Brush.Text.Primary")
-        });
-        text.Children.Add(new TextBlock
+            TextTrimming = TextTrimming.CharacterEllipsis
+        };
+        rowTitle.Bind(TextBlock.ForegroundProperty, rowTitle.GetResourceObservable("Brush.Text.Primary"));
+        text.Children.Add(rowTitle);
+
+        var rowMeta = new TextBlock
         {
             Text = string.IsNullOrEmpty(citation.Date)
                 ? citation.Site
                 : $"{citation.Site} · {citation.Date}",
             FontSize = 11.5,
-            Foreground = Brush(host, "Brush.Text.Muted"),
             TextTrimming = TextTrimming.CharacterEllipsis
-        });
+        };
+        rowMeta.Bind(TextBlock.ForegroundProperty, rowMeta.GetResourceObservable("Brush.Text.Muted"));
+        text.Children.Add(rowMeta);
 
         var row = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*") };
         Grid.SetColumn(iconHost, 0);
@@ -406,22 +419,26 @@ internal static class CitationPill
         return button;
     }
 
-    private static Button NavButton(IResourceHost host, string glyph) => new()
+    private static Button NavButton(IResourceHost host, string glyph)
     {
-        Content = new TextBlock
+        var icon = new TextBlock
         {
             Text = glyph,
             FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"),
-            FontSize = 11,
-            Foreground = Brush(host, "Brush.Text.Secondary")
-        },
-        Padding = new Thickness(5, 2),
-        MinWidth = 0,
-        MinHeight = 0,
-        Background = Brushes.Transparent,
-        BorderThickness = new Thickness(0),
-        VerticalAlignment = VerticalAlignment.Center
-    };
+            FontSize = 11
+        };
+        icon.Bind(TextBlock.ForegroundProperty, icon.GetResourceObservable("Brush.Text.Secondary"));
+        return new Button
+        {
+            Content = icon,
+            Padding = new Thickness(5, 2),
+            MinWidth = 0,
+            MinHeight = 0,
+            Background = Brushes.Transparent,
+            BorderThickness = new Thickness(0),
+            VerticalAlignment = VerticalAlignment.Center
+        };
+    }
 
     private static async void LoadFavicon(Image target, string url, Control? host = null)
     {

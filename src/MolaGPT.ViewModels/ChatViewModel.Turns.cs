@@ -68,6 +68,7 @@ public sealed partial class ChatViewModel
             var current = _messages.ToList();
             _messages.ReplaceAll(older.Concat(current));
             ApplyTaskStates();
+            RefreshDispatchCards();
             OnPropertyChanged(nameof(HasOlderMessages));
             return older[0];
         }

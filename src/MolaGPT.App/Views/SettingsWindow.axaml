@@ -809,9 +809,38 @@
                   </DataTemplate>
                 </ItemsControl.ItemTemplate>
               </ItemsControl>
+              <StackPanel IsVisible="{Binding PhonesToggleLabel, Converter={x:Static ObjectConverters.IsNotNull}}">
+                <Border Classes="divider" />
+                <Button Classes="textlink" HorizontalAlignment="Left" Margin="12,6"
+                        Command="{Binding TogglePhonesCommand}"
+                        Content="{Binding PhonesToggleLabel}" />
+              </StackPanel>
             </StackPanel>
           </StackPanel>
         </Border>
+        <StackPanel Classes="sectionheader">
+          <TextBlock Classes="rowtitle" Text="第三方 Agent" />
+          <TextBlock Classes="hint" TextWrapping="Wrap"
+                     Text="启用远程控制对话后，可分别授权已配对设备使用本机的 Codex 和 Claude Code。" />
+        </StackPanel>
+        <ItemsControl ItemsSource="{Binding Agents}" IsVisible="{Binding IsEnabled}">
+          <ItemsControl.ItemTemplate>
+            <DataTemplate x:DataType="remote:RemoteAgentRow">
+              <Border Classes="settingscard" Margin="0,0,0,10">
+                <Grid Classes="settingrow" ColumnDefinitions="Auto,*,Auto">
+                  <Image Width="26" Height="26" Margin="0,0,12,0"
+                         Source="{Binding Id, Converter={x:Static v:WorkEnginePicker.IconConverter}}" />
+                  <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                    <TextBlock Classes="rowtitle" Text="{Binding Item.Name}" />
+                    <TextBlock Classes="hint" Text="{Binding Description}" />
+                  </StackPanel>
+                  <Button Grid.Column="2" Classes="outline" Padding="16,7" Content="{Binding ActionText}" Click="OnRemoteAgentClick" />
+                </Grid>
+              </Border>
+            </DataTemplate>
+          </ItemsControl.ItemTemplate>
+        </ItemsControl>
+        <Button Classes="textlink" HorizontalAlignment="Left" Content="第三方 Agent 远程控制与隐私说明" Click="OnRemoteTermsClick" />
       </StackPanel>
 
       </StackPanel>
@@ -839,11 +868,14 @@
                   </StackPanel>
                   <Button Grid.Column="1" Classes="outline" Padding="12,6" VerticalAlignment="Center"
                           IsVisible="{Binding IsNotInstalled}" Click="OnAgentInstallGuideClick" Content="安装说明" />
+                  <Button Grid.Column="1" Classes="outline" Padding="12,6" VerticalAlignment="Center"
+                          IsVisible="{Binding IsReady}" Click="OnUseAgentClick" Content="在 Work 使用" />
                 </Grid>
               </Border>
             </DataTemplate>
           </ItemsControl.ItemTemplate>
         </ItemsControl>
+        <Button Classes="textlink" HorizontalAlignment="Left" Content="设置手机和网页端的远程访问" Click="OnOpenRemoteClick" />
       </StackPanel>
     </ControlTemplate>
 
@@ -1099,7 +1131,7 @@
                 <Grid Name="PART_ProviderBuiltinSearchNeed" ColumnDefinitions="Auto,*" ColumnSpacing="6"
                       Margin="0,6,0,0" IsVisible="False">
                   <TextBlock Classes="icon" Text="&#xE946;" FontSize="11"
-                             Foreground="{DynamicResource Brush.Primary.Hover}" VerticalAlignment="Center" />
+                             Foreground="{DynamicResource Brush.Primary.Text}" VerticalAlignment="Center" />
                   <TextBlock Grid.Column="1" Name="PART_ProviderBuiltinSearchNeedText"
                              FontSize="{DynamicResource Font.Size.Small}"
                              Foreground="{DynamicResource Brush.Text.Secondary}"
@@ -2170,8 +2202,7 @@
                   <TextBlock Classes="rowtitle" Text="清除全部记忆" />
                   <TextBlock Classes="hint" Text="删除全部记忆（包括各项目的记忆）和待确认内容，历史消息不会再次用于整理。" />
                 </StackPanel>
-                <Button Grid.Column="1" Classes="outline" Content="清除" Padding="12,6"
-                        Foreground="{DynamicResource Brush.Error}"
+                <Button Grid.Column="1" Classes="outline danger" Content="清除" Padding="12,6"
                         Click="OnMemoryClearAll" IsEnabled="{Binding !IsWriteLocked}" VerticalAlignment="Center" />
               </Grid>
             </StackPanel>
@@ -2189,7 +2220,7 @@
                 <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
                   <Button Name="PART_MemoryEditTopic" Classes="textlink" Content="编辑" Click="OnMemoryTopicEdit"
                           IsEnabled="{Binding !IsWriteLocked}" />
-                  <Button Classes="outline" Content="删除主题" Click="OnMemoryTopicDelete"
+                  <Button Classes="outline danger" Content="删除主题" Click="OnMemoryTopicDelete"
                           IsEnabled="{Binding !IsWriteLocked}" />
                 </StackPanel>
               </Grid>
@@ -2227,7 +2258,7 @@
             </StackPanel>
             <StackPanel Name="PART_MemoryTopicEditor" IsVisible="{Binding IsEditingTopic}" Spacing="14">
               <TextBlock Classes="section" Text="编辑主题" Margin="0" />
-              <ComboBox ItemsSource="{Binding GroupChoices}" SelectedItem="{Binding TopicGroup, Mode=TwoWay}" HorizontalAlignment="Stretch" />
+              <ComboBox Classes="settingsinput" ItemsSource="{Binding GroupChoices}" SelectedItem="{Binding TopicGroup, Mode=TwoWay}" HorizontalAlignment="Stretch" />
               <TextBox Name="PART_MemoryTopicTitle" Classes="field" Text="{Binding TopicTitle, Mode=TwoWay}" Watermark="主题名称" MaxLength="60" />
               <TextBox Classes="field" Text="{Binding TopicSummary, Mode=TwoWay}" Watermark="摘要" MaxLength="240" />
               <TextBox Classes="field" Text="{Binding NewEntryText, Mode=TwoWay}" Watermark="详细记录" MaxLength="300"
@@ -2365,7 +2396,7 @@
                     BorderThickness="1">
               <Grid ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="8">
                 <TextBlock Classes="icon" Text="&#xE946;" FontSize="12"
-                           Foreground="{DynamicResource Brush.Primary.Hover}" VerticalAlignment="Center" />
+                           Foreground="{DynamicResource Brush.Primary.Text}" VerticalAlignment="Center" />
                 <TextBlock Grid.Column="1" Name="PART_DeepSeekDetectText"
                            FontSize="{DynamicResource Font.Size.Small}"
                            VerticalAlignment="Center" TextWrapping="Wrap" />
@@ -2391,7 +2422,7 @@
                 <Border Classes="input">
                   <Grid ColumnDefinitions="Auto,Auto,*,Auto" ColumnSpacing="8">
                     <TextBlock Classes="icon" Text="&#xE71B;" FontSize="12"
-                               Foreground="{DynamicResource Brush.Primary.Hover}" VerticalAlignment="Center" />
+                               Foreground="{DynamicResource Brush.Primary.Text}" VerticalAlignment="Center" />
                     <TextBlock Grid.Column="1" Name="PART_DeepSeekLinkedPrefix" Text="已关联已有模型服务配置"
                                FontSize="13" Foreground="{DynamicResource Brush.Text.Secondary}"
                                VerticalAlignment="Center" />
@@ -2797,7 +2828,7 @@
             <Style Selector="Ellipse.statusdot">
               <Setter Property="Width" Value="8" />
               <Setter Property="Height" Value="8" />
-              <Setter Property="Fill" Value="{DynamicResource Brush.Text.Tertiary}" />
+              <Setter Property="Fill" Value="{DynamicResource Brush.Text.Muted}" />
             </Style>
             <Style Selector="Ellipse.statusdot.ok">
               <Setter Property="Fill" Value="{DynamicResource Brush.Success}" />
@@ -2949,7 +2980,7 @@
             <Style Selector="Ellipse.statusdot">
               <Setter Property="Width" Value="8" />
               <Setter Property="Height" Value="8" />
-              <Setter Property="Fill" Value="{DynamicResource Brush.Text.Tertiary}" />
+              <Setter Property="Fill" Value="{DynamicResource Brush.Text.Muted}" />
             </Style>
             <Style Selector="Ellipse.statusdot.ok">
               <Setter Property="Fill" Value="{DynamicResource Brush.Success}" />
@@ -3245,11 +3276,11 @@
                        HorizontalAlignment="Center" />
           </Border>
 
-          <Border Background="{DynamicResource Brush.Primary.Soft}"
-                  BorderBrush="{DynamicResource Brush.Primary.Border}"
+          <Border Background="{DynamicResource Brush.Info.Surface}"
+                  BorderBrush="{DynamicResource Brush.Info.Border}"
                   BorderThickness="1" CornerRadius="{DynamicResource Radius.Md}"
                   Padding="12,10" Margin="0,12,0,0">
-            <TextBlock Classes="hint" Margin="0"
+            <TextBlock Classes="hint" Margin="0" Foreground="{DynamicResource Brush.Info.Foreground}"
                        Text="MCP 工具对支持工具调用的自定义模型可用。" />
           </Border>
         </StackPanel>
@@ -3395,12 +3426,13 @@
         <!-- 技能是模型按需打开的 SKILL.md，读不了文件就用不了。以前这时整个导航项
              被藏起来，用户只会以为软件没有技能；现在留着入口，把原因和去处说出来。 -->
         <Border Name="PART_SkillsUnreachable" IsVisible="False"
-                Background="{DynamicResource Brush.Primary.Soft}"
-                BorderBrush="{DynamicResource Brush.Primary.Border}"
+                Background="{DynamicResource Brush.Info.Surface}"
+                BorderBrush="{DynamicResource Brush.Info.Border}"
                 BorderThickness="1" CornerRadius="{DynamicResource Radius.Md}"
                 Padding="12,10" Margin="0,0,0,14">
           <Grid ColumnDefinitions="*,Auto">
             <TextBlock Classes="hint" Margin="0" TextWrapping="Wrap" VerticalAlignment="Center"
+                       Foreground="{DynamicResource Brush.Info.Foreground}"
                        Text="技能需要模型能读取本地文件。开启 Python 执行或文件读取后才会生效。" />
             <Button Grid.Column="1" Classes="textlink" Content="前往代码与文件"
                     Margin="12,0,0,0" VerticalAlignment="Center" Click="OnOpenSandboxFromSkills" />
@@ -3433,7 +3465,7 @@
         <Grid ColumnDefinitions="Auto,*,Auto" Margin="0,0,0,18">
           <Border Width="48" Height="48" CornerRadius="{DynamicResource Radius.Pill}"
                   Background="{DynamicResource Brush.Primary}" VerticalAlignment="Center">
-            <TextBlock Classes="icon" Text="&#xE77B;" FontSize="20" Foreground="White"
+            <TextBlock Classes="icon" Text="&#xE77B;" FontSize="20" Foreground="{DynamicResource Brush.Text.OnPrimary}"
                        HorizontalAlignment="Center" VerticalAlignment="Center" />
           </Border>
           <!-- Name first: it keeps its width and the link buttons wrap into more rows instead. -->
@@ -3907,7 +3939,7 @@
                     <Ellipse Grid.Column="2" Classes="noticedot" IsVisible="{Binding LibraryIsNew}" />
                     <Border Width="30" Height="30" CornerRadius="{DynamicResource Radius.Pill}"
                             Background="{DynamicResource Brush.Primary}" VerticalAlignment="Center">
-                      <TextBlock Classes="icon" Text="&#xE77B;" FontSize="13" Foreground="White"
+                      <TextBlock Classes="icon" Text="&#xE77B;" FontSize="13" Foreground="{DynamicResource Brush.Text.OnPrimary}"
                                  HorizontalAlignment="Center" VerticalAlignment="Center" />
                     </Border>
                     <StackPanel Grid.Column="1" VerticalAlignment="Center">
@@ -4102,7 +4134,7 @@
     </Style>
     <Style Selector="Border.newbadge > TextBlock">
       <Setter Property="FontSize" Value="10" />
-      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary}" />
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Text}" />
     </Style>
     <Style Selector="TextBlock.pagetitle">
       <Setter Property="FontSize" Value="{DynamicResource Font.Size.Title}" />
@@ -4207,7 +4239,7 @@
       <Setter Property="BorderThickness" Value="1" />
     </Style>
     <Style Selector="ListBoxItem:not(.navgroup):selected">
-      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary}" />
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Text}" />
       <Setter Property="FontWeight" Value="SemiBold" />
     </Style>
 
@@ -4225,9 +4257,6 @@
       <Setter Property="LetterSpacing" Value="1.2" />
       <Setter Property="Margin" Value="0,16,0,5" />
       <Setter Property="Padding" Value="12,0" />
-      <!-- Text.Muted 和 Text.Secondary 在这套 token 里几乎是同一个灰
-           (#707A86 / #6C757D)，靠颜色分不出主次，只能再压一档不透明度。 -->
-      <Setter Property="Opacity" Value="0.72" />
     </Style>
     <Style Selector="ListBox#PART_Nav ListBoxItem:not(.navgroup)">
       <Setter Property="Padding" Value="12,6" />
@@ -4242,7 +4271,7 @@
     <!-- 重申一遍粉色：上面那条把未选中条目改成了 Text.Primary，而同优先级的
          setter 谁后生效谁赢；不写这条就得指望 :selected 总是后激活。 -->
     <Style Selector="ListBox#PART_Nav ListBoxItem:selected">
-      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary}" />
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Text}" />
     </Style>
     <Style Selector="ListBox#PART_Nav ListBoxItem.navaccount">
       <Setter Property="Padding" Value="10,7" />
@@ -4326,13 +4355,13 @@
       <Setter Property="HorizontalContentAlignment" Value="Stretch" />
     </Style>
     <Style Selector="Border.personacard">
-      <Setter Property="Background" Value="{DynamicResource Brush.Bg.Elevated}" />
+      <Setter Property="Background" Value="{DynamicResource Brush.Bg.Tertiary}" />
       <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border.Subtle}" />
       <Setter Property="BorderThickness" Value="1" />
       <Setter Property="CornerRadius" Value="{DynamicResource Radius.Md}" />
     </Style>
     <Style Selector="ListBoxItem:pointerover Border.personacard">
-      <Setter Property="Background" Value="{DynamicResource Brush.Bg.Tertiary}" />
+      <Setter Property="Background" Value="{DynamicResource Brush.Bg.Control.Hover}" />
     </Style>
     <Style Selector="ComboBox.settingsinput">
       <Setter Property="Background" Value="{DynamicResource Brush.Bg.Secondary}" />
@@ -4414,7 +4443,7 @@
     <Style Selector="Border.builtinbadge TextBlock">
       <Setter Property="FontSize" Value="11" />
       <Setter Property="FontWeight" Value="SemiBold" />
-      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Hover}" />
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Text}" />
     </Style>
     <Style Selector="Border.emptystate">
       <Setter Property="Background" Value="{DynamicResource Brush.Bg.Tertiary}" />
@@ -4439,7 +4468,7 @@
       <Setter Property="Background" Value="{DynamicResource Brush.Primary.Hover}" />
     </Style>
     <Style Selector="Button.textlink">
-      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary}" />
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Text}" />
       <Setter Property="FontSize" Value="{DynamicResource Font.Size.Small}" />
       <Setter Property="Padding" Value="4,2" />
     </Style>
@@ -4477,20 +4506,20 @@
       <Setter Property="BorderBrush" Value="{DynamicResource Brush.Primary}" />
     </Style>
     <Style Selector="TextBlock.searchhit">
-      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary}" />
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Text}" />
     </Style>
     <Style Selector="CheckBox.searchhit">
-      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary}" />
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Text}" />
     </Style>
     <Style Selector="RadioButton.searchhit">
-      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary}" />
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Text}" />
     </Style>
     <Style Selector="Expander.searchhit">
-      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary}" />
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Text}" />
     </Style>
     <Style Selector="Button.searchhit">
       <Setter Property="BorderBrush" Value="{DynamicResource Brush.Primary}" />
-      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary}" />
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Text}" />
     </Style>
   </Window.Styles>
 </v:MolaContentWindow>

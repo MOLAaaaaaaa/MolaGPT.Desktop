@@ -23,7 +23,7 @@ public sealed class WorkEnginePicker : WrapPanel
     private static readonly Bitmap Codex = Load("Agents/codex.png");
     private static readonly Bitmap Claude = Load("Agents/claude.png");
 
-    private static Bitmap Icon(string? id) => id switch
+    internal static Bitmap Icon(string? id) => id switch
     {
         ExternalAgents.CodexProviderId => Codex,
         ExternalAgents.ClaudeCodeProviderId => Claude,

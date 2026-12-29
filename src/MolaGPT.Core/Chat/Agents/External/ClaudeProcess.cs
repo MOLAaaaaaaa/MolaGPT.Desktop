@@ -66,19 +66,19 @@ internal sealed class ClaudeProcess : IAsyncDisposable
         try
         {
             if (!IsRunning) throw Gone();
-            await WriteAsync(new JsonObject { ["type"] = "control_request", ["request_id"] = id, ["request"] = request }).ConfigureAwait(false);
+            await WriteAsync(new JsonObject { ["type"] = "control_request", ["request_id"] = id, ["request"] = request }, ct).ConfigureAwait(false);
             return await answer.Task.WaitAsync(ct).ConfigureAwait(false);
         }
         finally { _calls.TryRemove(id, out _); }
     }
 
-    private async Task WriteAsync(JsonObject message)
+    private async Task WriteAsync(JsonObject message, CancellationToken ct = default)
     {
-        await _writing.WaitAsync().ConfigureAwait(false);
+        await _writing.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            await _process.StandardInput.WriteLineAsync(message.ToJsonString()).ConfigureAwait(false);
-            await _process.StandardInput.FlushAsync().ConfigureAwait(false);
+            await _process.StandardInput.WriteLineAsync(message.ToJsonString().AsMemory(), ct).ConfigureAwait(false);
+            await _process.StandardInput.FlushAsync(ct).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is IOException or ObjectDisposedException or InvalidOperationException)
         {

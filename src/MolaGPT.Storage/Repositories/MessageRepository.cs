@@ -369,6 +369,27 @@ public sealed class MessageRepository
         catch (JsonException) { return false; }
     }
 
+    public static bool ResolveChildStatus(JsonObject? groups, string batch, string child, string status)
+    {
+        if (groups?[batch] is not JsonArray rows || rows.OfType<JsonObject>()
+            .FirstOrDefault(a => a["id"]?.ToString() == child && a["status"]?.ToString() == "unknown") is not { } agent)
+            return false;
+        agent["status"] = status;
+        return true;
+    }
+
+    public void ResolveChild(string conversation, string messageId, string batch, string child, string status)
+    {
+        using var conn = _db.Open();
+        var original = conn.QueryFirstOrDefault<string>(
+            "SELECT meta FROM messages WHERE id=@messageId AND conversation_id=@conversation", new { messageId, conversation });
+        if (original is null || JsonNode.Parse(original) is not JsonObject meta ||
+            !ResolveChildStatus(meta["subagents"] as JsonObject, batch, child, status)) return;
+        if (conn.Execute("UPDATE messages SET meta=@value WHERE id=@messageId AND meta=@original",
+            new { value = meta.ToJsonString(), messageId, original }) == 1)
+            MessageWritten?.Invoke(conversation, messageId);
+    }
+
     public void UpdateBackgroundTaskState(string conversationId, string taskId, string state)
     {
         using var conn = _db.Open();

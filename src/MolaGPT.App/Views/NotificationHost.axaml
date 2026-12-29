@@ -52,7 +52,7 @@
     </Style>
     <!-- BoxShadow lives on the template's Border, not on the Button. -->
     <Style Selector="Button.overflowchip /template/ Border#PART_Root">
-      <Setter Property="BoxShadow" Value="0 10 30 0 #3D16202A" />
+      <Setter Property="BoxShadow" Value="{DynamicResource Shadow.Toast}" />
     </Style>
     <Style Selector="Button.overflowchip:pointerover">
       <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Primary}" />

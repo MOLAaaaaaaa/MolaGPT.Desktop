@@ -3,6 +3,7 @@
         xmlns:views="clr-namespace:MolaGPT.App.Views"
         xmlns:vm="clr-namespace:MolaGPT.ViewModels;assembly=MolaGPT.ViewModels"
         xmlns:r="clr-namespace:MolaGPT.App.Rendering"
+        xmlns:repo="clr-namespace:MolaGPT.Storage.Repositories;assembly=MolaGPT.Storage"
         x:Class="MolaGPT.App.Views.MainWindow"
         x:DataType="vm:MainViewModel"
         Title="MolaGPT"
@@ -71,8 +72,39 @@
               BorderThickness="1"
               CornerRadius="{DynamicResource Radius.Xxl}"
               ClipToBounds="True">
-        <Grid>
-          <Grid IsVisible="{Binding !IsImageWorkbenchVisible}">
+        <Grid RowDefinitions="Auto,*">
+          <Grid IsVisible="{Binding !IsImageWorkbenchVisible}" ColumnDefinitions="*,Auto,Auto" Margin="26,0">
+            <Button Grid.Column="2" Classes="ghost" Margin="8,10,0,0" Height="28" Padding="10,0"
+                    IsVisible="{Binding Chat.HasDispatches}" Command="{Binding ToggleArtifactPanelCommand}" CommandParameter="agents"
+                    Content="{Binding Chat.CollaborationTitle}" Foreground="{DynamicResource Brush.Primary.Text}" />
+            <Button Classes="ghost" Command="{Binding OpenParentCommand}" ToolTip.Tip="返回主对话"
+                    HorizontalAlignment="Left" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Center"
+                    Margin="0,10,12,0" Height="28" Padding="6,0"
+                    IsVisible="{Binding Chat.ParentConversationId, Converter={x:Static ObjectConverters.IsNotNull}}">
+              <Grid ColumnDefinitions="Auto,*" ColumnSpacing="8">
+                <TextBlock Classes="icon" Text="&#xE72B;" VerticalAlignment="Center" FontSize="12" />
+                <TextBlock Grid.Column="1" Text="{Binding Chat.ParentConversationTitle, TargetNullValue=主对话}"
+                           TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" VerticalAlignment="Center" FontSize="13" />
+              </Grid>
+            </Button>
+            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" Margin="0,10,6,0" Height="28"
+                        ToolTip.Tip="{Binding Chat.WorkDirectory}" IsVisible="{Binding Composer.SharedChildFolder}">
+              <TextBlock Classes="icon muted" Text="&#xE8B7;" FontSize="12" VerticalAlignment="Center" />
+              <TextBlock Text="共享目录" Classes="muted" FontSize="12" VerticalAlignment="Center" />
+            </StackPanel>
+            <Button Grid.Column="1" Classes="ghost" Padding="6,0" Margin="0,10,0,0" Height="28" VerticalContentAlignment="Center"
+                    ToolTip.Tip="{Binding Chat.WorkDirectory}" IsVisible="{Binding Composer.HasOwnWorktree}">
+              <StackPanel Orientation="Horizontal" Spacing="6">
+                <TextBlock Classes="icon" Text="&#xE8B7;" FontSize="12" VerticalAlignment="Center" />
+                <TextBlock Text="独立工作树" FontSize="12" VerticalAlignment="Center" />
+                <TextBlock Classes="icon" Text="&#xE712;" FontSize="12" VerticalAlignment="Center" />
+              </StackPanel>
+              <Button.Flyout>
+                <MenuFlyout><MenuItem Header="删除工作树…" Click="OnRemoveWorktree" IsEnabled="{Binding !Composer.IsSending}" /></MenuFlyout>
+              </Button.Flyout>
+            </Button>
+          </Grid>
+          <Grid Grid.Row="1" IsVisible="{Binding !IsImageWorkbenchVisible}">
             <views:TranscriptView Name="PART_Transcript" />
             <views:SlidesHomeView Name="PART_SlidesHome" IsVisible="False" />
             <ScrollViewer Name="PART_ComposerOverlay" Classes.start="{Binding Composer.IsStartPage}"
@@ -114,10 +146,10 @@
               </StackPanel>
             </ScrollViewer>
           </Grid>
-          <ContentControl Name="PART_ImageWorkbenchHost"
+          <ContentControl Grid.Row="1" Name="PART_ImageWorkbenchHost"
                           Margin="0,68,0,0"
                           IsVisible="{Binding IsImageWorkbenchVisible}" />
-          <views:ChatHeader Name="PART_Header" VerticalAlignment="Top" />
+          <views:ChatHeader Grid.Row="1" Name="PART_Header" VerticalAlignment="Top" />
         </Grid>
       </Border>
 
@@ -139,12 +171,12 @@
           <Button Name="PART_SubagentHandle" Classes="artifacthandle"
                   Classes.active="{Binding SubagentsOpen}" Classes.inactive="{Binding ArtifactsOpen}"
                   Command="{Binding ToggleArtifactPanelCommand}" CommandParameter="agents"
-                  ToolTip.Tip="子代理" AutomationProperties.Name="子代理">
+                  ToolTip.Tip="协作任务" AutomationProperties.Name="协作任务">
             <StackPanel Spacing="4">
               <Path Width="18" Height="18" Stretch="Uniform" HorizontalAlignment="Center"
                     Stroke="{Binding $parent[Button].Foreground}" StrokeThickness="1.4" StrokeLineCap="Round"
                     Data="M15 20v-1.6a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4V20M12 7.5a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0M16 4.4a3.5 3.5 0 0 1 0 6.5M18 14.6a4 4 0 0 1 4 4V20"/>
-              <TextBlock Text="{Binding Chat.SubagentCount}" Classes="handlecount" />
+              <TextBlock Text="{Binding Chat.SubagentCount}" Classes="handlecount" IsVisible="{Binding Chat.ShowSubagentCount}" />
             </StackPanel>
           </Button>
           <Border Width="11" Height="11" Margin="0,-2,-2,0" CornerRadius="6" IsHitTestVisible="False"
@@ -166,7 +198,7 @@
       </Border>
 
       <Border Grid.Column="4" Name="PART_ArtifactCard" KeyDown="OnDrawerKeyDown"
-              r:MarkdownImageView.ProjectFolders="{Binding Chat.ActiveProject.Folders}"
+              r:MarkdownImageView.ProjectFolders="{Binding Chat.WorkingFolders}"
               Width="0"
               Background="{DynamicResource Brush.Bg.Primary}"
               BorderBrush="{DynamicResource Brush.Border.Subtle}"
@@ -182,9 +214,9 @@
               </Border>
             </StackPanel>
             <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Spacing="9" IsVisible="{Binding SubagentPanelSelected}">
-              <TextBlock Text="子代理" FontWeight="SemiBold" VerticalAlignment="Center"
+              <TextBlock Text="协作任务" FontWeight="SemiBold" VerticalAlignment="Center"
                          FontSize="{DynamicResource Font.Size.Heading}" />
-              <Border Classes="artifactbadge" CornerRadius="{DynamicResource Radius.Sm}" Padding="7,2" VerticalAlignment="Center">
+              <Border Classes="artifactbadge" CornerRadius="{DynamicResource Radius.Sm}" Padding="7,2" VerticalAlignment="Center" IsVisible="{Binding Chat.ShowSubagentCount}">
                 <TextBlock Text="{Binding Chat.SubagentCount}" Classes="muted" FontSize="12" />
               </Border>
             </StackPanel>
@@ -328,7 +360,110 @@
             <ScrollViewer IsVisible="{Binding IsSubagentListVisible}"
                           VerticalScrollBarVisibility="Auto"
                           HorizontalScrollBarVisibility="Disabled">
-              <ItemsControl ItemsSource="{Binding Chat.Subagents}">
+              <StackPanel Spacing="10">
+                <StackPanel IsVisible="{Binding Chat.HasDispatches}" Spacing="8">
+                  <Button Classes="ghost" Click="OnDispatchAction" Tag="back" IsVisible="{Binding Chat.InspectingDispatch}"
+                          HorizontalAlignment="Left" Padding="4,6" ToolTip.Tip="返回任务列表">
+                    <StackPanel Orientation="Horizontal" Spacing="6">
+                      <TextBlock Classes="icon" Text="&#xE72B;" FontSize="12" VerticalAlignment="Center" />
+                      <TextBlock Text="任务详情" FontSize="13" />
+                    </StackPanel>
+                  </Button>
+                  <StackPanel IsVisible="{Binding !Chat.InspectingDispatch}" Spacing="5">
+                    <UniformGrid Rows="1" Columns="4">
+                      <Button Classes="dispatchtab" Classes.selected="{Binding Chat.ActiveTab}" Tag="0" Click="OnDispatchFilter" Content="当前" />
+                      <Button Classes="dispatchtab" Classes.selected="{Binding Chat.AttentionTab}" Tag="1" Click="OnDispatchFilter" Content="{Binding Chat.AttentionLabel}" />
+                      <Button Classes="dispatchtab" Classes.selected="{Binding Chat.HistoryTab}" Tag="2" Click="OnDispatchFilter" Content="历史" />
+                      <Button Classes="dispatchtab" Classes.selected="{Binding Chat.ArchiveTab}" Tag="3" Click="OnDispatchFilter" Content="已归档" />
+                    </UniformGrid>
+                    <DockPanel>
+                      <Button DockPanel.Dock="Right" Classes="ghost" Content="全部停止" FontSize="12"
+                              IsVisible="{Binding Composer.HasRunningDispatches}" Tag="stopAll" Click="OnDispatchAction" />
+                      <Button DockPanel.Dock="Right" Classes="ghost" Content="归档已结束" FontSize="12" Click="OnDispatchAction" Tag="tidy"
+                              IsVisible="{Binding Chat.CanTidy}" />
+                      <TextBlock Text="当前任务" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center" IsVisible="{Binding Chat.ActiveTab}" />
+                    </DockPanel>
+                  </StackPanel>
+                  <TextBlock Text="暂无任务" Classes="muted" FontSize="12" Margin="0,20" HorizontalAlignment="Center" IsVisible="{Binding Chat.EmptyDispatches}" />
+                  <ItemsControl ItemsSource="{Binding Chat.DispatchRows}">
+                    <ItemsControl.ItemTemplate>
+                      <DataTemplate x:DataType="repo:DispatchCard">
+                        <Border Classes="dispatchcard" PointerEntered="OnDispatchHover" PointerExited="OnDispatchHover"
+                                BorderThickness="1" Margin="0,0,0,8" Padding="4"
+                                Background="{DynamicResource Brush.Bg.Tertiary}" CornerRadius="{DynamicResource Radius.Md}">
+                          <Grid RowDefinitions="Auto,Auto">
+                            <Button Classes="ghost" IsVisible="{Binding !IsDetail}" Tag="inspect" Click="OnDispatchAction" Padding="9,8" HorizontalAlignment="Stretch"
+                                    HorizontalContentAlignment="Stretch" ToolTip.Tip="{Binding Label}">
+                              <StackPanel Spacing="5">
+                                <StackPanel Orientation="Horizontal" Spacing="6">
+                                  <Image Width="19" Height="19" Source="{Binding ProviderId, Converter={x:Static views:WorkEnginePicker.IconConverter}}" />
+                                  <TextBlock Text="{Binding ProviderName}" VerticalAlignment="Center" FontSize="12" Classes="muted" />
+                                </StackPanel>
+                                <TextBlock Text="{Binding Title}" TextTrimming="CharacterEllipsis" TextWrapping="Wrap" MaxLines="2"
+                                           Foreground="{DynamicResource Brush.Text.Primary}" FontWeight="SemiBold" />
+                                <Grid ColumnDefinitions="Auto,*" ColumnSpacing="8">
+                                  <Border Classes="taskstatus" Classes.done="{Binding IsCompleted}" Classes.failed="{Binding IsFailure}" Classes.waiting="{Binding IsWarning}">
+                                    <TextBlock Text="{Binding StateText}" FontSize="12" />
+                                  </Border>
+                                  <TextBlock Grid.Column="1" VerticalAlignment="Center" Text="{Binding Detail}" FontSize="12" TextWrapping="Wrap" Classes="muted" />
+                                </Grid>
+                                <TextBlock Text="{Binding FailureText}" TextWrapping="Wrap" FontSize="12" Foreground="{DynamicResource Brush.Warning}"
+                                           IsVisible="{Binding FailureText, Converter={x:Static ObjectConverters.IsNotNull}}" />
+                              </StackPanel>
+                            </Button>
+                            <StackPanel IsVisible="{Binding IsDetail}" Margin="10,10" Spacing="10">
+                              <SelectableTextBlock Text="{Binding Title}" FontWeight="SemiBold" FontSize="15" TextWrapping="Wrap" />
+                              <Grid ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto" ColumnSpacing="16" RowSpacing="7">
+                                <TextBlock Grid.Row="0" Classes="muted" FontSize="13" Text="状态" />
+                                <TextBlock Grid.Row="0" Grid.Column="1" FontSize="13" Text="{Binding StateText}" TextWrapping="Wrap" />
+                                <TextBlock Grid.Row="1" Classes="muted" FontSize="13" Text="引擎" />
+                                <TextBlock Grid.Row="1" Grid.Column="1" FontSize="13" Text="{Binding ProviderName}" TextWrapping="Wrap" />
+                                <TextBlock Grid.Row="2" Classes="muted" FontSize="13" Text="模型" IsVisible="{Binding ModelId, Converter={x:Static ObjectConverters.IsNotNull}}" />
+                                <TextBlock Grid.Row="2" Grid.Column="1" FontSize="13" Text="{Binding ModelId}" TextWrapping="Wrap" IsVisible="{Binding ModelId, Converter={x:Static ObjectConverters.IsNotNull}}" />
+                                <TextBlock Grid.Row="3" Classes="muted" FontSize="13" Text="回报方式" />
+                                <TextBlock Grid.Row="3" Grid.Column="1" FontSize="13" Text="{Binding ReportMode}" TextWrapping="Wrap" />
+                                <TextBlock Grid.Row="4" Classes="muted" FontSize="13" Text="回报状态" IsVisible="{Binding ReportText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+                                <TextBlock Grid.Row="4" Grid.Column="1" FontSize="13" Text="{Binding ReportText}" TextWrapping="Wrap" IsVisible="{Binding ReportText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+                                <TextBlock Grid.Row="5" Classes="muted" FontSize="13" Text="委派时间" />
+                                <TextBlock Grid.Row="5" Grid.Column="1" FontSize="13" Text="{Binding CreatedText}" TextWrapping="Wrap" />
+                                <TextBlock Grid.Row="6" Classes="muted" FontSize="13" Text="结束时间" IsVisible="{Binding EndedText, Converter={x:Static ObjectConverters.IsNotNull}}" />
+                                <TextBlock Grid.Row="6" Grid.Column="1" FontSize="13" Text="{Binding EndedText}" TextWrapping="Wrap" IsVisible="{Binding EndedText, Converter={x:Static ObjectConverters.IsNotNull}}" />
+                                <TextBlock Grid.Row="7" Classes="muted" FontSize="13" Text="工作区" IsVisible="{Binding WorkspaceText, Converter={x:Static ObjectConverters.IsNotNull}}" />
+                                <TextBlock Grid.Row="7" Grid.Column="1" FontSize="13" Text="{Binding WorkspaceText}" TextWrapping="Wrap" IsVisible="{Binding WorkspaceText, Converter={x:Static ObjectConverters.IsNotNull}}" />
+                              </Grid>
+                              <TextBlock Text="{Binding FailureText}" TextWrapping="Wrap" FontSize="13" Foreground="{DynamicResource Brush.Warning.Foreground}"
+                                         IsVisible="{Binding FailureText, Converter={x:Static ObjectConverters.IsNotNull}}" />
+                              <StackPanel Spacing="4" IsVisible="{Binding WorkDir, Converter={x:Static ObjectConverters.IsNotNull}}">
+                                <TextBlock Classes="muted" Text="子对话工作目录" FontSize="12" />
+                                <SelectableTextBlock Text="{Binding WorkDir}" TextWrapping="Wrap" FontSize="13" />
+                              </StackPanel>
+                              <StackPanel Spacing="4">
+                                <TextBlock Classes="muted" Text="任务编号" FontSize="12" />
+                                <SelectableTextBlock Text="{Binding Id}" TextWrapping="Wrap" FontSize="13" />
+                              </StackPanel>
+                            </StackPanel>
+                            <WrapPanel Grid.Row="1" HorizontalAlignment="Right" Margin="4,0,4,4">
+                              <Button Classes="ghost dispatchaction" Tag="stop" Content="{Binding StopLabel}" IsVisible="{Binding CanStop}" Click="OnDispatchAction" />
+                              <Button Classes="ghost dispatchaction" Tag="{Binding ArchiveAction}" Content="{Binding ArchiveLabel}"
+                                      IsVisible="{Binding CanArchive}" Click="OnDispatchAction" />
+                              <Button Classes="ghost dispatchaction" Tag="open" Content="{Binding OpenLabel}" Click="OnDispatchAction" />
+                              <Button Classes="ghost dispatchaction" Tag="approval" Content="处理审批" IsVisible="{Binding AwaitsApproval}" Click="OnDispatchAction" />
+                              <Button Classes="ghost dispatchaction" Tag="resume" Content="继续任务" IsVisible="{Binding CanResume}" Click="OnDispatchAction" />
+                              <Button Classes="ghost dispatchaction" Tag="dismiss" Content="取消回报" IsVisible="{Binding CanRetry}" Click="OnDispatchAction" />
+                              <Button Classes="ghost dispatchaction" Tag="retry" Content="{Binding RetryLabel}" IsVisible="{Binding CanRetry}" Click="OnDispatchAction" />
+                            </WrapPanel>
+                          </Grid>
+                        </Border>
+                      </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                  </ItemsControl>
+                  <TextBlock Classes="muted" Text="同组任务结束后合并回报到主对话" FontSize="12" TextWrapping="Wrap" IsVisible="{Binding Chat.ShowGroupNote}" />
+                  <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Spacing="8">
+                    <Button Classes="ghost" Content="上一页" IsVisible="{Binding Chat.PreviousDispatches}" Command="{Binding Chat.DispatchPageCommand}" CommandParameter="previous"/>
+                    <Button Classes="ghost" Content="下一页" IsVisible="{Binding Chat.MoreDispatches}" Command="{Binding Chat.DispatchPageCommand}" CommandParameter="next"/>
+                  </StackPanel>
+                </StackPanel>
+              <ItemsControl ItemsSource="{Binding Chat.Subagents}" IsVisible="{Binding !Chat.InspectingDispatch}">
                 <ItemsControl.ItemTemplate>
                   <DataTemplate x:DataType="vm:SubagentViewModel">
                     <Button Classes="artifactrow" Tag="{Binding}" Click="OnSubagentClick" Padding="12,10" ToolTip.Tip="{Binding Label}">
@@ -357,6 +492,7 @@
                   </DataTemplate>
                 </ItemsControl.ItemTemplate>
               </ItemsControl>
+              </StackPanel>
             </ScrollViewer>
 
             <Grid IsVisible="{Binding IsSubagentDetailVisible}" RowDefinitions="Auto,*">
@@ -489,6 +625,10 @@
       <Setter Property="Margin" Value="40,0,40,24" />
       <Setter Property="VerticalScrollBarVisibility" Value="Disabled" />
     </Style>
+    <!-- The docked composer has no scroll range. Let its shadow extend past the viewport. -->
+    <Style Selector="ScrollViewer#PART_ComposerOverlay:not(.start), ScrollViewer#PART_ComposerOverlay:not(.start) /template/ ScrollContentPresenter">
+      <Setter Property="ClipToBounds" Value="False" />
+    </Style>
     <Style Selector="ScrollViewer#PART_ComposerOverlay.start">
       <!-- 16px of padding on each side, so the scroll bar clears the composer's border. -->
       <Setter Property="MaxWidth" Value="792" />
@@ -519,7 +659,7 @@
     </Style>
     <Style Selector="Button.artifacthandle.inactive">
       <Setter Property="Background" Value="{DynamicResource Brush.Primary.Tint}" />
-      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Hover}" />
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Text}" />
       <Setter Property="BorderBrush" Value="{DynamicResource Brush.Primary.Border}" />
       <Setter Property="BorderThickness" Value="1" />
     </Style>
@@ -537,7 +677,7 @@
 
     <Style Selector="Button.artifactrow">
       <Setter Property="HorizontalContentAlignment" Value="Stretch" />
-      <Setter Property="Background" Value="{DynamicResource Brush.Bg.Elevated}" />
+      <Setter Property="Background" Value="{DynamicResource Brush.Bg.Tertiary}" />
       <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border.Subtle}" />
       <Setter Property="BorderThickness" Value="1" />
       <Setter Property="CornerRadius" Value="{DynamicResource Radius.Md}" />
@@ -598,10 +738,43 @@
       <Setter Property="Background" Value="{DynamicResource Brush.Primary.Tint}" />
     </Style>
     <Style Selector="ToggleButton.canvastool:checked">
-      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Hover}" />
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Text}" />
+    </Style>
+    <Style Selector="Border.taskstatus.waiting">
+      <Setter Property="Background" Value="{DynamicResource Brush.Warning.Surface}" />
+      <Setter Property="Padding" Value="6,1" />
+    </Style>
+    <Style Selector="Border.taskstatus.waiting TextBlock">
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Warning.Foreground}" />
+    </Style>
+    <Style Selector="Button.dispatchaction">
+      <Setter Property="FontSize" Value="12" />
+      <Setter Property="Padding" Value="8,6" />
+      <Setter Property="MinHeight" Value="28" />
+    </Style>
+    <Style Selector="Border.dispatchcard">
+      <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
+    </Style>
+    <Style Selector="Border.dispatchcard.linked, Button.dispatchnode.linked /template/ Border#PART_Root">
+      <Setter Property="BorderBrush" Value="{DynamicResource Brush.Primary}" />
+      <Setter Property="Background" Value="{DynamicResource Brush.Primary.Tint}" />
+    </Style>
+    <Style Selector="Button.dispatchtab">
+      <Setter Property="HorizontalAlignment" Value="Stretch" />
+      <Setter Property="HorizontalContentAlignment" Value="Center" />
+      <Setter Property="FontSize" Value="12" />
+      <Setter Property="Padding" Value="2,7" />
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="0,0,0,2" />
+      <Setter Property="CornerRadius" Value="0" />
+    </Style>
+    <Style Selector="Button.dispatchtab.selected">
+      <Setter Property="BorderBrush" Value="{DynamicResource Brush.Primary}" />
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Text}" />
+      <Setter Property="FontWeight" Value="SemiBold" />
     </Style>
     <Style Selector="Button.canvasask">
-      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Hover}" />
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Text}" />
     </Style>
     <Style Selector="Button.canvasask:pointerover /template/ Border#PART_Root">
       <Setter Property="Background" Value="{DynamicResource Brush.Primary.Tint}" />
@@ -638,12 +811,19 @@
       <Setter Property="LineHeight" Value="23" />
       <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Primary}" />
     </Style>
+    <Style Selector="r|MarkdownDocumentView r|MarkdownTextBlock.prose">
+      <Setter Property="FontSize" Value="14" />
+      <Setter Property="LineHeight" Value="23" />
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Primary}" />
+      <Setter Property="AccentBrush" Value="{DynamicResource Brush.Primary.Text}" />
+      <Setter Property="CodeBackground" Value="{DynamicResource Brush.Bg.Sunken}" />
+    </Style>
     <Style Selector="r|MarkdownDocumentView r|MarkdownListView">
       <Setter Property="FontSize" Value="14" />
       <Setter Property="LineHeight" Value="23" />
       <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Primary}" />
-      <Setter Property="AccentBrush" Value="{DynamicResource Brush.Primary}" />
-      <Setter Property="CodeBackground" Value="{DynamicResource Brush.Bg.Tertiary}" />
+      <Setter Property="AccentBrush" Value="{DynamicResource Brush.Primary.Text}" />
+      <Setter Property="CodeBackground" Value="{DynamicResource Brush.Bg.Sunken}" />
     </Style>
     <Style Selector="r|MarkdownDocumentView SelectableTextBlock.prose, r|MarkdownDocumentView SelectableTextBlock.heading">
       <Setter Property="TextWrapping" Value="Wrap" />
@@ -658,8 +838,8 @@
       <Setter Property="FontSize" Value="13" />
       <Setter Property="LineHeight" Value="21" />
       <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Primary}" />
-      <Setter Property="AccentBrush" Value="{DynamicResource Brush.Primary}" />
-      <Setter Property="CodeBackground" Value="{DynamicResource Brush.Bg.Tertiary}" />
+      <Setter Property="AccentBrush" Value="{DynamicResource Brush.Primary.Text}" />
+      <Setter Property="CodeBackground" Value="{DynamicResource Brush.Bg.Sunken}" />
       <Setter Property="LineBrush" Value="{DynamicResource Brush.Border}" />
       <Setter Property="HeaderBackground" Value="{DynamicResource Brush.Bg.Tertiary}" />
     </Style>

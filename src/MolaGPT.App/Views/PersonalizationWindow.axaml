@@ -30,7 +30,7 @@
             <TextBlock Text="&#xE8BD;"
                        Classes="icon"
                        FontSize="16"
-                       Foreground="{DynamicResource Brush.Primary}"
+                       Foreground="{DynamicResource Brush.Primary.Text}"
                        HorizontalAlignment="Center"
                        VerticalAlignment="Center" />
           </Border>
@@ -553,7 +553,7 @@
 
     <!-- Cards -->
     <Style Selector="Border.memorycard">
-      <Setter Property="Background" Value="{DynamicResource Brush.Bg.Secondary}" />
+      <Setter Property="Background" Value="{DynamicResource Brush.Bg.Tertiary}" />
       <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border.Subtle}" />
       <Setter Property="BorderThickness" Value="1" />
       <Setter Property="CornerRadius" Value="{DynamicResource Radius.Md}" />
@@ -607,7 +607,6 @@
       <Setter Property="CornerRadius" Value="{DynamicResource Radius.Pill}" />
       <Setter Property="Background" Value="{DynamicResource Brush.Text.Muted}" />
       <Setter Property="VerticalAlignment" Value="Center" />
-      <Setter Property="Opacity" Value="0.6" />
     </Style>
 
     <!-- Flag tags -->
@@ -647,18 +646,18 @@
       <Setter Property="CornerRadius" Value="{DynamicResource Radius.Pill}" />
       <Setter Property="BorderThickness" Value="1" />
       <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
-      <Setter Property="Background" Value="{DynamicResource Brush.Bg.Elevated}" />
+      <Setter Property="Background" Value="{DynamicResource Brush.Bg.Control}" />
       <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Secondary}" />
       <Setter Property="FontSize" Value="{DynamicResource Font.Size.Small}" />
     </Style>
     <Style Selector="ToggleButton.rate:pointerover /template/ Border#PART_Root">
-      <Setter Property="Background" Value="{DynamicResource Brush.Bg.Tertiary}" />
+      <Setter Property="Background" Value="{DynamicResource Brush.Bg.Control.Hover}" />
     </Style>
     <Style Selector="ToggleButton.rate:checked">
       <Setter Property="FontWeight" Value="SemiBold" />
     </Style>
     <Style Selector="ToggleButton.rate.agree:checked">
-      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary}" />
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Text}" />
     </Style>
     <Style Selector="ToggleButton.rate.agree:checked /template/ Border#PART_Root">
       <Setter Property="Background" Value="{DynamicResource Brush.Primary.Tint}" />
@@ -705,7 +704,7 @@
       <Setter Property="BorderBrush" Value="{DynamicResource Brush.Danger.Border}" />
     </Style>
     <Style Selector="Button.outline.danger:pointerover /template/ Border#PART_Root">
-      <Setter Property="Background" Value="{DynamicResource Brush.Danger.Border}" />
+      <Setter Property="Background" Value="{DynamicResource Brush.Danger.Surface}" />
     </Style>
 
     <Style Selector="TextBlock.statustext">

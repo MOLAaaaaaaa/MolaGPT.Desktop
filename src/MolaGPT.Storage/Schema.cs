@@ -33,6 +33,13 @@ public sealed record ConversationRow
     /// and never changed after.</summary>
     public string? ProjectId { get; set; }
 
+    public string? ParentId { get; set; }
+    public string? WorkDir { get; set; }
+    public string? DispatchCeiling { get; set; }
+    public Core.Chat.Tools.ToolPermissionMode? CreationLimit => ParentId is null ? null
+        : Enum.TryParse<Core.Chat.Tools.ToolPermissionMode>(DispatchCeiling, out var mode)
+            ? mode : Core.Chat.Tools.ToolPermissionMode.Approval;
+
     public ConversationRow() { }
 
     public ConversationRow(

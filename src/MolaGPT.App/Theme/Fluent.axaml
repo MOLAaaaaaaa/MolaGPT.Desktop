@@ -3,7 +3,7 @@
   <FluentTheme>
     <FluentTheme.Palettes>
       <ColorPaletteResources x:Key="Light" Accent="#FFBE727F" />
-      <ColorPaletteResources x:Key="Dark" Accent="#FFBE727F" />
+      <ColorPaletteResources x:Key="Dark" Accent="#FF9E4B5A" />
     </FluentTheme.Palettes>
   </FluentTheme>
 </Styles>

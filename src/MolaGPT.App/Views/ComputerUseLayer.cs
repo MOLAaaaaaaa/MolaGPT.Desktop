@@ -353,9 +353,15 @@ internal sealed class ComputerUseLayer : IDisposable
                 pixels.Scan0, pixels.Stride);
             var canvas = surface.Canvas;
             canvas.Clear(SKColors.Transparent);
-            using var paint = new SKPaint { IsAntialias = true, Color = dark ? SKColors.WhiteSmoke : new SKColor(37, 40, 46) };
-            canvas.DrawRoundRect(new SKRect(0, 0, width, height), 7 * scale, 7 * scale, paint);
-            paint.Color = dark ? new SKColor(30, 30, 33) : SKColors.White;
+            using var paint = new SKPaint { IsAntialias = true, Color = dark ? new SKColor(43, 43, 50) : new SKColor(37, 40, 46) };
+            var rect = new SKRect(0.5f, 0.5f, width - 0.5f, height - 0.5f);
+            canvas.DrawRoundRect(rect, 7 * scale, 7 * scale, paint);
+            if (dark)
+            {
+                using var border = new SKPaint { IsAntialias = true, IsStroke = true, StrokeWidth = 1f, Color = new SKColor(255, 255, 255, 48) };
+                canvas.DrawRoundRect(rect, 7 * scale, 7 * scale, border);
+            }
+            paint.Color = dark ? new SKColor(237, 237, 239) : SKColors.White;
             canvas.DrawText(brand, padding, baseline, SKTextAlign.Left, latin, paint);
             canvas.DrawText(action, second, baseline, SKTextAlign.Left, cjk, paint);
         }

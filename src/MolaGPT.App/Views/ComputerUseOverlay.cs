@@ -1139,7 +1139,7 @@ internal sealed class ComputerUseOverlay : IDisposable
         var color = paused || yielding || previewing ? "Brush.Warning.Foreground"
             : !string.IsNullOrWhiteSpace(receiptText) ? "Brush.Success.Foreground"
             : !active ? "Brush.Text.Muted"
-            : op.Foreground ? "Brush.Primary" : "Brush.Success.Foreground";
+            : op.Foreground ? "Brush.Primary.Text" : "Brush.Success.Foreground";
         var haloVisible = (active || yielding || previewing) && !paused && string.IsNullOrWhiteSpace(receiptText);
 
         var changed = false;

@@ -5,7 +5,7 @@
 
   <!-- Header -->
   <Style Selector="Border.se-header">
-    <Setter Property="Background" Value="{DynamicResource Brush.Bg.Elevated}" />
+    <Setter Property="Background" Value="{DynamicResource Brush.Bg.Primary}" />
     <Setter Property="BorderBrush" Value="{DynamicResource Brush.Divider}" />
     <Setter Property="BorderThickness" Value="0,0,0,1" />
     <Setter Property="Padding" Value="14,0,10,0" />
@@ -27,7 +27,7 @@
   </Style>
   <Style Selector="TextBox.se-title:focus-within">
     <Setter Property="BorderBrush" Value="{DynamicResource Brush.Primary}" />
-    <Setter Property="Background" Value="{DynamicResource Brush.Bg.Elevated}" />
+    <Setter Property="Background" Value="{DynamicResource Brush.Bg.Secondary}" />
   </Style>
   <Style Selector="TextBox.se-title[IsReadOnly=True]">
     <Setter Property="BorderBrush" Value="Transparent" />
@@ -43,7 +43,7 @@
 
   <!-- Buttons -->
   <Style Selector="Button.se-btn">
-    <Setter Property="Background" Value="{DynamicResource Brush.Bg.Elevated}" />
+    <Setter Property="Background" Value="{DynamicResource Brush.Bg.Control}" />
     <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
     <Setter Property="BorderThickness" Value="1" />
     <Setter Property="CornerRadius" Value="{DynamicResource Radius.Md}" />
@@ -54,7 +54,7 @@
     <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Primary}" />
   </Style>
   <Style Selector="Button.se-btn:pointerover /template/ Border#PART_Root">
-    <Setter Property="Background" Value="{DynamicResource Brush.Bg.Tertiary}" />
+    <Setter Property="Background" Value="{DynamicResource Brush.Bg.Control.Hover}" />
   </Style>
   <Style Selector="Button.se-btn.primary">
     <Setter Property="Background" Value="{DynamicResource Brush.Primary}" />
@@ -120,7 +120,7 @@
     <Setter Property="BorderThickness" Value="1" />
     <Setter Property="CornerRadius" Value="16" />
     <Setter Property="Padding" Value="12" />
-    <Setter Property="BoxShadow" Value="0 3 10 0 #3316202A" />
+    <Setter Property="BoxShadow" Value="{DynamicResource Shadow.Menu}" />
   </Style>
   <Style Selector="Border.se-pop.menu">
     <Setter Property="CornerRadius" Value="14" />
@@ -185,7 +185,7 @@
     <Setter Property="Width" Value="20" />
     <Setter Property="Height" Value="20" />
     <Setter Property="CornerRadius" Value="6" />
-    <Setter Property="BorderBrush" Value="#1F000000" />
+    <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
     <Setter Property="BorderThickness" Value="1" />
   </Style>
   <Style Selector="Border.se-hex">
@@ -260,10 +260,10 @@
     <Setter Property="BorderBrush" Value="{DynamicResource Brush.Primary}" />
   </Style>
   <Style Selector="ToggleButton.se-choice:checked">
-    <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Hover}" />
+    <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Text}" />
   </Style>
   <Style Selector="Border.se-previewbox">
-    <Setter Property="Background" Value="{DynamicResource Brush.Bg.Tertiary}" />
+    <Setter Property="Background" Value="{DynamicResource Brush.Bg.Sunken}" />
     <Setter Property="CornerRadius" Value="14" />
     <Setter Property="Padding" Value="12" />
   </Style>
@@ -282,10 +282,10 @@
     <Setter Property="Background" Value="{DynamicResource Brush.Primary.Tint}" />
   </Style>
   <Style Selector="Button.se-historyitem.selected TextBlock">
-    <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Hover}" />
+    <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Text}" />
   </Style>
   <Style Selector="Border.se-historythumb">
-    <Setter Property="Background" Value="White" />
+    <Setter Property="Background" Value="{DynamicResource Brush.Bg.Sunken}" />
     <Setter Property="BorderBrush" Value="{DynamicResource Brush.Divider}" />
     <Setter Property="BorderThickness" Value="1" />
     <Setter Property="CornerRadius" Value="6" />
@@ -294,7 +294,7 @@
 
   <!-- Page rail -->
   <Style Selector="Border.se-rail">
-    <Setter Property="Background" Value="{DynamicResource Brush.Bg.Primary}" />
+    <Setter Property="Background" Value="{DynamicResource Brush.Bg.Secondary}" />
     <Setter Property="BorderBrush" Value="{DynamicResource Brush.Divider}" />
     <Setter Property="BorderThickness" Value="0,0,1,0" />
   </Style>
@@ -327,7 +327,7 @@
     <Setter Property="Margin" Value="0,2,0,0" />
   </Style>
   <Style Selector="Grid.se-thumbrow.selected TextBlock.se-thumbno">
-    <Setter Property="Foreground" Value="{DynamicResource Brush.Primary}" />
+    <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Text}" />
     <Setter Property="FontWeight" Value="SemiBold" />
   </Style>
   <Style Selector="Border.se-badge">
@@ -341,7 +341,7 @@
   <Style Selector="Border.se-badge TextBlock">
     <Setter Property="FontSize" Value="10" />
     <Setter Property="LineHeight" Value="16" />
-    <Setter Property="Foreground" Value="White" />
+    <Setter Property="Foreground" Value="{DynamicResource Brush.Text.OnPrimary}" />
   </Style>
   <Style Selector="StackPanel.se-thumbtools">
     <Setter Property="Opacity" Value="0" />
@@ -353,7 +353,7 @@
     <Setter Property="Width" Value="26" />
     <Setter Property="Height" Value="26" />
     <Setter Property="CornerRadius" Value="7" />
-    <Setter Property="Background" Value="{DynamicResource Brush.Bg.Elevated}" />
+    <Setter Property="Background" Value="{DynamicResource Brush.Bg.Control}" />
     <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
     <Setter Property="BorderThickness" Value="1" />
     <Setter Property="FontSize" Value="12" />
@@ -361,7 +361,7 @@
 
   <!-- Stage -->
   <Style Selector="DockPanel.se-workspace">
-    <Setter Property="Background" Value="{DynamicResource Brush.Bg.Tertiary}" />
+    <Setter Property="Background" Value="{DynamicResource Brush.Bg.Sunken}" />
   </Style>
 
   <!-- Page tools under the page (web: .se-page-tools, .se-page-nav, .se-notes-pop) -->
@@ -402,16 +402,16 @@
   <Style Selector="StackPanel.se-pagetools > Button.se-btn.play, StackPanel.se-pagetools > Button.se-btn.open">
     <Setter Property="Background" Value="{DynamicResource Brush.Primary.Tint}" />
     <Setter Property="BorderBrush" Value="{DynamicResource Brush.Primary.Border}" />
-    <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Hover}" />
+    <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Text}" />
   </Style>
   <Style Selector="Button.se-btn.play:pointerover /template/ Border#PART_Root, Button.se-btn.open:pointerover /template/ Border#PART_Root">
-    <Setter Property="Background" Value="{DynamicResource Brush.Primary.Tint}" />
+    <Setter Property="Background" Value="{DynamicResource Brush.Primary.Soft}" />
   </Style>
   <Style Selector="Button.se-btn.play:pointerover /template/ Border#PART_Root">
     <Setter Property="BorderBrush" Value="{DynamicResource Brush.Primary}" />
   </Style>
   <Style Selector="Button.se-btn.play Path">
-    <Setter Property="Fill" Value="{DynamicResource Brush.Primary.Hover}" />
+    <Setter Property="Fill" Value="{DynamicResource Brush.Primary.Text}" />
   </Style>
   <Style Selector="Border.se-pop.notes">
     <Setter Property="CornerRadius" Value="14" />
@@ -437,7 +437,7 @@
     <Setter Property="BorderThickness" Value="1" />
     <Setter Property="CornerRadius" Value="14" />
     <Setter Property="Padding" Value="24,18" />
-    <Setter Property="BoxShadow" Value="0 8 24 0 #1A000000" />
+    <Setter Property="BoxShadow" Value="{DynamicResource Shadow.Flyout}" />
     <Setter Property="HorizontalAlignment" Value="Center" />
     <Setter Property="VerticalAlignment" Value="Center" />
   </Style>
@@ -486,7 +486,7 @@
     <Setter Property="VerticalAlignment" Value="Center" />
   </Style>
   <Style Selector="TextBox.se-input">
-    <Setter Property="Background" Value="{DynamicResource Brush.Bg.Elevated}" />
+    <Setter Property="Background" Value="{DynamicResource Brush.Bg.Secondary}" />
     <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
     <Setter Property="BorderThickness" Value="1" />
     <Setter Property="CornerRadius" Value="{DynamicResource Radius.Md}" />
@@ -506,7 +506,7 @@
     <Setter Property="BorderBrush" Value="{DynamicResource Brush.Primary}" />
   </Style>
   <Style Selector="ComboBox.se-input">
-    <Setter Property="Background" Value="{DynamicResource Brush.Bg.Elevated}" />
+    <Setter Property="Background" Value="{DynamicResource Brush.Bg.Secondary}" />
     <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
     <Setter Property="BorderThickness" Value="1" />
     <Setter Property="CornerRadius" Value="{DynamicResource Radius.Md}" />
@@ -518,7 +518,7 @@
     <Setter Property="VerticalContentAlignment" Value="Center" />
   </Style>
   <Style Selector="Button.se-tool, ToggleButton.se-tool">
-    <Setter Property="Background" Value="{DynamicResource Brush.Bg.Elevated}" />
+    <Setter Property="Background" Value="{DynamicResource Brush.Bg.Control}" />
     <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
     <Setter Property="BorderThickness" Value="1" />
     <Setter Property="CornerRadius" Value="8" />
@@ -531,17 +531,17 @@
     <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Primary}" />
   </Style>
   <Style Selector="Button.se-tool:pointerover /template/ Border#PART_Root, ToggleButton.se-tool:pointerover /template/ Border#PART_Root">
-    <Setter Property="Background" Value="{DynamicResource Brush.Bg.Tertiary}" />
+    <Setter Property="Background" Value="{DynamicResource Brush.Bg.Control.Hover}" />
   </Style>
   <Style Selector="ToggleButton.se-tool:checked /template/ Border#PART_Root">
     <Setter Property="Background" Value="{DynamicResource Brush.Primary.Tint}" />
     <Setter Property="BorderBrush" Value="{DynamicResource Brush.Primary.Border}" />
   </Style>
   <Style Selector="ToggleButton.se-tool:checked">
-    <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Hover}" />
+    <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Text}" />
   </Style>
   <Style Selector="Button.se-color">
-    <Setter Property="Background" Value="{DynamicResource Brush.Bg.Elevated}" />
+    <Setter Property="Background" Value="{DynamicResource Brush.Bg.Control}" />
     <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
     <Setter Property="BorderThickness" Value="1" />
     <Setter Property="CornerRadius" Value="{DynamicResource Radius.Md}" />
@@ -559,7 +559,7 @@
     <Setter Property="Width" Value="18" />
     <Setter Property="Height" Value="18" />
     <Setter Property="CornerRadius" Value="5" />
-    <Setter Property="BorderBrush" Value="#26000000" />
+    <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
     <Setter Property="BorderThickness" Value="1" />
   </Style>
 

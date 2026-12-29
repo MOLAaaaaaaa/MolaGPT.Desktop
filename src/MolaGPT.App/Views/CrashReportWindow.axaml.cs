@@ -19,6 +19,7 @@ public sealed partial class CrashReportWindow : MolaContentWindow
     private string? _exportedPath;
     private bool _deleted;
     private bool _busy;
+    private bool? _statusIsError;
 
     public CrashReportAction Result { get; private set; } = CrashReportAction.Exit;
 
@@ -53,6 +54,7 @@ public sealed partial class CrashReportWindow : MolaContentWindow
         };
         Closed += (_, _) => _operation?.Cancel();
         Opened += (_, _) => (context.CanRestart ? PART_Restart : PART_Close).Focus();
+        ActualThemeVariantChanged += (_, _) => ApplyStatusBrush();
     }
 
     private void Finish(CrashReportAction action)
@@ -277,12 +279,20 @@ public sealed partial class CrashReportWindow : MolaContentWindow
 
     private void ShowStatus(string message, bool isError, bool canReveal = false)
     {
+        _statusIsError = isError;
         PART_Hint.Text = message;
-        PART_Hint.Foreground = (isError
+        ApplyStatusBrush();
+        PART_HintIcon.Text = isError ? "\uE783" : "\uE73E";
+        PART_Reveal.IsVisible = canReveal && !isError;
+    }
+
+    private void ApplyStatusBrush()
+    {
+        if (_statusIsError is not { } isError) return;
+        var brush = (isError
             ? this.FindResource(ActualThemeVariant, "Brush.Error")
             : this.FindResource(ActualThemeVariant, "Brush.Success.Foreground")) as Avalonia.Media.IBrush;
-        PART_HintIcon.Text = isError ? "\uE783" : "\uE73E";
-        PART_HintIcon.Foreground = PART_Hint.Foreground;
-        PART_Reveal.IsVisible = canReveal && !isError;
+        PART_Hint.Foreground = brush;
+        PART_HintIcon.Foreground = brush;
     }
 }

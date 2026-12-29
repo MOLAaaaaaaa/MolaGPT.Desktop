@@ -122,7 +122,7 @@
                 <TextBlock Grid.Column="1" Classes="icon" Text="&#xE73E;" FontSize="12"
                            IsVisible="{Binding ShowActiveCheck}"
                            VerticalAlignment="Center"
-                           Foreground="{DynamicResource Brush.Primary}" />
+                           Foreground="{DynamicResource Brush.Primary.Text}" />
               </Grid>
             </Panel>
           </DataTemplate>
@@ -148,16 +148,16 @@
           <TextBlock Grid.Column="0" Name="PART_OtherModesBack"
                      Classes="icon" Text="&#xE76B;" FontSize="10"
                      Margin="0,0,8,0" VerticalAlignment="Center" Opacity="0.7"
-                     Foreground="{DynamicResource Brush.Primary}" />
+                     Foreground="{DynamicResource Brush.Primary.Text}" />
           <TextBlock Grid.Column="1" Name="PART_OtherModesTitle"
                      FontSize="{DynamicResource Font.Size.Small}"
                      FontWeight="SemiBold" TextWrapping="Wrap"
                      VerticalAlignment="Center"
-                     Foreground="{DynamicResource Brush.Primary}" />
+                     Foreground="{DynamicResource Brush.Primary.Text}" />
           <TextBlock Grid.Column="2" Name="PART_OtherModesGo"
                      Classes="icon" Text="&#xE76C;" FontSize="10"
                      Margin="8,0,0,0" VerticalAlignment="Center" Opacity="0.7"
-                     Foreground="{DynamicResource Brush.Primary}" />
+                     Foreground="{DynamicResource Brush.Primary.Text}" />
         </Grid>
       </Button>
     </Grid>

@@ -65,6 +65,9 @@ public partial class TranscriptView
 
     private void OnMessagesChangedForTurns(object? sender, NotifyCollectionChangedEventArgs e)
     {
+        if (!_followBottom && e.Action == NotifyCollectionChangedAction.Add && e.NewStartingIndex > 0
+            && e.NewItems?.OfType<MessageViewModel>().Any(m => m.TaskNotification?.Id.StartsWith("dispatch-", StringComparison.Ordinal) == true) == true)
+            PART_NewReports.IsVisible = true;
         if (_turnsQueued) return;
         _turnsQueued = true;
         Dispatcher.UIThread.Post(() =>

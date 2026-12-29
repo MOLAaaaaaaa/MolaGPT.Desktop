@@ -7,9 +7,9 @@ using MolaGPT.Core.Chat.Tools.ComputerUse;
 
 namespace MolaGPT.Core.Chat.Agents.Pi;
 
-/// <summary>Per-turn prerequisites for browser and desktop tools. Only results in the
+/// <summary>Per-turn prerequisites for browser, desktop and delegation tools. Only results in the
 /// request that produced an action count, never a sibling call from the same batch.</summary>
-internal sealed class PiToolSkills(LocalToolOptions options)
+internal sealed class PiToolSkills(LocalToolOptions options, string? collaboration = null)
 {
     private readonly Dictionary<string, string> _delivered = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _issued = new(StringComparer.OrdinalIgnoreCase);
@@ -21,6 +21,7 @@ internal sealed class PiToolSkills(LocalToolOptions options)
 
     private string? PathFor(string name) => name switch
     {
+        "list_agents" or "delegate_task" => collaboration,
         "browser" when options.Browser?.Enabled == true => options.BrowserSkillPath,
         _ when options.ComputerUse?.Enabled == true && ComputerUseOptions.TryStripPrefix(name, out _) =>
             options.ComputerUseSkillPath,
@@ -120,6 +121,7 @@ internal sealed class PiToolSkills(LocalToolOptions options)
         using var doc = JsonDocument.Parse(args);
         var requested = Text(doc.RootElement, "path");
         if (string.IsNullOrEmpty(requested)) return null;
+        if (string.Equals(requested, collaboration, StringComparison.OrdinalIgnoreCase)) return collaboration;
         if (string.Equals(requested, options.BrowserSkillPath, StringComparison.OrdinalIgnoreCase))
             return options.BrowserSkillPath;
         return string.Equals(requested, options.ComputerUseSkillPath, StringComparison.OrdinalIgnoreCase)
@@ -164,7 +166,7 @@ internal sealed class PiToolSkills(LocalToolOptions options)
                 error = Text(read, "error") ?? "未能完整加载技能。" }));
 
         // Discovery has no side effects. All other calls must be planned again with the skill in context.
-        var discover = name is "computer_list_apps" or "computer_list_windows"
+        var discover = name is "list_agents" or "computer_list_apps" or "computer_list_windows"
             || name == "browser" && BrowserControlTool.IsDiscovery(args);
         var discovery = discover ? await execute().ConfigureAwait(false) : null;
         var payload = discovery is null ? new JsonObject() : JsonNode.Parse(discovery.Output)!.AsObject();
@@ -178,7 +180,7 @@ internal sealed class PiToolSkills(LocalToolOptions options)
     // attached file as a separate read_file card, both live and during recovery.
     public static IEnumerable<ToolCallDelta> Project(ToolCallDelta tool, LocalToolOptions? options)
     {
-        if ((tool.Name is "browser" or "read_file" || tool.Name.StartsWith("computer_", StringComparison.Ordinal))
+        if ((tool.Name is "list_agents" or "delegate_task" or "browser" or "read_file" || tool.Name.StartsWith("computer_", StringComparison.Ordinal))
             && tool.ResultPreviewJson is { } json && json.Contains("\"action_executed\"", StringComparison.Ordinal)
             && JsonNode.Parse(json) is JsonObject payload)
         {

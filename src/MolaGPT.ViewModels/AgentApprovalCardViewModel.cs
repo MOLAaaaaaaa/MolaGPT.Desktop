@@ -28,6 +28,7 @@ public sealed class AgentFileChangeViewModel(AgentFileChange change, string? fol
 public sealed record AgentFileTotalsViewModel(string Path, int Added, int Removed)
 {
     public string FileName => System.IO.Path.GetFileName(Path.TrimEnd('/', '\\'));
+    public string? DirectoryName => System.IO.Path.GetDirectoryName(Path);
     public string AddedText => $"+{Added}";
     public string RemovedText => $"−{Removed}";
 }
@@ -42,14 +43,18 @@ public sealed partial class AgentApprovalCardViewModel : ObservableObject
     private readonly Action<Action> _dispatch;
     private string? _conversationId;
     private AgentApprovalRequest? _request;
+    private readonly Dictionary<string, (bool Open, string Note)> _notes = [];
+    private readonly Storage.Repositories.ConversationRepository? _conversations;
 
-    public AgentApprovalCardViewModel(AgentApprovalService? service, Action<Action>? dispatch = null)
+    public AgentApprovalCardViewModel(AgentApprovalService? service, Action<Action>? dispatch = null,
+        Storage.Repositories.ConversationRepository? conversations = null)
     {
+        _conversations = conversations;
         _service = service;
         _dispatch = dispatch ?? (action => action());
         if (service is not null) service.Changed += id => _dispatch(() =>
         {
-            if (id == _conversationId) Refresh();
+            if (id == _conversationId || _request?.ConversationId == id || _conversations?.Get(id)?.ParentId == _conversationId) Refresh();
             PendingChanged?.Invoke(id);
         });
     }
@@ -63,12 +68,20 @@ public sealed partial class AgentApprovalCardViewModel : ObservableObject
     public bool HasPending(string conversationId) => _service?.Pending(conversationId).Count > 0;
 
     public bool IsVisible => _request is not null;
+    public string? SourceConversationId => _request?.ConversationId;
+    internal string? RequestId => _request?.Id;
+    internal bool IsPending(string id, string requestId) => _service?.Pending(id).Any(r => r.Id == requestId) == true;
+    public bool CanChangeMode => _request is not null && SourceConversationId == _conversationId;
+    public bool AllowPlanAuto => _request?.AllowPlanAuto == true;
     public bool IsPlan => _request?.Kind == AgentApprovalKind.Plan;
     public bool IsAction => _request is { Kind: not AgentApprovalKind.Plan };
 
-    public string Title => _request switch
+    public string Title => _request is { } request && request.ConversationId != _conversationId
+        ? $"{_conversations?.Get(request.ConversationId)?.Title} · {ActionTitle}" : ActionTitle;
+    private string ActionTitle => _request switch
     {
         null => string.Empty,
+        { Kind: AgentApprovalKind.Command, ToolName: "Python" } => "运行 Python",
         { Kind: AgentApprovalKind.Command } => "运行命令",
         { Kind: AgentApprovalKind.FileChange, Changes: { Count: > 1 } changes } => $"修改 {changes.Count} 个文件",
         { Kind: AgentApprovalKind.FileChange } => "修改文件",
@@ -101,22 +114,38 @@ public sealed partial class AgentApprovalCardViewModel : ObservableObject
 
     public void ShowConversation(string? conversationId)
     {
+        var changed = _conversationId != conversationId;
         _conversationId = conversationId;
-        Refresh();
+        Refresh(force: changed && _request is not null);
     }
 
-    private void Refresh()
+    public bool HasQueue => QueueText.Length > 0;
+    [RelayCommand]
+    private void StepApproval(string direction) => Refresh(step: direction == "next" ? 1 : -1);
+
+    public void SelectSource(string source) => Refresh(source: source);
+
+    private void Refresh(bool force = false, int step = 0, string? source = null)
     {
-        var pending = _service?.Pending(_conversationId) ?? [];
-        var next = pending.Count > 0 ? pending[0] : null;
-        QueueText = pending.Count > 1 ? $"另有 {pending.Count - 1} 项待审批" : string.Empty;
+        var pending = _service?.Pending(_conversationId).ToList() ?? [];
+        if (_service is not null && _conversations is not null && _conversationId is { } id)
+            foreach (var child in _conversations.ChildIds(id)) pending.AddRange(_service.Pending(child));
+        var index = Math.Max(0, pending.FindIndex(r => source is null ? r.Id == _request?.Id : r.ConversationId == source));
+        if (pending.Count > 0) index = (index + step + pending.Count) % pending.Count;
+        var next = pending.Count > 0 ? pending[index] : null;
+        QueueText = pending.Count > 1 ? $"{index + 1} / {pending.Count}" : string.Empty;
+        OnPropertyChanged(nameof(HasQueue));
         OnPropertyChanged(nameof(QueueText));
-        if (next?.Id == _request?.Id) return;
+        foreach (var key in _notes.Keys.Where(key => pending.All(r => r.Id != key)).ToArray()) _notes.Remove(key);
+        if (!force && next?.Id == _request?.Id) return;
+        if (_request is { } current && pending.Any(r => r.Id == current.Id))
+            _notes[current.Id] = (IsNoteOpen, Note);
 
         _request = next;
         Changes = next?.Changes?.Select(c => new AgentFileChangeViewModel(c, next.WorkingDirectory)).ToArray() ?? [];
-        IsNoteOpen = false;
-        Note = string.Empty;
+        var saved = next is null ? default : _notes.GetValueOrDefault(next.Id);
+        IsNoteOpen = saved.Open;
+        Note = saved.Note ?? string.Empty;
         OnPropertyChanged(string.Empty);
         StateChanged?.Invoke();
     }

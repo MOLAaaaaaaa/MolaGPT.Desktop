@@ -215,7 +215,7 @@
       <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Secondary}" />
     </Style>
     <Style Selector="Button.libraryrow:pointerover TextBlock.libraryglyph">
-      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary}" />
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Text}" />
     </Style>
     <Style Selector="Button.libraryrow TextBlock.librarychevron">
       <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Muted}" />
@@ -249,8 +249,11 @@
       <Setter Property="Margin" Value="58,0,12,0" />
       <Setter Property="Background" Value="{DynamicResource Brush.Divider}" />
     </Style>
+    <Style Selector="Button.inlineaction.danger:pointerover /template/ Border#PART_Root">
+      <Setter Property="Background" Value="{DynamicResource Brush.Danger.Surface}" />
+    </Style>
     <Style Selector="Button.inlineaction.danger:pointerover">
-      <Setter Property="Foreground" Value="{DynamicResource Brush.Error}" />
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Danger.Foreground}" />
     </Style>
     <Style Selector="Button.outline.danger">
       <Setter Property="Foreground" Value="{DynamicResource Brush.Danger.Foreground}" />

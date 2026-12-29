@@ -252,7 +252,7 @@ public sealed partial class ComposerViewModel : ObservableObject
         Action<string>? slidesLog = null,
         UserQuestionService? userQuestions = null,
         Action<Action>? uiDispatch = null,
-        AgentApprovalService? agentApprovals = null)
+        AgentApprovalService? agentApprovals = null, AgentMcpServer? agentMcp = null)
     {
         _chat = chat;
         _backgroundStreams = backgroundStreams;
@@ -268,7 +268,7 @@ public sealed partial class ComposerViewModel : ObservableObject
         UserQuestions = new UserQuestionCardViewModel(userQuestions, uiDispatch, agentName: () => ActiveAgent?.DisplayName ?? "MolaGPT");
         UserQuestions.StateChanged += OnUserQuestionStateChanged;
         UserQuestions.ShowConversation(_chat.ConversationId);
-        Approvals = new AgentApprovalCardViewModel(agentApprovals, uiDispatch);
+        Approvals = new AgentApprovalCardViewModel(agentApprovals, uiDispatch, chat.ConversationRepo);
         Approvals.StateChanged += OnUserQuestionStateChanged;
         Approvals.ShowConversation(_chat.ConversationId);
         _skills = skills;
@@ -278,6 +278,7 @@ public sealed partial class ComposerViewModel : ObservableObject
         // follows the transcript rather than any one property.
         _chat.Messages.CollectionChanged += (_, _) => OnPropertyChanged(nameof(IsMemoryChipVisible));
         _chat.TaskChanged += OnTaskChanged;
+        InitializeDispatch(agentMcp);
         _chat.AgentMessageQueued += OnAgentMessageQueued;
         PendingInjections.CollectionChanged += (_, _) => OnPropertyChanged(nameof(HasPendingInjections));
         _chat.RoleOptionsRequested += ApplyRoleOptions;
@@ -324,11 +325,18 @@ public sealed partial class ComposerViewModel : ObservableObject
                 OnPropertyChanged(nameof(CanChooseProject));
                 UserQuestions.ShowConversation(_chat.ConversationId);
                 Approvals.ShowConversation(_chat.ConversationId);
+                OnPropertyChanged(nameof(HasRunningDispatches));
             }
+            if (e.PropertyName == nameof(ChatViewModel.DispatchLimit)) RaiseApprovalModeChanged();
             if (e.PropertyName is nameof(ChatViewModel.RoleContext) or nameof(ChatViewModel.ConversationId)
                 or nameof(ChatViewModel.ActiveProject) or nameof(ChatViewModel.ActiveProvider) or nameof(ChatViewModel.ActiveModel))
                 RaiseAgentStateChanged();
-            if (e.PropertyName is nameof(ChatViewModel.ConversationId) or nameof(ChatViewModel.ActiveProject)
+            if (e.PropertyName is nameof(ChatViewModel.WorkDirectory) or nameof(ChatViewModel.ConversationId) or nameof(ChatViewModel.ParentConversationId))
+            {
+                OnPropertyChanged(nameof(HasOwnWorktree));
+                OnPropertyChanged(nameof(SharedChildFolder));
+            }
+            if (e.PropertyName is nameof(ChatViewModel.WorkDirectory) or nameof(ChatViewModel.ConversationId) or nameof(ChatViewModel.ActiveProject)
                 or nameof(ChatViewModel.ActiveProvider) or nameof(ChatViewModel.ActiveModel)
                 or nameof(ChatViewModel.IsAtmosphereMode))
             {
@@ -831,7 +839,9 @@ public sealed partial class ComposerViewModel : ObservableObject
         SubjectProvider?.Kind == ProviderKind.MolaGptProxy || SubjectModel?.SupportsToolCalling == true;
     public bool IsPythonToolVisible => CanUseByokPythonTool;
     /// <summary>The conversation's own mode on an external agent, the app's otherwise.</summary>
-    public ToolPermissionMode ApprovalMode => AgentState?.ApprovalMode ?? AppApprovalMode;
+    public ToolPermissionMode ApprovalMode => AgentDispatch.Limit(
+        _subject is { } stored ? stored.RoleContext.Agent?.ApprovalMode ?? AppApprovalMode : AgentState?.ApprovalMode ?? AppApprovalMode,
+        _subject is { } other ? DispatchCeiling(other.Row) : _chat.DispatchLimit);
     public ToolPermissionMode AppApprovalMode => _approvalMode?.Mode ?? ApprovalModeState.Default;
     public bool IsApprovalModeManual => ApprovalMode == ToolPermissionMode.Approval;
     public bool IsApprovalModeAuto => ApprovalMode == ToolPermissionMode.AutoReview;
@@ -861,7 +871,9 @@ public sealed partial class ComposerViewModel : ObservableObject
 
     /// <summary>Automatic review needs a review model to hand calls to. Already being
     /// in it stays selectable, so the check mark does not turn grey.</summary>
-    public bool IsAutoReviewSelectable => !IsReviewModelMissing || IsApprovalModeAuto;
+    public bool IsAutoReviewSelectable => _chat.DispatchLimit != ToolPermissionMode.Approval
+        && (!IsReviewModelMissing || IsApprovalModeAuto);
+    public bool IsFullAccessSelectable => _chat.DispatchLimit is null or ToolPermissionMode.FullAccess;
 
     public string ApprovalModeToolTip => ShowsReviewModelWarning
         ? "未设置审批模型，需确认的操作将转为人工确认"
@@ -872,10 +884,20 @@ public sealed partial class ComposerViewModel : ObservableObject
         SubjectProvider?.Kind == ProviderKind.ExternalAgent
         || SubjectProvider?.Kind != ProviderKind.MolaGptProxy && SubjectModel?.SupportsToolCalling == true;
 
-    public ProjectItemViewModel? SubjectProject =>
-        SubjectProvider?.Kind == ProviderKind.MolaGptProxy || SubjectAtmosphere ? null
-        : _subject is { } s ? _chat.Projects?.Find(s.Row.ProjectId)
-        : _chat.ActiveProject;
+    public ProjectItemViewModel? SubjectProject
+    {
+        get
+        {
+            if (SubjectProvider?.Kind == ProviderKind.MolaGptProxy || SubjectAtmosphere) return null;
+            var project = _subject is { } s ? _chat.Projects?.Find(s.Row.ProjectId) : _chat.ActiveProject;
+            var dir = _subject is { } saved ? saved.Row.WorkDir : _chat.WorkDirectory;
+            if (dir is null || dir == project?.Path) return project;
+            return new ProjectItemViewModel(new MolaGPT.Storage.ProjectRow
+            {
+                Id = project?.Id ?? string.Empty, Name = project?.Name ?? "共享工作目录", Path = dir
+            });
+        }
+    }
 
     /// <summary>A conversation's project is settled once the conversation exists: its
     /// history is full of paths relative to that folder.</summary>
@@ -897,6 +919,7 @@ public sealed partial class ComposerViewModel : ObservableObject
     /// <summary>Full access is confirmed by the view before it gets here.</summary>
     public void SetApprovalMode(ToolPermissionMode mode)
     {
+        if (mode != AgentDispatch.Limit(mode, _chat.DispatchLimit)) return;
         if (ActiveAgent is { } agent)
         {
             SetAgentApprovalMode(_chat.ConversationId, agent, mode);
@@ -923,6 +946,7 @@ public sealed partial class ComposerViewModel : ObservableObject
         OnPropertyChanged(nameof(ReviewModelLabel));
         OnPropertyChanged(nameof(ReviewModelMissingText));
         OnPropertyChanged(nameof(IsAutoReviewSelectable));
+        OnPropertyChanged(nameof(IsFullAccessSelectable));
         OnPropertyChanged(nameof(ApprovalModeToolTip));
         OnPropertyChanged(nameof(ApprovalModeManualHint));
         OnPropertyChanged(nameof(ApprovalModeAutoHint));
@@ -1127,6 +1151,16 @@ public sealed partial class ComposerViewModel : ObservableObject
     [RelayCommand]
     public void ClearAttachments() => Attachments.Clear();
 
+    public Task ContinueReportsAsync(string parent, string taskId)
+    {
+        if (_chat.ConversationId != parent || !CanStartTurnHere || _chat.ActiveProvider is not IAgentRunProvider
+            || _chat.ActiveModel is null || Waiting(parent))
+            throw new InvalidOperationException("请先等待主对话空闲。");
+        if (!_chat.ConversationRepo!.DispatchCards(parent, "references", ids: [taskId]).Any(t => t.Report == "deferred"))
+            throw new InvalidOperationException("任务状态已更新。");
+        return SendCoreAsync("继续回报", null);
+    }
+
     [RelayCommand(CanExecute = nameof(CanSend), AllowConcurrentExecutions = true)]
     public Task SendAsync() => SendCoreAsync(directPrompt: null, onTurnStarted: null);
 
@@ -1184,7 +1218,8 @@ public sealed partial class ComposerViewModel : ObservableObject
         var isDirect = directPrompt is not null;
         if (isDirect)
         {
-            if (!CanStartTurnHere || _chat.ActiveProvider?.Kind != ProviderKind.MolaGptProxy || _chat.ActiveModel is null)
+            if (!CanStartTurnHere || _chat.ActiveModel is null
+                || (_chat.ActiveProvider?.Kind != ProviderKind.MolaGptProxy && _chat.ActiveProvider is not IAgentRunProvider))
                 return;
         }
         else if (!CanSend())
@@ -1492,7 +1527,8 @@ public sealed partial class ComposerViewModel : ObservableObject
         IsSending = false;
     }
 
-    private async Task RunStreamLoopAsync(IChatProvider provider, ChatRequest request, BackgroundStreamTask turn)
+    private async Task RunStreamLoopAsync(IChatProvider provider, ChatRequest request, BackgroundStreamTask turn,
+        IAsyncEnumerable<ChatChunk>? ongoing = null)
     {
         if (provider is MolaGptProxyProvider officialProxy)
         {
@@ -1500,6 +1536,7 @@ public sealed partial class ComposerViewModel : ObservableObject
             return;
         }
 
+        request = BindDispatch(request, turn);
         var assistant = turn.AssistantMessage;
         assistant.MarkRequestStarted();
         var projectFolder = request.Agent?.WorkingDirectory ?? LocalToolOptions.FromExtraBody(request.ExtraBody).ProjectRoot;
@@ -1512,7 +1549,7 @@ public sealed partial class ComposerViewModel : ObservableObject
         if (ReferenceEquals(_activeTask, turn)) NotifyInjectState();
         try
         {
-            await foreach (var chunk in provider.StreamChatAsync(request, ct).WithCancellation(ct))
+            await foreach (var chunk in (ongoing ?? provider.StreamChatAsync(request, ct)).WithCancellation(ct))
             {
                 if (chunk.PromptTrace is { } trace)
                     _chat.SetRolePromptTrace(turn.ConversationId, trace);
@@ -1525,6 +1562,20 @@ public sealed partial class ComposerViewModel : ObservableObject
                     assistant = await SplitAtInjectionAsync(turn, assistant, injected);
                     RememberArtifactContext(assistant, PythonArtifactMarkdownRewriter.CreateWorkspaceContext(request.ConversationId, projectFolder));
                     continue;
+                }
+                if ((turn.DispatchIds.Count > 0 || turn.IsDispatchWake) &&
+                    (chunk.DeltaText is not null || chunk.DeltaThinking is not null || chunk.Tool is not null || chunk.Subagents is not null))
+                    RecordDispatchProgress(turn.ConversationId);
+                if (chunk.Subagents?["agents"] is JsonArray children &&
+                    children.OfType<JsonObject>().Any(child => ServerSubagents.Text(child, "status") == "unknown"))
+                {
+                    turn.UnconfirmedChild = true;
+                    if (chunk.ChildResolution is { } resolution)
+                    {
+                        (turn.LateChildren ??= []).Add(resolution);
+                        _ = ResolveChildAsync(turn, assistant, ServerSubagents.Text(chunk.Subagents, "batch"),
+                            ServerSubagents.Text((JsonObject)children[0]!, "id"), resolution);
+                    }
                 }
                 if (chunk.Tool is { } tool) TrackTool(turn, tool);
                 ApplyStreamChunk(assistant, chunk, request.ConversationId);
@@ -1542,6 +1593,7 @@ public sealed partial class ComposerViewModel : ObservableObject
         }
         finally
         {
+            if (turn.Dispatch is { } dispatch) _agentMcp?.Unbind(turn.ConversationId, dispatch);
             turn.IsReadingStream = false;
             if (ReferenceEquals(_activeTask, turn)) NotifyInjectState();
             checkpointCancellation.Cancel();
@@ -1753,7 +1805,7 @@ public sealed partial class ComposerViewModel : ObservableObject
             if (SubjectProject is { } project)
             {
                 enabledTools["projectFolders"] = project.Folders;
-                enabledTools["projectId"] = project.Id;
+                if (project.Id.Length > 0) enabledTools["projectId"] = project.Id;
             }
 
             if (IsAgentWorkTurn)
@@ -2165,7 +2217,7 @@ public sealed partial class ComposerViewModel : ObservableObject
 
     private const string SystemHintDelimiter = "✝";
 
-    private string? ResolveSystemPrompt(string? rolePrompt = null, bool? userQuestionsAllowed = null)
+    private string? ResolveSystemPrompt(string? rolePrompt = null, bool? userQuestionsAllowed = null, bool automated = false)
     {
         if (SubjectProvider?.Kind == ProviderKind.MolaGptProxy)
             return null;
@@ -2193,8 +2245,9 @@ public sealed partial class ComposerViewModel : ObservableObject
         // can do, this one describes who is asking.
         var appendices = new[]
             {
-                BuildProjectInstructions(), BuildProjectMemory(), BuildMemoryHint(), BuildProjectHint(), BuildPythonEnvironmentHint(), BuildBackgroundTaskHint(),
-                BuildBrowserProtocolHint(), BuildComputerUseProtocolHint(), BuildSkillCatalogHint(),
+                BuildProjectInstructions(), BuildProjectMemory(), BuildMemoryHint(automated), BuildProjectHint(),
+                BuildPythonEnvironmentHint(), BuildBackgroundTaskHint(automated),
+                automated ? null : BuildBrowserProtocolHint(), automated ? null : BuildComputerUseProtocolHint(), BuildSkillCatalogHint(automated),
                 VisualAnswersEnabled ? VisualAnswerPrompt.Text : null,
                 IsAgentWorkTurn && _userQuestions is not null && userQuestionsAllowed != false ? UserQuestionTool.SystemHint : null
             }
@@ -2338,10 +2391,10 @@ public sealed partial class ComposerViewModel : ObservableObject
     /// Keyed on the feature switches. What changes per turn, such as the tasks
     /// still running, rides on the user message, or the prefix cache goes.
     /// </summary>
-    private string? BuildBackgroundTaskHint()
+    private string? BuildBackgroundTaskHint(bool automated)
     {
         var python = CanRunPythonInBackground;
-        var agents = CanSpawnSubagents;
+        var agents = !automated && CanSpawnSubagents;
         if (!python && !agents) return null;
 
         var entry = (python, agents) switch
@@ -2358,7 +2411,7 @@ public sealed partial class ComposerViewModel : ObservableObject
             + (python ? "预计耗时超过 13 秒的 Python 任务优先使用 run_in_background。" : string.Empty)
             + "任务运行中先推进独立工作；已有足够信息时先回答并结束本轮，结果送达后再补充。只有当前回答必须依赖任务结果时，才用 task_status 按 ID 限时等待；到期仍在运行就告知进展并结束本轮，不要连续等待。不要重复执行已委派的部分，接手前先确认或停止对应任务。\n"
             + (agents
-                ? "子 Agent 与你共享工作目录，请明确各自负责的文件。send_agent_message 交换信息，followup_agent 给同一个子 Agent 追加任务，wait_agents 等待状态变化；执行结束后仍须检查结果是否满足委派目标。<agent-message> 是子 Agent 的消息，不是用户的新要求。\n"
+                ? "同引擎小任务可用 spawn_agent。子 Agent 与你共享工作目录，请明确各自负责的文件。send_agent_message 交换信息，followup_agent 追加任务，wait_agents 等待状态变化。执行结束后仍须检查结果是否满足委派目标。\n"
                 : string.Empty)
             + "</后台任务>";
     }
@@ -2459,7 +2512,7 @@ public sealed partial class ComposerViewModel : ObservableObject
     /// on the wire this turn. Rules for a tool the model was not given are how it
     /// ends up narrating calls it never made.
     /// </summary>
-    private string? BuildMemoryHint()
+    private string? BuildMemoryHint(bool automated)
     {
         if (!MemoryAppliesHere || _memory is null) return null;
         var conversationId = SubjectConversationId;
@@ -2468,6 +2521,7 @@ public sealed partial class ComposerViewModel : ObservableObject
         if (!canWrite && !canRecall) return null;
 
         var projection = _memory.Project(conversationId);
+        if (automated) return projection.IsEmpty ? null : projection.Text;
         var rules = MolaGPT.Core.Memory.MemoryProjector.UsageRules(canWrite, canRecall, SubjectProject is not null);
         if (canWrite)
             rules += Environment.NewLine + "已有记忆主题（大类 / 主题）：" +
@@ -2476,17 +2530,35 @@ public sealed partial class ComposerViewModel : ObservableObject
         return projection.Text + Environment.NewLine + Environment.NewLine + rules;
     }
 
-    private string? BuildSkillCatalogHint()
+    private string? BuildSkillCatalogHint(bool automated)
     {
         if (_skills is null) return null;
         if (!CanUseByokPythonTool && !CanUseByokFileTools) return null;
-        var excluded = !CanUseComputer || ResolveComputerUseRuntime?.Invoke() is null
-            ? new HashSet<string>(StringComparer.OrdinalIgnoreCase) { SkillsViewModel.ComputerUseSkillName }
-            : null;
+        var excluded = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (automated) excluded.Add(SkillsViewModel.BrowserSkillName);
+        if (automated || !CanUseComputer || ResolveComputerUseRuntime?.Invoke() is null)
+            excluded.Add(SkillsViewModel.ComputerUseSkillName);
+        // list_agents supplies the collaboration skill. Listing it here would request a separate read_file.
+        foreach (var skill in CollaborationSkills())
+            if (!IsAgentWorkTurn || skill.Name == "agent-collaboration") excluded.Add(skill.Name);
         return _skills.BuildCatalogForPrompt(
             canUseReadTool: CanUseByokFileTools,
             canRunPython: CanUseByokPythonTool,
             excludeSkillNames: excluded);
+    }
+
+    [RelayCommand]
+    private void StopApproval()
+    {
+        if (Approvals.SourceConversationId is { } id && Approvals.RequestId is { } request)
+            StopApprovalTurn(id, request);
+    }
+
+    public bool StopApprovalTurn(string id, string request)
+    {
+        if (!Approvals.IsPending(id, request) || StreamFor(id) is not { } stream) return false;
+        StopStream(stream);
+        return true;
     }
 
     [RelayCommand(CanExecute = nameof(CanStop))]
@@ -2494,6 +2566,12 @@ public sealed partial class ComposerViewModel : ObservableObject
     {
         // Stopping a turn stops the background work it started as well: 停止 means
         // "no more of this", not "no more of the part I can see".
+        if (_chat.ConversationId is { } parentId) StopDispatches(parentId);
+        StopActiveStream();
+    }
+
+    private void StopActiveStream()
+    {
         if (_activeTask is { IsOfficialV2: true } officialTurn)
         {
             RequestOfficialStop(officialTurn);
@@ -2838,7 +2916,7 @@ public sealed partial class ComposerViewModel : ObservableObject
         });
     }
 
-    private bool CanStop() => IsSending;
+    private bool CanStop() => IsSending || HasRunningDispatches;
     private bool CanGenerateReply(MessageViewModel? message) =>
         message is not null
         && message.Role == ChatMessage.RoleAssistant
@@ -2911,7 +2989,7 @@ public sealed partial class ComposerViewModel : ObservableObject
             assistantMsg.ApplyToolDelta(tool);
             var executionCompleted = tool.Origin == ToolCallOrigin.Execution
                 && string.Equals(tool.Status, "completed", StringComparison.OrdinalIgnoreCase);
-            if (isCurrentConversation && tool.Name == SubagentTool.ToolName && tool.ResultPreviewJson is not null)
+            if (isCurrentConversation && tool.Name is SubagentTool.ToolName or "delegate_task" or "send_message" && tool.ResultPreviewJson is not null)
                 _chat.RefreshServerSubagents();
             if (executionCompleted && isCurrentConversation && tool.Name == TaskTools.StatusToolName)
                 _chat.ApplyTaskStates();
@@ -3237,7 +3315,11 @@ public sealed partial class ComposerViewModel : ObservableObject
             ClearAttachedTurn(turn);
             turn.Cts.Dispose();
             turn.Finish();
-            try { PublishTurnResult(turn, saved && publishNotification && !cancelled && !turn.SettledByOtherClient, failureMessage); }
+            FinishDispatchTurn(turn, cancelled, saved && failureMessage is null && turn.CompletedSuccessfully, failureMessage);
+            var notify = saved && publishNotification && !cancelled && !turn.SettledByOtherClient
+                && !(turn.Dispatch is { Child: true, Automated: true })
+                && !_dispatches.Values.Any(t => t.ParentId == turn.ConversationId && t.DeliveredAt is null);
+            try { PublishTurnResult(turn, notify, failureMessage); }
             finally
             {
                 FlushPendingInjections(turn, attached, cancelled || !saved);

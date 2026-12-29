@@ -22,6 +22,9 @@ public sealed partial class ChatViewModel
 
     partial void OnConversationIdChanged(string? value)
     {
+        WorkDirectory = ParentConversationId = ParentConversationTitle = null;
+        DispatchLimit = null;
+        RefreshDispatchCards(reset: true);
         SetRoleEvaluation(null);
         LastRolePromptTrace = null;
         OnPropertyChanged(nameof(LastRolePromptTrace));

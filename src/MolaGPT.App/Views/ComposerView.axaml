@@ -7,7 +7,7 @@
              xmlns:views="clr-namespace:MolaGPT.App.Views"
              x:Class="MolaGPT.App.Views.ComposerView"
              x:DataType="vm:ComposerViewModel"
-             Background="Transparent">
+             ClipToBounds="False" Background="Transparent">
 
   <Border Name="PART_Shell" Classes="composer" DragDrop.AllowDrop="True">
     <StackPanel>
@@ -45,7 +45,7 @@
             <Border Classes="refchip" ToolTip.Tip="{Binding ToolTip}" HorizontalAlignment="Left">
               <StackPanel Classes="inlinerow" Orientation="Horizontal" Spacing="6">
                 <TextBlock Classes="icon" Text="&#xE70F;" FontSize="11" VerticalAlignment="Center"
-                           Foreground="{DynamicResource Brush.Primary}" />
+                           Foreground="{DynamicResource Brush.Primary.Text}" />
                 <TextBlock Text="修改" FontSize="12" VerticalAlignment="Center"
                            Foreground="{DynamicResource Brush.Text.Secondary}" />
                 <TextBlock Text="{Binding Label}" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center"
@@ -98,12 +98,12 @@
           <Grid ColumnDefinitions="*,Auto" Margin="0,0,0,5">
             <StackPanel Grid.Column="0" Classes="inlinerow compact" Orientation="Horizontal" VerticalAlignment="Center">
               <TextBlock Classes="icon" Text="&#xE723;" FontSize="11" Margin="0,0,4,0"
-                         Foreground="{DynamicResource Brush.Primary}" VerticalAlignment="Center" />
+                         Foreground="{DynamicResource Brush.Primary.Text}" VerticalAlignment="Center" />
               <TextBlock FontSize="12" Foreground="{DynamicResource Brush.Text.Secondary}"
                          VerticalAlignment="Center">
                 <Run Text="已添加 " />
                 <Run Text="{Binding Attachments.Count}"
-                     Foreground="{DynamicResource Brush.Primary}" FontWeight="SemiBold" />
+                     Foreground="{DynamicResource Brush.Primary.Text}" FontWeight="SemiBold" />
                 <Run Text=" 个文件" />
               </TextBlock>
             </StackPanel>
@@ -240,7 +240,7 @@
                                 </Border>
                                 <TextBlock Grid.Column="3" Classes="icon" Text="&#xE73E;"
                                            IsVisible="{Binding IsActive}" FontSize="14"
-                                           Foreground="{DynamicResource Brush.Primary}"
+                                           Foreground="{DynamicResource Brush.Primary.Text}"
                                            Margin="8,0,0,0" VerticalAlignment="Center" />
                               </Grid>
                             </Button>
@@ -360,7 +360,8 @@
                     </Grid>
                   </Border>
 
-                  <Button Classes="modeoption" Tag="FullAccess" Click="OnPickApprovalMode">
+                  <Button Classes="modeoption" Tag="FullAccess" Click="OnPickApprovalMode"
+                          IsEnabled="{Binding IsFullAccessSelectable}">
                     <Grid ColumnDefinitions="18,10,*,Auto">
                       <TextBlock Classes="icon fullglyph" Text="&#xE7BA;" FontSize="13" Margin="0,2,0,0" />
                       <StackPanel Grid.Column="2" Spacing="1">
@@ -634,6 +635,7 @@
             <Border Classes="reasoningdivider" IsVisible="{Binding IsReasoningSplit}" />
 
             <Button Name="PART_Effort" Classes="toolchip effortsegment"
+                    RenderTransform="{x:Null}"
                     IsVisible="{Binding IsReasoningEffortVisible}"
                     ToolTip.Tip="{Binding ReasoningControlToolTip}">
               <StackPanel Classes="inlinerow" Orientation="Horizontal">
@@ -650,19 +652,10 @@
                   <Border Classes="flyoutsurface effortpanel">
                     <StackPanel MinWidth="230">
                       <TextBlock Text="{Binding ReasoningControlTitle}" FontWeight="SemiBold" FontSize="13" Margin="0,0,0,8" />
-                      <ListBox ItemsSource="{Binding AvailableEffortLevels}"
-                               SelectedItem="{Binding SelectedReasoningEffort, Mode=TwoWay}"
-                               IsVisible="{Binding IsEffortComboVisible}"
-                               Classes="chiplist">
-                        <ListBox.ItemsPanel>
-                          <ItemsPanelTemplate><WrapPanel Orientation="Horizontal" /></ItemsPanelTemplate>
-                        </ListBox.ItemsPanel>
-                        <ListBox.ItemTemplate>
-                          <DataTemplate>
-                            <TextBlock Text="{Binding Converter={x:Static views:EffortLabelConverter.Instance}}" />
-                          </DataTemplate>
-                        </ListBox.ItemTemplate>
-                      </ListBox>
+                      <views:ReasoningEffortSlider Name="PART_EffortSlider"
+                                                   Levels="{Binding AvailableEffortLevels}"
+                                                   SelectedLevel="{Binding SelectedReasoningEffort, Mode=TwoWay}"
+                                                   IsVisible="{Binding IsEffortComboVisible}" />
                       <StackPanel IsVisible="{Binding IsBudgetSliderVisible}">
                         <Grid ColumnDefinitions="*,Auto" Margin="0,0,0,4">
                           <TextBlock Text="Token Budget" Classes="muted" FontSize="12" />
@@ -753,7 +746,7 @@
                                 </StackPanel>
                                 <TextBlock Grid.Column="1" Classes="icon" Text="&#xE73E;" FontSize="12"
                                            Margin="8,0,0,0" VerticalAlignment="Center"
-                                           Foreground="{DynamicResource Brush.Primary.Hover}" IsVisible="{Binding IsSelected}" />
+                                           Foreground="{DynamicResource Brush.Primary.Text}" IsVisible="{Binding IsSelected}" />
                               </Grid>
                             </Button>
                           </DataTemplate>
@@ -1158,34 +1151,29 @@
                 <Binding Path="!Voice.IsActive" FallbackValue="True" />
               </MultiBinding>
             </Button.IsVisible>
-            <TextBlock Classes="icon" Text="&#xE724;" FontSize="14"
-                       Foreground="{DynamicResource Brush.Text.OnPrimary}" />
+            <TextBlock Classes="icon" Text="&#xE724;" FontSize="14" />
           </Button>
           <Button Name="PART_VoiceSend"
                   Classes="send"
                   Command="{Binding Voice.SendNowCommand}"
                   IsVisible="{Binding Voice.CanSendNow, FallbackValue=False}"
                   ToolTip.Tip="结束录音并发送">
-            <TextBlock Classes="icon" Text="&#xE724;" FontSize="14"
-                       Foreground="{DynamicResource Brush.Text.OnPrimary}" />
+            <TextBlock Classes="icon" Text="&#xE724;" FontSize="14" />
           </Button>
           <Button Name="PART_Stop"
                   Classes="send stop"
                   Command="{Binding StopCommand}"
                   IsVisible="{Binding IsSending}"
                   ToolTip.Tip="停止">
-            <TextBlock Classes="icon" Text="&#xE71A;" FontSize="14"
-                       Foreground="{DynamicResource Brush.Text.OnPrimary}" />
+            <TextBlock Classes="icon" Text="&#xE71A;" FontSize="14" />
           </Button>
         </Panel>
         <Button Name="PART_Inject" Classes="send" Command="{Binding SendDuringTaskCommand}"
                 IsVisible="{Binding ShowRunningSend}" IsEnabled="{Binding !Voice.IsActive, FallbackValue=True}"
                 AutomationProperties.Name="{Binding DefaultInjectionLabel}" ToolTip.Tip="{Binding DefaultInjectionTooltip}">
           <Panel>
-            <TextBlock Classes="icon" Text="&#xE724;" FontSize="14" IsVisible="{Binding !QueueDuringTaskByDefault}"
-                       Foreground="{DynamicResource Brush.Text.OnPrimary}" />
-            <TextBlock Classes="icon" Text="&#xE823;" FontSize="15" IsVisible="{Binding QueueDuringTaskByDefault}"
-                       Foreground="{DynamicResource Brush.Text.OnPrimary}" />
+            <TextBlock Classes="icon" Text="&#xE724;" FontSize="14" IsVisible="{Binding !QueueDuringTaskByDefault}" />
+            <TextBlock Classes="icon" Text="&#xE823;" FontSize="15" IsVisible="{Binding QueueDuringTaskByDefault}" />
           </Panel>
           <Button.ContextFlyout>
             <MenuFlyout Placement="TopEdgeAlignedRight">
@@ -1254,7 +1242,7 @@
       <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Primary}" />
     </Style>
     <Style Selector="Button.engine.mola /template/ Border#PART_Root">
-      <Setter Property="Background" Value="{DynamicResource Brush.Bg.Tertiary}" />
+      <Setter Property="Background" Value="{DynamicResource Brush.Segment.Active}" />
       <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
     </Style>
     <Style Selector="Button.engine.codex /template/ Border#PART_Root">
@@ -1265,9 +1253,16 @@
       <Setter Property="Background" Value="#17E78254" />
       <Setter Property="BorderBrush" Value="#40DB875D" />
     </Style>
-    <!-- A toolchip whose color tells the approval mode. -->
+    <!-- A toolchip whose color tells the approval mode: neutral manual, calm info blue auto, amber full access. -->
+    <Style Selector="Button.modechip.auto /template/ Border#PART_Root">
+      <Setter Property="Background" Value="{DynamicResource Brush.Info.Surface}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource Brush.Info.Border}" />
+    </Style>
     <Style Selector="Button.modechip.auto">
-      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Hover}" />
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Info.Foreground}" />
+    </Style>
+    <Style Selector="Button.modechip.auto TextBlock.modeglyph">
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Info}" />
     </Style>
     <Style Selector="Button.modechip.full /template/ Border#PART_Root">
       <Setter Property="Background" Value="{DynamicResource Brush.Warning.Surface}" />
@@ -1280,8 +1275,11 @@
       <Setter Property="Foreground" Value="{DynamicResource Brush.Warning}" />
     </Style>
 
-    <Style Selector="Button.modeoption TextBlock.autoglyph, Button.modeoption TextBlock.modecheck">
-      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Hover}" />
+    <Style Selector="Button.modeoption TextBlock.autoglyph">
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Info}" />
+    </Style>
+    <Style Selector="Button.modeoption TextBlock.modecheck">
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Text}" />
     </Style>
     <Style Selector="Button.modeoption TextBlock.fullglyph">
       <Setter Property="Foreground" Value="{DynamicResource Brush.Warning}" />
@@ -1303,9 +1301,10 @@
       <Setter Property="Foreground" Value="{DynamicResource Brush.Warning.Foreground}" />
     </Style>
     <Style Selector="Border.composer">
-      <Setter Property="Background" Value="{DynamicResource Brush.Bg.Elevated}" />
-      <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border.Strong}" />
-      <Setter Property="BorderThickness" Value="1.5" />
+      <Setter Property="Background" Value="{DynamicResource Brush.Composer.Background}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource Brush.Composer.Border}" />
+      <Setter Property="BorderThickness" Value="{DynamicResource Thickness.Composer.Border}" />
+      <Setter Property="BoxShadow" Value="{DynamicResource Shadow.Composer}" />
       <Setter Property="CornerRadius" Value="{DynamicResource Radius.Xl}" />
       <Setter Property="Padding" Value="14,10" />
       <Setter Property="Transitions">
@@ -1317,11 +1316,18 @@
     <!-- "brand-tinted border while typing, so the active input surface reads at
          a glance" — the original's IsKeyboardFocusWithin trigger. -->
     <Style Selector="Border.composer:focus-within">
-      <Setter Property="BorderBrush" Value="{DynamicResource Brush.Primary.Border}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource Brush.Composer.Focus}" />
+    </Style>
+
+    <Style Selector="Button.send TextBlock.icon">
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Text.OnPrimary}" />
+    </Style>
+    <Style Selector="Button.send:disabled TextBlock.icon">
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Composer.DisabledIcon}" />
     </Style>
 
     <Style Selector="Border.attachstrip">
-      <Setter Property="Background" Value="{DynamicResource Brush.Bg.Tertiary}" />
+      <Setter Property="Background" Value="{DynamicResource Brush.Bg.Secondary}" />
       <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
       <Setter Property="BorderThickness" Value="1" />
       <Setter Property="CornerRadius" Value="{DynamicResource Radius.Sm}" />
@@ -1329,7 +1335,7 @@
       <Setter Property="Margin" Value="0,0,0,6" />
     </Style>
     <Style Selector="Border.attachchip">
-      <Setter Property="Background" Value="{DynamicResource Brush.Bg.Secondary}" />
+      <Setter Property="Background" Value="{DynamicResource Brush.Bg.Control}" />
       <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
       <Setter Property="BorderThickness" Value="1" />
       <Setter Property="CornerRadius" Value="{DynamicResource Radius.Sm}" />
@@ -1414,7 +1420,7 @@
       <Setter Property="BorderBrush" Value="{DynamicResource Brush.Primary.Border}" />
     </Style>
     <Style Selector="Button.voicechip.accent">
-      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Hover}" />
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Text}" />
     </Style>
     <Style Selector="Button.voicechip.accent:pointerover /template/ Border#PART_Root">
       <Setter Property="Background" Value="{DynamicResource Brush.Primary.Soft}" />
@@ -1446,7 +1452,7 @@
       <Setter Property="VerticalAlignment" Value="Center" />
       <Setter Property="FontSize" Value="12" />
       <Setter Property="FontWeight" Value="Medium" />
-      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Hover}" />
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Text}" />
     </Style>
     <Style Selector="TextBlock.voicestatus">
       <Setter Property="VerticalAlignment" Value="Center" />
@@ -1473,7 +1479,7 @@
     </Style>
 
     <Style Selector="TextBlock.inputmode">
-      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary}" />
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Text}" />
     </Style>
     <Style Selector="TextBlock.inputmode.queued">
       <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Secondary}" />
@@ -1563,13 +1569,13 @@
       <Setter Property="CornerRadius" Value="0" />
     </Style>
     <Style Selector="Border.reasoningpill.on :is(Button).toolchip">
-      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Hover}" />
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Text}" />
     </Style>
     <Style Selector="StackPanel.slideslabel">
       <Setter Property="Margin" Value="10,0,9,0" />
     </Style>
     <Style Selector="StackPanel.slideslabel > TextBlock">
-      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Hover}" />
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Text}" />
       <Setter Property="FontSize" Value="12" />
       <Setter Property="FontWeight" Value="Medium" />
     </Style>
@@ -1608,7 +1614,7 @@
     </Style>
 
     <Style Selector="Border.imageoptions">
-      <Setter Property="Background" Value="{DynamicResource Brush.Bg.Tertiary}" />
+      <Setter Property="Background" Value="{DynamicResource Brush.Bg.Secondary}" />
       <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
       <Setter Property="BorderThickness" Value="1" />
       <Setter Property="CornerRadius" Value="{DynamicResource Radius.Sm}" />
@@ -1626,17 +1632,17 @@
       <Setter Property="Margin" Value="0,0,5,4" />
       <Setter Property="Padding" Value="10,4" />
       <Setter Property="CornerRadius" Value="{DynamicResource Radius.Md}" />
-      <Setter Property="Background" Value="{DynamicResource Brush.Bg.Elevated}" />
+      <Setter Property="Background" Value="{DynamicResource Brush.Bg.Control}" />
       <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
       <Setter Property="BorderThickness" Value="1" />
       <Setter Property="FontSize" Value="12" />
     </Style>
     <Style Selector="ListBox.chiplist ListBoxItem:selected /template/ Border#PART_Root">
       <Setter Property="Background" Value="{DynamicResource Brush.Primary.Soft}" />
-      <Setter Property="BorderBrush" Value="{DynamicResource Brush.Primary}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource Brush.Primary.Border}" />
     </Style>
     <Style Selector="ListBox.chiplist ListBoxItem:selected">
-      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary}" />
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Text}" />
       <Setter Property="FontWeight" Value="SemiBold" />
     </Style>
 

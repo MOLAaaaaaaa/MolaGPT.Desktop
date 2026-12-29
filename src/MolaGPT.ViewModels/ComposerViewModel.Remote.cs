@@ -45,6 +45,22 @@ public sealed partial class ComposerViewModel
     /// reads the composer while it is set.</summary>
     private StoredConversation? _subject;
 
+    // Desktop-local opt-ins. No remote operation can change these flags.
+    private volatile bool _remoteCodex;
+    private volatile bool _remoteClaude;
+    public void SetRemoteAgentAccess(bool codex, bool claude)
+    {
+        _remoteCodex = codex;
+        _remoteClaude = claude;
+    }
+
+    public bool RemoteProviderAllowed(string? id) => id switch
+    {
+        ExternalAgents.CodexProviderId => _remoteCodex,
+        ExternalAgents.ClaudeCodeProviderId => _remoteClaude,
+        _ => true
+    };
+
     private IChatProvider? SubjectProvider => _subject is { } s ? s.Provider : _chat.ActiveProvider;
     private ProviderModel? SubjectModel => _subject is { } s ? s.Model : _chat.ActiveModel;
     private PersonaItemViewModel? SubjectPersona => _subject is { } s ? s.Persona : _chat.ActivePersona;
@@ -68,21 +84,30 @@ public sealed partial class ComposerViewModel
 
     /// <summary>Stop the turn running in <paramref name="conversationId"/>, and the
     /// background work it started, as 停止 does for the conversation on screen.</summary>
-    public bool StopConversation(string conversationId)
+    public bool StopConversation(string conversationId) => StopConversation(conversationId, remote: false);
+
+    public bool StopConversation(string conversationId, bool remote)
     {
-        if (StreamFor(conversationId) is not { } stream) return false;
+        var stopped = StopDispatches(conversationId, remote);
+        if (StreamFor(conversationId) is not { } stream) return stopped;
+        StopStream(stream);
+        return true;
+    }
+
+    private void StopStream(BackgroundStreamTask stream)
+    {
         if (ReferenceEquals(stream, _activeTask))
         {
-            Stop();
-            return true;
+            StopActiveStream();
+            return;
         }
+        var conversationId = stream.ConversationId;
         if (stream.SessionId is { } turn)
         {
             _userQuestions?.CancelConversation(conversationId, turn);
             _chat.Tasks?.StopTurn(conversationId, turn);
         }
         stream.Cts.Cancel();
-        return true;
     }
 
     public void StopAccountTurns()
@@ -129,7 +154,7 @@ public sealed partial class ComposerViewModel
     /// once the answer is in, as for a conversation started on the desktop.</param>
     private RemoteSendOutcome SendFromRemote(
         string conversationId, string text, IReadOnlyList<Attachment>? attachments, bool firstTurn,
-        bool userQuestionsV1, bool followUp = false)
+        bool userQuestionsV1, bool followUp = false, bool agentInput = false, string? dispatchId = null)
     {
         text = text.Trim();
         attachments ??= [];
@@ -145,6 +170,11 @@ public sealed partial class ComposerViewModel
                 throw new RemoteSendRefusedException("busy", "当前轮次尚未结束，请稍后重试");
             if (attachments.Count > 0)
                 throw new RemoteSendRefusedException("busy", "正在回答，附件请在回答结束后发送");
+            if (!agentInput)
+            {
+                ResetAutomaticBudget(conversationId);
+                _remoteSources.Add(conversationId);
+            }
             return EnqueueFromRemote(running, text, followUp);
         }
 
@@ -156,6 +186,8 @@ public sealed partial class ComposerViewModel
         if (attached && IsSending)
             throw new RemoteSendRefusedException("busy", "正在发送消息，请稍后重试");
         var provider = attached ? _chat.ActiveProvider : stored.Provider;
+        if (!agentInput && !RemoteProviderAllowed(provider?.Id))
+            throw new RemoteSendRefusedException("agent_disabled", "请先在电脑端授权此 Agent 的远程控制");
         if (provider is not IAgentRunProvider)
             throw new RemoteSendRefusedException("unsupported", "此对话不支持手机端操作");
         if (attached ? _chat.IsAtmosphereMode : stored.IsAtmosphereMode)
@@ -176,8 +208,8 @@ public sealed partial class ComposerViewModel
             copyImages = ForSubject(stored, attached, () => CanUseByokPythonTool || CanUseByokFileTools);
         }
 
-        var template = BuildRemoteTemplate(stored, attached, userQuestionsV1);
-        return StartRemoteTurn(conversationId, text, attachments, copyImages, template, stored, attached, firstTurn);
+        var template = BuildRemoteTemplate(stored, attached, userQuestionsV1, agentInput);
+        return StartRemoteTurn(conversationId, text, attachments, copyImages, template, stored, attached, firstTurn, agentInput, dispatchId);
     }
 
     /// <summary>
@@ -202,7 +234,7 @@ public sealed partial class ComposerViewModel
     {
         if (_chat.ConversationExists(conversationId))
             throw new RemoteSendRefusedException("conflict", "对话已存在");
-        var draft = _chat.DraftConversation(conversationId, providerId, modelId, personaId)
+        var draft = _chat.DraftConversation(conversationId, providerId, modelId, personaId, providerAllowed: RemoteProviderAllowed)
                     ?? throw new RemoteSendRefusedException("not_found", "模型不可用");
         if (draft.IsAtmosphereMode)
             throw new RemoteSendRefusedException("read_only", "角色扮演对话仅支持在电脑端开始");
@@ -256,7 +288,7 @@ public sealed partial class ComposerViewModel
 
     /// <summary>The request the conversation's next turn is sent with. On screen
     /// the live state is the truth; elsewhere, what the conversation stored.</summary>
-    private TurnTemplate BuildRemoteTemplate(StoredConversation stored, bool attached, bool userQuestionsV1)
+    private TurnTemplate BuildRemoteTemplate(StoredConversation stored, bool attached, bool userQuestionsV1, bool agentInput = false)
     {
         _subject = attached ? null : stored;
         try
@@ -276,7 +308,7 @@ public sealed partial class ComposerViewModel
                     });
             }
             var messages = new List<ChatMessage>();
-            if (ResolveSystemPrompt(userQuestionsAllowed: userQuestionsV1) is { Length: > 0 } systemPrompt)
+            if (ResolveSystemPrompt(userQuestionsAllowed: userQuestionsV1, automated: agentInput) is { Length: > 0 } systemPrompt)
                 messages.Add(new ChatMessage(ChatMessage.RoleSystem, systemPrompt));
 
             var thinking = attached
@@ -413,7 +445,7 @@ public sealed partial class ComposerViewModel
         TurnTemplate template,
         StoredConversation stored,
         bool attached,
-        bool firstTurn)
+        bool firstTurn, bool agentInput, string? dispatchId)
     {
         // Pi keeps its own copy of the conversation. When the desktop's copy was
         // edited since, or Pi has none, the turn carries the history over.
@@ -439,13 +471,45 @@ public sealed partial class ComposerViewModel
         var outgoing = AppendTaskSummary(conversationId, text, summarizedTasks, agentMessages);
         var completion = RunRemoteTurnAsync(
             conversationId, user, outgoing, attachments, copyImages, template, seed, context.HistoryRevision,
-            summarizedTasks, agentMessages, attached, firstTurn);
+            summarizedTasks, agentMessages, attached, firstTurn, agentInput: agentInput, dispatchId: dispatchId);
         return new RemoteSendOutcome(RemoteSendStatus.Started, user.MessageId, completion);
+    }
+
+    public async void ReceiveAgentReply(ExternalAgentReply reply)
+    {
+        var id = reply.ConversationId;
+        var accepted = false;
+        try
+        {
+            if (StreamFor(id) is { } previous) await previous.Completion;
+            if (_chat.ReadStoredConversation(id) is not { Provider: ExternalAgentProvider } stored ||
+                _automaticTurns.GetValueOrDefault(id) >= 20 || IsConversationBusy(id))
+                return;
+            _automaticTurns[id] = _automaticTurns.GetValueOrDefault(id) + 1;
+            var attached = _chat.ConversationId == id;
+            var template = BuildRemoteTemplate(stored, attached, true);
+            accepted = true;
+            await RunRemoteTurnAsync(id, null, "", [], false, template, null, null, [], [],
+                attached, false, agentInput: true, ongoing: reply);
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Trace.TraceError("Claude background reply: {0}", ex.Message);
+        }
+        finally
+        {
+            if (!accepted)
+            {
+                reply.Stop.Cancel();
+                await reply.Completion;
+                reply.Stop.Dispose();
+            }
+        }
     }
 
     private async Task RunRemoteTurnAsync(
         string conversationId,
-        MessageViewModel user,
+        MessageViewModel? user,
         string outgoing,
         IReadOnlyList<Attachment> attachments,
         bool copyImages,
@@ -455,7 +519,7 @@ public sealed partial class ComposerViewModel
         List<AgentTask> summarizedTasks,
         List<AgentMessage> agentMessages,
         bool attached,
-        bool firstTurn, MessageViewModel? retry = null)
+        bool firstTurn, MessageViewModel? retry = null, bool agentInput = false, ExternalAgentReply? ongoing = null, string? dispatchId = null)
     {
         using var remoteTurnLease = _activity.Acquire("chat-turn-remote");
         var labels = template.Labels;
@@ -471,7 +535,7 @@ public sealed partial class ComposerViewModel
         }
         labels.Dispose();
 
-        var cts = new CancellationTokenSource();
+        var cts = ongoing?.Stop ?? new CancellationTokenSource();
         var generationId = Guid.NewGuid().ToString("N");
         var streamContext = new BackgroundStreamTask
         {
@@ -484,12 +548,19 @@ public sealed partial class ComposerViewModel
             AssistantMessage = assistantMsg,
             Cts = cts,
             SessionId = generationId,
-            IsRemoteTurn = true,
+            IsRemoteTurn = !agentInput,
+            AgentInput = agentInput,
+            DispatchStartMessage = dispatchId is null ? null : user?.MessageId,
             IsRegeneration = retry is not null,
             RunKind = retry is null ? "turn" : "retry",
             IsDetached = !attached,
             GenerateTitleOnCompletion = firstTurn
         };
+        if (dispatchId is not null)
+        {
+            streamContext.DispatchIds.Add(dispatchId);
+            _chat.ConversationRepo!.StartDispatch(dispatchId, streamContext.DispatchStartMessage!);
+        }
 
         if (attached)
         {
@@ -505,6 +576,11 @@ public sealed partial class ComposerViewModel
         string? failureMessage = null;
         try
         {
+            if (ongoing is not null)
+            {
+                await RunStreamLoopAsync(template.Provider, template.Request, streamContext, ongoing.Chunks);
+                return;
+            }
             if (retry is not null)
             {
                 var requestForRetry = template.Request with
@@ -516,7 +592,7 @@ public sealed partial class ComposerViewModel
                 return;
             }
             var prepared = await PrepareRemoteAttachmentsAsync(
-                conversationId, user, assistantMsg, attachments, copyImages, attached, cts.Token);
+                conversationId, user!, assistantMsg, attachments, copyImages, attached, cts.Token);
             var requestAttachments = BuildRequestAttachments(template.Provider, template.Model, prepared);
 
             var messages = template.Request.Messages.ToList();
@@ -557,8 +633,8 @@ public sealed partial class ComposerViewModel
             _inflightAgentMessages.ExceptWith(agentMessages);
             // The phone that asked for this turn is told it finished; a desktop
             // notification on top of that would announce it twice.
-            await CompleteStreamContextAsync(streamContext, publishNotification: false, failureMessage, wasCancelled);
-            if (!wasCancelled) _consolidator?.NoteTurnFinished();
+            await CompleteStreamContextAsync(streamContext, publishNotification: agentInput && (user is null || IsDispatchNotice(user.FullContent)), failureMessage, wasCancelled);
+            if (!wasCancelled && !agentInput) _consolidator?.NoteTurnFinished();
         }
     }
 
@@ -622,7 +698,7 @@ public sealed partial class ComposerViewModel
     /// role-play one.
     /// </summary>
     public RemoteConversationSettings? DescribeNewRemoteConversation(string? providerId, string? modelId, string? personaId) =>
-        _chat.DraftConversation(string.Empty, providerId, modelId, personaId) is { IsAtmosphereMode: false } draft
+        _chat.DraftConversation(string.Empty, providerId, modelId, personaId, providerAllowed: RemoteProviderAllowed) is { IsAtmosphereMode: false } draft
             ? DescribeStored(draft, attached: false)
             : null;
 
@@ -644,6 +720,7 @@ public sealed partial class ComposerViewModel
                       ?? Merged(persona?.DefaultEnableNetwork, persona?.DefaultEnableWebFetch)
                       ?? true;
         var rules = ForSubject(stored, attached, SubjectAttachmentRules);
+        var ceiling = DispatchCeiling(stored.Row);
         return new RemoteConversationSettings(
             provider, model,
             NetworkAvailable: model.SupportsToolCalling,
@@ -654,7 +731,8 @@ public sealed partial class ComposerViewModel
             Effort: levels.Contains(r.Effort) ? r.Effort : levels.FirstOrDefault(),
             AcceptsImages: rules.Images,
             AcceptsOpaqueFiles: rules.OpaqueFiles,
-            AgentApproval: provider is ExternalAgentProvider ? context.Agent?.ApprovalMode ?? default : null,
+            AgentApproval: provider is ExternalAgentProvider ? AgentDispatch.Limit(context.Agent?.ApprovalMode ?? default, ceiling) : null,
+            Ceiling: ceiling,
             Plan: context.Agent?.PlanMode == true,
             CanBranch: context.Agent?.SessionId is not null);
     }
@@ -663,17 +741,20 @@ public sealed partial class ComposerViewModel
     /// conversation it is drafting when that is null.</summary>
     public IReadOnlyList<(IChatProvider Provider, ProviderModel Model)> RemoteModelChoices(string? conversationId) =>
         _chat.AgentModels()
+            .Where(choice => RemoteProviderAllowed(choice.Provider.Id))
             .Where(choice => choice.Provider is PiWorkProvider or ExternalAgentProvider { Status.Availability: ExternalAgentAvailability.Ready })
             .Where(choice => conversationId is null || _chat.CanContinueWith(conversationId, choice.Provider))
             .ToList();
 
     /// <summary>Change the approval mode a conversation's external agent runs under,
     /// also for the turn it is running.</summary>
-    public void SetAgentApprovalFromRemote(string conversationId, ToolPermissionMode mode)
+    public ToolPermissionMode SetAgentApprovalFromRemote(string conversationId, ToolPermissionMode mode)
     {
-        if (_chat.ReadStoredConversation(conversationId)?.Provider is not ExternalAgentProvider agent)
+        if (_chat.ReadStoredConversation(conversationId) is not { Provider: ExternalAgentProvider agent } stored)
             throw new RemoteSendRefusedException("not_found", "对话不存在或 Agent 不可用");
+        mode = AgentDispatch.Limit(mode, DispatchCeiling(stored.Row));
         SetAgentApprovalMode(conversationId, agent, mode);
+        return mode;
     }
 
     private static void StoreEffort(IChatProvider provider, ConversationRoleContext context, string effort)
@@ -757,4 +838,4 @@ public sealed record RemoteConversationSettings(
     string? Effort,
     bool AcceptsImages,
     bool AcceptsOpaqueFiles,
-    ToolPermissionMode? AgentApproval = null, bool Plan = false, bool CanBranch = false);
+    ToolPermissionMode? AgentApproval = null, bool Plan = false, bool CanBranch = false, ToolPermissionMode? Ceiling = null);

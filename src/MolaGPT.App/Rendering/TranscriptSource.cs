@@ -552,7 +552,7 @@ public sealed class TranscriptSource : ObservableCollection<TranscriptRow>, IDis
         {
             FlushProcess(hasFollowingBody: true);
             precedingRun = null;
-            if (rows[^1] is SubagentRow previous)
+            if (rows[^1] is SubagentRow previous && previous.Agents[0].ConversationId is null && agents[0].ConversationId is null)
             {
                 agents = previous.Agents.Concat(agents).Distinct().ToArray();
                 rows.RemoveAt(rows.Count - 1);
@@ -572,6 +572,15 @@ public sealed class TranscriptSource : ObservableCollection<TranscriptRow>, IDis
             {
                 var agent = message.InlineAgents.FirstOrDefault(a => a.ToolId == tool.Id).Agent;
                 if (agent is null) QueueTools([tool]);
+                else if (agent.ConversationId is not null)
+                {
+                    if (placed.Add(agent.Id))
+                    {
+                        var group = message.InlineAgents.Select(a => a.Agent).Where(a => a.ConversationId is not null).Distinct().ToArray();
+                        foreach (var item in group) placed.Add(item.Id);
+                        AddAgents(tool.Id, group);
+                    }
+                }
                 else if (placed.Add(agent.Id)) AddAgents(tool.Id, [agent]);
             }
         }

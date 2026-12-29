@@ -168,7 +168,7 @@ internal sealed class StatCard : Border
     internal static string ToneKey(StatTone tone) => tone switch
     {
         StatTone.Good => "Brush.Success",
-        StatTone.Bad => "Brush.Danger.Foreground",
+        StatTone.Bad => "Brush.Error",
         _ => "Brush.Text.Secondary",
     };
 }
@@ -248,7 +248,7 @@ internal sealed class Sparkline : Control
         {
             var guide = VisualTheme.Brush(this, "Brush.Border", Brushes.LightGray);
             context.DrawLine(new Pen(guide, 1), new Point(X(h), 0), new Point(X(h), height));
-            var halo = VisualTheme.Brush(this, "Brush.Bg.Primary", Brushes.White);
+            var halo = VisualTheme.Brush(this, "Brush.Bg.Tertiary", Brushes.White);
             context.DrawEllipse(stroke, new Pen(halo, 1.5), new Point(X(h), Y(_values[h])), 3.2, 3.2);
         }
         else

@@ -62,7 +62,7 @@ public sealed partial class ChatViewModel : ObservableObject
     {
         var scanned = string.IsNullOrEmpty(ConversationId) || ActiveProvider?.Kind == ProviderKind.MolaGptProxy
             ? Array.Empty<MolaGPT.Core.Chat.Tools.PythonExecution.WorkspaceArtifact>()
-            : MolaGPT.Core.Chat.Tools.PythonExecution.WorkspaceArtifactScanner.Scan(ConversationId, ActiveProject?.Path);
+            : MolaGPT.Core.Chat.Tools.PythonExecution.WorkspaceArtifactScanner.Scan(ConversationId, WorkDirectory ?? ActiveProject?.Path);
 
         var hasNewFiles = ArtifactWorkspace.SetPhysical(scanned);
         ArtifactsRefreshed?.Invoke(this, autoOpenNewFiles && hasNewFiles);
@@ -101,12 +101,20 @@ public sealed partial class ChatViewModel : ObservableObject
     /// conversation in <c>conversations.project_id</c> and fixed from then on.
     /// </summary>
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(ActiveProject))]
+    [NotifyPropertyChangedFor(nameof(ActiveProject), nameof(WorkingFolders))]
     private string? _activeProjectId;
 
     public ProjectListViewModel? Projects { get; set; }
 
     public ProjectItemViewModel? ActiveProject => Projects?.Find(ActiveProjectId);
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(WorkingFolders))]
+    private string? _workDirectory;
+    public IReadOnlyList<string> WorkingFolders => WorkDirectory is { } dir && dir != ActiveProject?.Path
+        ? [dir] : ActiveProject?.Folders ?? [];
+    [ObservableProperty] private string? _parentConversationId;
+    [ObservableProperty] private string? _parentConversationTitle;
+    [ObservableProperty] private Core.Chat.Tools.ToolPermissionMode? _dispatchLimit;
 
     /// <summary>
     /// Persona bound to the current conversation, or null if none.
@@ -689,7 +697,7 @@ public sealed partial class ChatViewModel : ObservableObject
 
                 var spend = new ConversationSpendCalculator.Accumulator();
                 var messages = PrepareMessageSnapshot(activeRows, conversationId, spend, StreamRunRepo,
-                    Projects?.Find(conversation?.ProjectId)?.Path);
+                    conversation?.WorkDir ?? Projects?.Find(conversation?.ProjectId)?.Path);
                 ApplyBranchMetadata(messages, allRows);
                 foreach (var row in allRows)
                     if (!activeIds.Contains(row.Id)) spend.Add(row.Meta);
@@ -745,6 +753,10 @@ public sealed partial class ChatViewModel : ObservableObject
             ActiveProjectId = conversationRow?.ProjectId;
         }
 
+        WorkDirectory = conversationRow?.WorkDir;
+        ParentConversationId = conversationRow?.ParentId;
+        DispatchLimit = conversationRow?.CreationLimit;
+        ParentConversationTitle = ParentConversationId is { } parent ? _conversationRepo?.Get(parent)?.Title : null;
         if (conversationRow is { } row2)
         {
             ConversationTitle = string.IsNullOrWhiteSpace(row2.Title) ? "新对话" : row2.Title;
@@ -769,6 +781,7 @@ public sealed partial class ChatViewModel : ObservableObject
         // Surface any artifacts already sitting in this conversation's
         // working directory (from earlier python runs / uploads).
         RefreshArtifacts();
+        RefreshDispatchCards();
         RefreshConversationTasks();
         if (ActiveProvider is ExternalAgentProvider && ConversationId is { } loadedId && GetExternalThread(loadedId) is { } thread)
             _ = RestoreExternalChildrenAsync(thread, navigation);
@@ -1222,6 +1235,7 @@ public sealed partial class ChatViewModel : ObservableObject
         _pendingOlderMessages.RemoveRange(start, take);
 
         ApplyTaskStates();
+        RefreshDispatchCards();
         OnPropertyChanged(nameof(HasOlderMessages));
         return take;
     }

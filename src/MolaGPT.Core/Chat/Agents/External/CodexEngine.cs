@@ -44,7 +44,9 @@ internal sealed class CodexEngine : IExternalAgentEngine
         public readonly List<UserQuestion> Questions = [];
         public CancellationToken QuestionToken => questionToken;
         public readonly List<Task<JsonArray>> Replies = [];
-        public readonly Dictionary<string, string> ChildTools = new();
+        public readonly ConcurrentDictionary<string, string> ChildTools = new();
+        public readonly ConcurrentDictionary<string, string> ChildLabels = new();
+        public readonly ConcurrentDictionary<string, string> RunningChildren = new();
         public string PendingEcho = "";
         public int PromptTokens, CompletionTokens, CachedTokens;
         public readonly TaskCompletionSource<JsonElement> Finished = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -174,11 +176,18 @@ internal sealed class CodexEngine : IExternalAgentEngine
             try
             {
                 finished = await RunTurnAsync(server, turn, input, thread, mode, answerId, ct).ConfigureAwait(false);
+                if (finished.Str("status") == "completed" && !turn.RunningChildren.IsEmpty)
+                    await FinishChildrenAsync(server, turn, ct).ConfigureAwait(false);
                 answerId = null;
             }
             catch
             {
                 await questions.CancelAsync().ConfigureAwait(false);
+                if (ct.IsCancellationRequested && server.IsRunning && !turn.RunningChildren.IsEmpty)
+                {
+                    using var timeout = new CancellationTokenSource(StopLimit);
+                    await FinishChildrenAsync(server, turn, timeout.Token, stop: true).ConfigureAwait(false);
+                }
                 throw;
             }
             finally
@@ -208,7 +217,15 @@ internal sealed class CodexEngine : IExternalAgentEngine
                 if (await DecidePlanAsync(run, turn, plan, ct).ConfigureAwait(false) is { } next)
                 {
                     input = reply is null ? next : new($"{reply}\n\n{next.Text}", []);
-                    if (!run.PlanMode) answerId = PlanPrefix + turn.Id;
+                    if (!run.PlanMode)
+                    {
+                        answerId = PlanPrefix + turn.Id;
+                        if (run.Options.Mcp is { } mcp)
+                        {
+                            mcp.ApprovePlan();
+                            thread = await OpenThreadAsync(server, run, thread.Id, ct).ConfigureAwait(false);
+                        }
+                    }
                     continue;
                 }
             }
@@ -222,6 +239,144 @@ internal sealed class CodexEngine : IExternalAgentEngine
             run.Injected(queued);
             input = new(queued.Text, []);
         }
+    }
+
+    // Keep the thread subscribed while a native child is still working. Normally
+    // subAgentActivity closes it. A child may also finish after the parent's result
+    // without another item on the parent, so check just its latest turn locally.
+    private static async Task FinishChildrenAsync(CodexAppServer server, Turn turn, CancellationToken ct, bool stop = false)
+    {
+        var failures = new Dictionary<string, int>();
+        var observed = new Dictionary<string, (string? Turn, int Count, long Since)>();
+        var warned = new HashSet<string>();
+        using var prompt = new ChildWaitPrompt();
+        while (!turn.RunningChildren.IsEmpty)
+        {
+            if (prompt.Child is { } asked && !turn.RunningChildren.ContainsKey(asked)) prompt.Clear();
+            foreach (var (child, toolId) in turn.RunningChildren)
+            {
+                // Bound the status request, not the lifetime of a working agent.
+                JsonElement latest = default;
+                string status;
+                try
+                {
+                    using var query = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    query.CancelAfter(StopLimit);
+                    var page = await server.CallAsync("thread/turns/list", new()
+                    {
+                        ["threadId"] = child, ["limit"] = 1
+                    }, query.Token).ConfigureAwait(false);
+                    if (page.Array("data") is not { } data || data.GetArrayLength() == 0)
+                        throw new ExternalAgentException("Codex 未返回子代理状态。");
+                    latest = data[0];
+                    status = latest.Str("status") switch
+                    {
+                        "completed" => "completed", "failed" => "failed", "interrupted" => "stopped",
+                        "inProgress" => "running", _ => throw new ExternalAgentException("Codex 子代理状态未知。")
+                    };
+                    failures.Remove(child);
+                }
+                catch (Exception ex) when (!ct.IsCancellationRequested && ex is ExternalAgentException or OperationCanceledException)
+                {
+                    System.Diagnostics.Trace.TraceWarning("Codex child status: {0}", ex.Message);
+                    if (stop) continue;
+                    failures[child] = failures.GetValueOrDefault(child) + 1;
+                    if (failures[child] < 3 && server.IsRunning) continue;
+                    status = "unknown";
+                }
+                if (status == "running")
+                {
+                    var id = latest.Str("id");
+                    var count = latest.Array("items")?.GetArrayLength() ?? 0;
+                    if (!observed.TryGetValue(child, out var last) || last.Turn != id || last.Count != count)
+                    {
+                        if (prompt.Child == child) prompt.Clear();
+                        warned.Remove(child);
+                        observed[child] = (id, count, Environment.TickCount64);
+                    }
+                    else if (!stop && turn.RunningChildren.ContainsKey(child))
+                    {
+                        var elapsed = Environment.TickCount64 - last.Since;
+                        if (elapsed >= 300_000 && warned.Add(child))
+                            turn.Run.Emit(new ChatChunk(Pending: new("等待 Codex 子代理", "最近 5 分钟没有新的进度记录。")));
+                        if (elapsed >= 900_000 && id is not null && prompt.Child is null)
+                            prompt.Ask(turn, child, ct);
+                        if (prompt.Child == child && prompt.Answered)
+                        {
+                            await prompt.ApplyAsync(server, turn, child, id!, ct).ConfigureAwait(false);
+                            observed[child] = (id, count, Environment.TickCount64);
+                        }
+                    }
+                    if (stop && turn.RunningChildren.ContainsKey(child))
+                        await server.CallAsync("turn/interrupt", new() { ["threadId"] = child, ["turnId"] = latest.Str("id") }, ct)
+                            .ConfigureAwait(false);
+                    continue;
+                }
+                if (prompt.Child == child) prompt.Clear();
+                if (!turn.RunningChildren.TryRemove(child, out _)) continue;
+                var info = new JsonObject
+                {
+                    ["id"] = child, ["tool_id"] = toolId, ["status"] = status,
+                    ["ended_at"] = (status == "unknown" ? null : latest.Long("completedAt") * 1000)
+                        ?? DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
+                };
+                turn.Run.Emit(new ChatChunk(Tool: new ToolCallDelta(toolId, AgentTools.Task, status == "stopped" ? "cancelled" : status),
+                    Subagents: new JsonObject { ["batch"] = "codex:" + turn.ThreadId, ["agents"] = new JsonArray(info) }));
+            }
+            if (stop || turn.RunningChildren.IsEmpty) return;
+            await Task.Delay(TimeSpan.FromSeconds(3), ct).ConfigureAwait(false);
+        }
+    }
+
+    // Keep polling while the question is open. A new child turn or fresh progress
+    // cancels the question before its answer can interrupt a different operation.
+    private sealed class ChildWaitPrompt : IDisposable
+    {
+        private CancellationTokenSource? _cancel;
+        private Task<UserQuestionResult>? _answer;
+        public string? Child { get; private set; }
+        public bool Answered => _answer is { IsCompleted: true };
+
+        public void Ask(Turn turn, string child, CancellationToken ct)
+        {
+            Child = child;
+            _cancel = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            var label = turn.ChildLabels.GetValueOrDefault(child, "Codex " + child[..Math.Min(8, child.Length)]);
+            _answer = turn.Run.AskAsync($"codex-wait-{Guid.NewGuid():N}",
+                [new("wait", $"子代理「{label}」已 15 分钟没有新进展。是否继续等待？", null,
+                    [new("wait", "继续等待"), new("stop", "停止该子代理")])], _cancel.Token);
+        }
+
+        public async Task ApplyAsync(CodexAppServer server, Turn turn, string child, string id, CancellationToken ct)
+        {
+            try
+            {
+                var result = await _answer!.ConfigureAwait(false);
+                if (!result.Answers.Any(a => a.Status == UserQuestionAnswerStatus.Answered && a.SelectedIds.Contains("stop"))
+                    || !turn.RunningChildren.ContainsKey(child)) return;
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                timeout.CancelAfter(StopLimit);
+                await server.CallAsync("turn/interrupt", new() { ["threadId"] = child, ["turnId"] = id }, timeout.Token)
+                    .ConfigureAwait(false);
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested &&
+                ex is ExternalAgentException or OperationCanceledException or UserQuestionPendingException)
+            {
+                turn.Run.Emit(new ChatChunk(Pending: new("正在复查子代理状态", ex.Message)));
+            }
+            finally { Clear(); }
+        }
+
+        public void Clear()
+        {
+            _cancel?.Cancel();
+            _cancel?.Dispose();
+            _cancel = null;
+            Child = null;
+            _answer = null;
+        }
+
+        public void Dispose() => Clear();
     }
 
     // Other conversations share this process. Keep the thread reserved after an
@@ -256,6 +411,18 @@ internal sealed class CodexEngine : IExternalAgentEngine
             ["sandbox"] = workspace is null ? "danger-full-access" : "workspace-write"
         };
         if (run.ModelId != ExternalAgents.DefaultModelId) parameters["model"] = run.ModelId;
+        if (run.Options.Mcp is { } mcp)
+        {
+            overrides ??= new();
+            var tools = new JsonObject();
+            foreach (var tool in mcp.Tools)
+                tools[tool] = new JsonObject { ["approval_mode"] = "approve" };
+            overrides["mcp_servers.molagpt"] = new JsonObject
+            {
+                ["url"] = mcp.Url, ["http_headers"] = mcp.Headers, ["tools"] = tools,
+                ["enabled_tools"] = JsonSerializer.SerializeToNode(mcp.Tools)
+            };
+        }
         if (overrides is not null) parameters["config"] = overrides;
 
         if (sessionId is not null)
@@ -280,7 +447,7 @@ internal sealed class CodexEngine : IExternalAgentEngine
             throw new ExternalAgentException("无法接续原会话：" + ex.Message, ex);
         }
         var threadId = opened.Obj("thread")?.Str("id") ?? throw new ExternalAgentException("Codex 没有返回会话。");
-        if (OperatingSystem.IsWindows()) _shellOverrides[threadId] = overrides;
+        _shellOverrides[threadId] = overrides;
         if (sessionId is null) run.State(new(SessionId: threadId));
         // Every turn states the effort, and stating none would drop the configured one.
         // A warm resume can report the previous model even when a new one was requested.
@@ -445,7 +612,8 @@ internal sealed class CodexEngine : IExternalAgentEngine
 
     public void Steer(ExternalAgentRun run, InjectedMessageDelta message)
     {
-        if (!run.Stopping && TurnOf(run) is { Id: not null } turn && _server is { } server) _ = SteerAsync(server, turn, message);
+        if (!run.Stopping && TurnOf(run) is { Id: not null } turn && !turn.Finished.Task.IsCompleted
+            && _server is { } server) _ = SteerAsync(server, turn, message);
         else run.TryQueue(message, steer: true);
     }
 
@@ -624,6 +792,7 @@ internal sealed class CodexEngine : IExternalAgentEngine
             case "subAgentActivity" when item.Str("agentThreadId") is { } child && child != turn.ThreadId:
                 _parents[child] = turn.ThreadId;
                 var update = ChildInfo(child, item.Str("agentPath"), item.Str("model"));
+                if (item.Str("agentPath") is not null) turn.ChildLabels[child] = update["label"]!.GetValue<string>();
                 var kind = item.Str("kind");
                 var ended = kind is "completed" or "interrupted";
                 update["status"] = kind switch { "completed" => "completed", "interrupted" => "stopped", _ => "running" };
@@ -634,6 +803,8 @@ internal sealed class CodexEngine : IExternalAgentEngine
                 if (!turn.ChildTools.TryGetValue(child, out var toolId))
                     turn.ChildTools[child] = toolId = "codex-child:" + child;
                 update["tool_id"] = toolId;
+                if (ended) turn.RunningChildren.TryRemove(child, out _);
+                else turn.RunningChildren[child] = toolId;
                 run.Emit(new ChatChunk(Tool: new ToolCallDelta(toolId, AgentTools.Task,
                     kind switch { "completed" => "completed", "interrupted" => "cancelled", _ => "running" }),
                     Subagents: new JsonObject

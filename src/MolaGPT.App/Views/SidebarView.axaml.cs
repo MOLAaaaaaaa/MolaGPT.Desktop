@@ -54,6 +54,12 @@ public partial class SidebarView : UserControl
     public event EventHandler<ProjectItemViewModel>? EditProjectRequested;
     public event EventHandler<ProjectItemViewModel>? RemoveProjectRequested;
 
+    private void OnToggleChildren(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Control { DataContext: ConversationListItem item }) _vm?.ToggleChildren(item);
+        e.Handled = true;
+    }
+
     private void OnToggleProjects(object? sender, RoutedEventArgs e)
     {
         _vm?.ToggleProjectsCommand.Execute(null);
@@ -393,7 +399,7 @@ public partial class SidebarView : UserControl
     internal static string? FolderOf(ConversationListItem item)
     {
         if (item.Group == AppMode.Chat) return null;
-        var directory = PythonExecutionTool.GetSessionDirectory(item.Id);
+        var directory = item.WorkDir ?? PythonExecutionTool.GetSessionDirectory(item.Id);
         return Directory.Exists(directory) ? directory : null;
     }
 

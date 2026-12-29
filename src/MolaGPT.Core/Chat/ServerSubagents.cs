@@ -70,9 +70,10 @@ public static partial class ServerSubagents
     public static string Text(JsonObject agent, string key) =>
         agent[key] is JsonValue value && value.TryGetValue<string>(out var text) ? text : string.Empty;
 
-    public static string Status(JsonObject agent) => Text(agent, "status") switch
+    public static string Status(JsonObject agent) => Text(agent, "state_text") is { Length: > 0 } label ? label : Text(agent, "status") switch
     {
         "running" => "运行中", "completed" => "已完成", "failed" => "失败",
+        "queued" => "排队中", "unknown" => "状态未知", "waiting" => "等待用户", "interrupted" => "已中断",
         "timeout" => "已超时", "rejected" => "未派出", "history" => "历史记录", _ => "已停止"
     };
 

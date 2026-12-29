@@ -384,7 +384,7 @@ var box=null;
 var show=function(text){try{
 if(!document.body){return;}
 if(!box){box=document.createElement('div');box.setAttribute('data-mola-error','');
-box.style.cssText='position:fixed;left:12px;right:12px;bottom:12px;z-index:2147483647;max-height:40vh;overflow:auto;padding:10px 12px;border-radius:8px;font:12px/1.5 Consolas,monospace;white-space:pre-wrap;background:#fdecec;color:#8a1c1c;border:1px solid #e8b0b0';
+box.style.cssText='position:fixed;left:12px;right:12px;bottom:12px;z-index:2147483647;max-height:40vh;overflow:auto;padding:10px 12px;border-radius:8px;font:12px/1.5 Consolas,monospace;white-space:pre-wrap;background:var(--mola-danger-bg,#fdecec);color:var(--mola-danger-fg,#8a1c1c);border:1px solid var(--mola-danger-border,#e8b0b0)';
 box.onclick=function(){box.remove();box=null;};document.body.appendChild(box);}
 box.textContent=(box.textContent?box.textContent+'\n':'')+text;}catch(e){}};
 var report=function(text){text=String(text||'未知错误');post({type:'error',message:text});show(text);};

@@ -130,6 +130,7 @@ public partial class App : Application
             foreach (var agent in _services.GetServices<ExternalAgentProvider>())
             {
                 providers.Register(agent);
+                agent.ReplyStarted += reply => Dispatcher.UIThread.Post(() => main.Composer.ReceiveAgentReply(reply));
                 // Registering again tells everyone listening that its models changed.
                 agent.Changed += changed => Dispatcher.UIThread.Post(() => providers.Register(changed));
             }
@@ -356,7 +357,6 @@ public partial class App : Application
                 if (e.PropertyName != nameof(SettingsViewModel.IsLoggedIn)) return;
                 remoteWork.Phones.AccountChanged();
                 SyncRemoteWork();
-                OfferRemoteWork();
             }
             // A code is typed at this desk, so its result shows on the settings page.
             // Announce newly paired same-account devices here.
@@ -376,7 +376,6 @@ public partial class App : Application
                 }));
             }
             SyncRemoteWork();
-            OfferRemoteWork();
 
             void SyncRemoteWork()
             {
@@ -404,23 +403,6 @@ public partial class App : Application
                 {
                     DiagnosticLog.Write("RemoteWork", $"sync failed: {ex.GetType().Name}: {ex.Message}");
                 }
-            }
-
-            // Signed in but never switched on: offer remote control once.
-            void OfferRemoteWork()
-            {
-                if (!settings.IsLoggedIn || !settings.ShowAccountFeatures || remoteWorkSettings.IsEnabled) return;
-                if (!remoteWorkSettings.TryClaimHint()) return;
-                Dispatcher.UIThread.Post(() => notifications.Notify(new AppNotification
-                {
-                    Key = "remote-hint",
-                    Kind = NotifyKind.Info,
-                    Title = "在手机或网页端继续对话",
-                    Body = "开启后，可在手机或网页端通过同一账号继续本机的 Work 和 BYOK 对话。",
-                    ActionText = "去开启",
-                    Action = () => window.OpenAgentSettings(),
-                    Sticky = true
-                }));
             }
 
             // Tray close behavior may hide the main window, so shutdown stays

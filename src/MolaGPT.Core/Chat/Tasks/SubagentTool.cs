@@ -132,7 +132,7 @@ public static class SubagentTool
         function = new
         {
             name = WaitToolName,
-            description = "等待指定子 Agent 的任务结束或发来消息。默认最多等待 30 秒。",
+            description = "仅等待 spawn_agent 创建的子 Agent 结束或发来消息。不要传入 delegate_task 的任务 ID。默认最多等待 30 秒。",
             parameters = new
             {
                 type = "object",

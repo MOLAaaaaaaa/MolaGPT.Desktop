@@ -70,6 +70,7 @@ public sealed class MarkdownListView : TemplatedControl
     static MarkdownListView()
     {
         BlockProperty.Changed.AddClassHandler<MarkdownListView>((x, _) => x.Rebuild());
+        ForegroundProperty.Changed.AddClassHandler<MarkdownListView>((x, _) => x.RebuildAll());
         AccentBrushProperty.Changed.AddClassHandler<MarkdownListView>((x, _) => x.RebuildAll());
         CodeBackgroundProperty.Changed.AddClassHandler<MarkdownListView>((x, _) => x.RebuildAll());
         FontSizeProperty.Changed.AddClassHandler<MarkdownListView>((x, _) => x.RebuildAll());
@@ -79,6 +80,7 @@ public sealed class MarkdownListView : TemplatedControl
     public MarkdownListView()
     {
         Template = new FuncControlTemplate<MarkdownListView>((view, _) => view._host);
+        ActualThemeVariantChanged += (_, _) => RebuildAll();
     }
 
     protected override void OnApplyTemplate(TemplateAppliedEventArgs e)

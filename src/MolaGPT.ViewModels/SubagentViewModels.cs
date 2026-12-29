@@ -24,14 +24,18 @@ public sealed partial class SubagentViewModel : ObservableObject, IDisposable
         _stop = stop;
     }
 
-    public SubagentViewModel(string id, JsonObject agent)
+    public SubagentViewModel(string id, JsonObject agent, Action<string>? stop = null)
     {
+        _stop = stop;
         _serverId = id;
         UpdateServer(agent);
     }
 
+    public string? ConversationId { get; init; }
+    [ObservableProperty] private Storage.Repositories.DispatchCard? _dispatch;
+    public bool CanStopDispatch => ConversationId is not null && _server?["can_stop"]?.GetValue<bool>() == true;
     public bool IsServer => _serverId is not null;
-    public bool CanStop => !IsServer && IsRunning;
+    public bool CanStop => _stop is not null && IsRunning && (!IsServer || _server?["background"]?.GetValue<bool>() == true);
     public string Id => _serverId ?? _agent!.Id;
     public string Label => _server is { } agent ? ServerSubagents.Text(agent, "label") : _agent!.Label;
     public string? ExternalChildId => (_serverId?.StartsWith("server:codex:", StringComparison.Ordinal) == true
@@ -51,7 +55,7 @@ public sealed partial class SubagentViewModel : ObservableObject, IDisposable
         {
             var (messages, status) = await thread.Provider.ReadChildAsync(thread.SessionId, thread.Folder, child, ct);
             if (ct.IsCancellationRequested || version != _readVersion) return;
-            if (_server is { } snapshot && ServerSubagents.Text(snapshot, "status") == "history"
+            if (_server is { } snapshot && ServerSubagents.Text(snapshot, "status") is "history" or "unknown"
                 && status is "completed" or "failed" or "interrupted")
             {
                 var updated = (JsonObject)snapshot.DeepClone();
@@ -115,7 +119,9 @@ public sealed partial class SubagentViewModel : ObservableObject, IDisposable
         if (ReferenceEquals(_server, agent)) return;
         if (_server is not null && ExternalChildId is not null && ServerSubagents.Text(agent, "status") == "history") return;
         var running = IsRunning;
+        var stoppable = CanStopDispatch;
         _server = agent;
+        if (stoppable != CanStopDispatch) OnPropertyChanged(nameof(CanStopDispatch));
         var report = ServerSubagents.Report(agent);
         var task = ServerSubagents.Text(agent, "task");
         var signature = task + "\n" + report;
@@ -129,6 +135,7 @@ public sealed partial class SubagentViewModel : ObservableObject, IDisposable
         foreach (var name in new[] { nameof(Label), nameof(Subtitle), nameof(Model), nameof(IsCompleted), nameof(IsFailed), nameof(StatusText), nameof(ElapsedText), nameof(FailureText), nameof(HasFailure), nameof(CurrentAction), nameof(HasActivity) })
             OnPropertyChanged(name);
         if (running != IsRunning) OnPropertyChanged(nameof(IsRunning));
+        OnPropertyChanged(nameof(CanStop));
     }
 
     public void UpdateTask(AgentTask? task)
@@ -187,7 +194,7 @@ public sealed partial class SubagentViewModel : ObservableObject, IDisposable
     [RelayCommand]
     private void Stop()
     {
-        if (IsRunning && _task is not null) _stop?.Invoke(_task.Id);
+        if (IsRunning && (_task?.Id ?? ExternalChildId) is { } id) _stop?.Invoke(id);
     }
 }
 

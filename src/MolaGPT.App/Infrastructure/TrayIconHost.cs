@@ -49,6 +49,8 @@ internal sealed class TrayIconHost : IDisposable
             MolaWindow.ApplyTextRasterization(window);
             window.ScalingChanged -= HandleMenuScalingChanged;
             window.ScalingChanged += HandleMenuScalingChanged;
+            presenter.ActualThemeVariantChanged -= HandleMenuThemeChanged;
+            presenter.ActualThemeVariantChanged += HandleMenuThemeChanged;
             RoundMenuWindow(window, presenter);
         });
     }
@@ -58,13 +60,29 @@ internal sealed class TrayIconHost : IDisposable
         if (sender is Window window) MolaWindow.ApplyTextRasterization(window);
     }
 
+    private static void HandleMenuThemeChanged(object? sender, EventArgs e)
+    {
+        if (sender is MenuFlyoutPresenter { Parent: Window window } presenter)
+            RoundMenuWindow(window, presenter);
+    }
+
     private static void RoundMenuWindow(Window window, MenuFlyoutPresenter presenter)
     {
         var hwnd = window.TryGetPlatformHandle()!.Handle;
         var round = DwmWindowCornerRound;
         if (DwmSetWindowAttribute(hwnd, DwmWindowCornerPreference, ref round, sizeof(int)) != 0) return;
 
-        var border = ((ISolidColorBrush)presenter.FindResource(presenter.ActualThemeVariant, "Brush.Border")!).Color;
+        var variant = presenter.ActualThemeVariant;
+        var border = ((ISolidColorBrush)presenter.FindResource(variant, "Brush.Border")!).Color;
+        if (border.A < 255 && presenter.FindResource(variant, "Brush.Bg.Elevated") is ISolidColorBrush surface)
+        {
+            var bg = surface.Color;
+            var a = border.A / 255.0;
+            border = Color.FromRgb(
+                (byte)Math.Round(border.R * a + bg.R * (1 - a)),
+                (byte)Math.Round(border.G * a + bg.G * (1 - a)),
+                (byte)Math.Round(border.B * a + bg.B * (1 - a)));
+        }
         var colorRef = border.R | border.G << 8 | border.B << 16;
         DwmSetWindowAttribute(hwnd, DwmBorderColor, ref colorRef, sizeof(int));
         presenter.BorderThickness = default;

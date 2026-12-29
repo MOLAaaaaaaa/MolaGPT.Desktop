@@ -246,7 +246,7 @@
       <Setter Property="TextTrimming" Value="CharacterEllipsis" />
     </Style>
     <Style Selector="Button.stylecard.selected TextBlock.stylename">
-      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Hover}" />
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Text}" />
     </Style>
     <Style Selector="TextBlock.stylenote">
       <Setter Property="FontSize" Value="11.5" />
@@ -259,7 +259,7 @@
       <Setter Property="Height" Value="21" />
       <Setter Property="CornerRadius" Value="{DynamicResource Radius.Pill}" />
       <Setter Property="Background" Value="{DynamicResource Brush.Primary}" />
-      <Setter Property="BorderBrush" Value="{DynamicResource Brush.Bg.Elevated}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource Brush.Bg.Primary}" />
       <Setter Property="BorderThickness" Value="1.5" />
       <Setter Property="HorizontalAlignment" Value="Right" />
       <Setter Property="VerticalAlignment" Value="Top" />

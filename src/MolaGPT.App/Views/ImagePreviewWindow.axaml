@@ -16,7 +16,7 @@
 
         <Border Grid.Row="0"
                 Name="PART_Stage"
-                Background="{DynamicResource Brush.Bg.Secondary}"
+                Background="{DynamicResource Brush.Bg.Sunken}"
                 CornerRadius="{DynamicResource Radius.Md}"
                 ClipToBounds="True">
           <Image Name="PART_Image"
@@ -46,7 +46,7 @@
 
         <Border Grid.Row="1"
                 Name="PART_CaptionHost"
-                Background="{DynamicResource Brush.Bg.Tertiary}"
+                Background="{DynamicResource Brush.Bg.Secondary}"
                 CornerRadius="{DynamicResource Radius.Sm}"
                 Padding="10,5"
                 Margin="0,12,0,0"
@@ -80,9 +80,12 @@
       <Setter Property="VerticalContentAlignment" Value="Center" />
       <Setter Property="Cursor" Value="Hand" />
     </Style>
+    <Style Selector="Button.previewtool /template/ Border#PART_Root">
+      <Setter Property="BoxShadow" Value="{DynamicResource Shadow.Menu}" />
+    </Style>
     <Style Selector="Button.previewtool:pointerover /template/ Border#PART_Root">
-      <Setter Property="Background" Value="{DynamicResource Brush.Primary.Soft}" />
-      <Setter Property="BorderBrush" Value="{DynamicResource Brush.Primary.Border}" />
+      <Setter Property="Background" Value="{DynamicResource Brush.Bg.Control.Hover}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border.Strong}" />
     </Style>
   </Window.Styles>
 </views:MolaWindow>

@@ -58,14 +58,15 @@ public sealed partial record TaskNotice(string Id, string Status, string Label, 
     private static string Read(Regex regex, string content) =>
         regex.Match(content) is { Success: true } match ? match.Groups["v"].Value.Trim() : string.Empty;
 
-    public bool IsFailure => Status is "failed" or "interrupted";
+    public bool IsFailure => Status is "failed" or "interrupted" or "unknown";
 
     public string StatusText => Status switch
     {
         "completed" => "已完成",
         "failed" => "失败",
-        "cancelled" => "已停止",
+        "cancelled" or "stopped" => "已停止",
         "interrupted" => "已中断",
+        "unknown" => "状态未知",
         _ => "已结束"
     };
 
@@ -79,6 +80,9 @@ public sealed partial record TaskNotice(string Id, string Status, string Label, 
                     : string.IsNullOrWhiteSpace(AgentMessage)
                         ? "子代理发来消息"
                         : $"{Label} · {AgentMessage.Replace('\n', ' ').Trim()}";
+            if (Id.StartsWith("dispatch-", StringComparison.Ordinal))
+                return Count > 1 ? $"{Count} 项结果已回报"
+                    : $"子任务{StatusText} · 已回报" + (Label.Length > 0 ? " · " + Label : "");
             var head = Count > 1 ? $"{Count} 个后台任务已结束"
                 : string.IsNullOrWhiteSpace(TaskAgentId) ? $"后台任务{StatusText}" : $"子代理{StatusText}";
             var parts = new List<string> { head };
@@ -89,5 +93,5 @@ public sealed partial record TaskNotice(string Id, string Status, string Label, 
     }
 
     /// <summary>Warning for a task that failed or was cut off, a check otherwise.</summary>
-    public string Glyph => IsFailure ? "\uE7BA" : "\uE73E";
+    public string Glyph => IsFailure ? "\uE7BA" : Id.StartsWith("dispatch-", StringComparison.Ordinal) ? "\uE97A" : "\uE73E";
 }

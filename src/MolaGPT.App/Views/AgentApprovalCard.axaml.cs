@@ -2,6 +2,7 @@ using System.ComponentModel;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
+using Avalonia.VisualTree;
 using Avalonia.Interactivity;
 using Avalonia.Threading;
 using MolaGPT.Core.Chat.Tools;
@@ -16,6 +17,18 @@ public partial class AgentApprovalCard : UserControl
     public AgentApprovalCard()
     {
         InitializeComponent();
+        if (PART_Mode.Flyout is MenuFlyout menu)
+            menu.Opening += (_, _) =>
+            {
+                if (this.FindAncestorOfType<ComposerView>()?.DataContext is not ComposerViewModel vm) return;
+                foreach (var item in menu.Items.OfType<MenuItem>())
+                    item.IsEnabled = item.Tag switch
+                    {
+                        "FullAccess" => vm.IsFullAccessSelectable,
+                        "AutoReview" => vm.IsAutoReviewSelectable,
+                        _ => true
+                    };
+            };
         PART_Note.AddHandler(KeyDownEvent, OnNoteKey, RoutingStrategies.Tunnel);
         DataContextChanged += (_, _) =>
         {

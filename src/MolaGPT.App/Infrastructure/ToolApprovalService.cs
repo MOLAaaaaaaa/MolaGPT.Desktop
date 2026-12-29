@@ -10,6 +10,8 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Threading;
 using MolaGPT.App.Views;
+using MolaGPT.Core.Chat.Agents.External;
+using MolaGPT.ViewModels.Services;
 using MolaGPT.Core.Chat.Tools;
 using MolaGPT.Core.Chat.Tools.PythonExecution;
 using MolaGPT.Core.Remote;
@@ -23,6 +25,7 @@ internal sealed class ToolApprovalService : IToolApprovalService, IPythonExecuti
     private readonly IPythonSessionAllowList _sessionAllowList;
     private readonly SettingsViewModel _settings;
     private readonly IRemoteApprovalChannel? _remote;
+    private readonly AgentApprovalService? _agentApprovals;
 
     /// <summary>
     /// Parallel tool calls — a codemode script, several sub-agents — would stack one
@@ -40,8 +43,9 @@ internal sealed class ToolApprovalService : IToolApprovalService, IPythonExecuti
         IToolGrantStore grants,
         IPythonSessionAllowList sessionAllowList,
         SettingsViewModel settings,
-        IRemoteApprovalChannel? remote = null)
+        IRemoteApprovalChannel? remote = null, AgentApprovalService? agentApprovals = null)
     {
+        _agentApprovals = agentApprovals;
         _grants = grants;
         _sessionAllowList = sessionAllowList;
         _settings = settings;
@@ -56,6 +60,16 @@ internal sealed class ToolApprovalService : IToolApprovalService, IPythonExecuti
         if (!ToolApprovalPolicy.NeedsDecision(request, mode)) return ToolApprovalDecision.Approved;
         var outsideWorkspace = request.Capabilities.HasFlag(ToolCapability.OutsideWorkspace);
         var forWriting = ToolApprovalPolicy.ForWriting(request);
+        if (ApprovalScope.Delegated && _agentApprovals is not null && ApprovalScope.ConversationId is { } id)
+        {
+            var reason = string.Join("\n", new[] { request.Description, request.ResolvedPath, request.ReviewNote }
+                .Where(s => !string.IsNullOrWhiteSpace(s)));
+            var answer = await _agentApprovals.ApproveAsync(new(Guid.NewGuid().ToString("N"), id,
+                AgentApprovalKind.Tool, "MolaGPT", ToolName: request.DisplayName, ArgumentsJson: request.ArgumentsJson,
+                Reason: reason), ct).ConfigureAwait(false);
+            if (answer.Decision == AgentApprovalDecision.Deny) ApprovalScope.DenialNote = answer.Note;
+            return answer.Decision == AgentApprovalDecision.AllowOnce ? ToolApprovalDecision.Approved : ToolApprovalDecision.Denied;
+        }
 
         try { await _prompting.WaitAsync(ct).ConfigureAwait(true); }
         catch (OperationCanceledException) { return ToolApprovalDecision.Denied; }
@@ -98,6 +112,18 @@ internal sealed class ToolApprovalService : IToolApprovalService, IPythonExecuti
         PythonExecutionApprovalRequest request,
         CancellationToken ct)
     {
+        if (ApprovalScope.Delegated && _agentApprovals is not null && ApprovalScope.ConversationId is { } id)
+        {
+            var notes = new[] { request.Description, request.ReviewNote }
+                .Concat(request.Risk.Flags.Select(DescribeFlag)).Concat(RequestedPaths(request)).Concat(OutsidePaths(request))
+                .Where(s => !string.IsNullOrWhiteSpace(s)).Distinct();
+            var answer = await _agentApprovals.ApproveAsync(new(Guid.NewGuid().ToString("N"), id,
+                AgentApprovalKind.Command, "MolaGPT", Command: request.Code, ToolName: "Python",
+                Reason: string.Join("\n", notes)), ct).ConfigureAwait(false);
+            if (answer.Decision == AgentApprovalDecision.Deny) ApprovalScope.DenialNote = answer.Note;
+            return answer.Decision == AgentApprovalDecision.AllowOnce
+                ? PythonExecutionApprovalDecision.Approved : PythonExecutionApprovalDecision.Denied;
+        }
         try { await _prompting.WaitAsync(ct).ConfigureAwait(true); }
         catch (OperationCanceledException) { return PythonExecutionApprovalDecision.Denied; }
         try

@@ -1,14 +1,49 @@
 using Avalonia;
 using Avalonia.Markup.Xaml;
+using Avalonia.Styling;
 using Avalonia.Threading;
+using Microsoft.Data.Sqlite;
 using MolaGPT.App.Views;
 using MolaGPT.CrashReporter;
+using MolaGPT.Storage;
 
 namespace MolaGPT.App.Infrastructure;
 
 public sealed class CrashReporterUiApp : Application
 {
-    public override void Initialize() => AvaloniaXamlLoader.Load(this);
+    public override void Initialize()
+    {
+        AvaloniaXamlLoader.Load(this);
+        RequestedThemeVariant = ReadSavedThemeVariant();
+    }
+
+    private static ThemeVariant ReadSavedThemeVariant()
+    {
+        try
+        {
+            var path = MolaGptDatabase.DefaultPath();
+            if (!File.Exists(path)) return ThemeVariant.Default;
+            using var conn = new SqliteConnection(new SqliteConnectionStringBuilder
+            {
+                DataSource = path,
+                Mode = SqliteOpenMode.ReadOnly
+            }.ToString());
+            conn.Open();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "SELECT value FROM settings WHERE key = 'theme_mode' LIMIT 1";
+            var raw = cmd.ExecuteScalar() as string;
+            return raw?.Trim().ToLowerInvariant() switch
+            {
+                "dark" => ThemeVariant.Dark,
+                "light" => ThemeVariant.Light,
+                _ => ThemeVariant.Default
+            };
+        }
+        catch
+        {
+            return ThemeVariant.Default;
+        }
+    }
 }
 
 /// <summary>

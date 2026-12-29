@@ -562,7 +562,8 @@ public sealed class PythonExecutionTool
             ct).ConfigureAwait(false);
         return decision == PythonExecutionApprovalDecision.Approved
             ? new PermissionDecision(true, approvedReason, verdict, Reviewed: true)
-            : new PermissionDecision(false, deniedReason, verdict);
+            : new PermissionDecision(false, MolaGPT.Core.Remote.ApprovalScope.DenialNote is { Length: > 0 } note
+                ? $"用户拒绝执行：{note}" : deniedReason, verdict);
     }
 
     /// <summary>

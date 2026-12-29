@@ -11,7 +11,7 @@
       <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
         <Button Name="PART_ExpandSidebar"
                 Classes="headericon"
-                Background="{DynamicResource Brush.Bg.Elevated}"
+                Background="{DynamicResource Brush.Bg.Control}"
                 BorderBrush="{DynamicResource Brush.Border}"
                 BorderThickness="1"
                 Width="32" Height="32"
@@ -22,7 +22,7 @@
         </Button>
         <Button Name="PART_NewConversation"
                 Classes="headericon"
-                Background="{DynamicResource Brush.Bg.Elevated}"
+                Background="{DynamicResource Brush.Bg.Control}"
                 BorderBrush="{DynamicResource Brush.Border}"
                 BorderThickness="1"
                 Width="32" Height="32"
@@ -37,7 +37,7 @@
       </StackPanel>
 
       <Border Grid.Column="1" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="6,0,12,0"
-              Height="36" CornerRadius="{DynamicResource Radius.Sm}" Background="{DynamicResource Brush.Bg.Elevated}"
+              Height="36" CornerRadius="{DynamicResource Radius.Sm}" Background="{DynamicResource Brush.Bg.Control}"
               BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1">
         <Border.IsVisible>
           <MultiBinding Converter="{x:Static BoolConverters.And}">
@@ -134,11 +134,11 @@
                 Command="{Binding OpenUpdateDownloadCommand}">
           <StackPanel Classes="inlinerow compact" Orientation="Horizontal">
             <TextBlock Classes="icon" Text="&#xE777;" FontSize="12" Margin="0,0,6,0"
-                       Foreground="{DynamicResource Brush.Primary}" />
+                       Foreground="{DynamicResource Brush.Primary.Text}" />
             <TextBlock Text="{Binding UpdateChipLabel}" FontSize="12" FontWeight="SemiBold"
-                       Foreground="{DynamicResource Brush.Primary}" />
+                       Foreground="{DynamicResource Brush.Primary.Text}" />
             <TextBlock Text="{Binding UpdateChipDetail}" FontSize="12" Margin="5,0,0,0"
-                       Foreground="{DynamicResource Brush.Primary}" Opacity="0.75" />
+                       Foreground="{DynamicResource Brush.Primary.Text}" Opacity="0.82" />
           </StackPanel>
         </Button>
 
@@ -169,7 +169,7 @@
           </Button>
 
           <Button Name="PART_SystemPrompt" Classes="headericon" Width="76" Padding="10,5"
-                  Background="{DynamicResource Brush.Bg.Elevated}"
+                  Background="{DynamicResource Brush.Bg.Control}"
                   BorderBrush="{DynamicResource Brush.Border}"
                   BorderThickness="1"
                   IsVisible="{Binding IsSystemPromptButtonVisible}"
@@ -234,7 +234,7 @@
     <Style Selector="Button#PART_SystemPrompt:pointerover /template/ Border#PART_Root,
                      Button#PART_ExpandSidebar:pointerover /template/ Border#PART_Root,
                      Button#PART_NewConversation:pointerover /template/ Border#PART_Root">
-      <Setter Property="Background" Value="{DynamicResource Brush.Bg.Tertiary}" />
+      <Setter Property="Background" Value="{DynamicResource Brush.Bg.Control.Hover}" />
     </Style>
     <Style Selector="Border.capbadge">
       <Setter Property="Background" Value="{DynamicResource Brush.Bg.Tertiary}" />
@@ -299,7 +299,7 @@
       <Setter Property="CornerRadius" Value="{DynamicResource Radius.Md}" />
     </Style>
     <Style Selector="Border.wbtabtrack">
-      <Setter Property="Background" Value="{DynamicResource Brush.Bg.Tertiary}" />
+      <Setter Property="Background" Value="{DynamicResource Brush.Bg.Sunken}" />
       <Setter Property="CornerRadius" Value="{DynamicResource Radius.Md}" />
       <Setter Property="Padding" Value="3" />
     </Style>

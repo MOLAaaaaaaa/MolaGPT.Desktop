@@ -18,7 +18,7 @@
         <TextBlock Grid.Column="3" Text="{Binding RemovedText}" FontSize="11" Margin="6,0,0,0" VerticalAlignment="Center"
                    FontFamily="{DynamicResource Font.Mono}" Foreground="{DynamicResource Brush.Error}" />
       </Grid>
-      <Border IsVisible="{Binding HasDiff}" Background="{DynamicResource Brush.Bg.Elevated}"
+      <Border IsVisible="{Binding HasDiff}" Background="{DynamicResource Brush.Bg.Sunken}"
               BorderBrush="{DynamicResource Brush.Border.Subtle}" BorderThickness="0,1,0,0">
         <r:DiffView Diff="{Binding Diff}" MaxHeight="280" />
       </Border>

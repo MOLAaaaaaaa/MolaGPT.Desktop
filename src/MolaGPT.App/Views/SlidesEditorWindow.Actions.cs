@@ -206,9 +206,9 @@ internal sealed partial class SlidesEditorWindow
             var phase = (string?)entry["phase"];
             var (glyph, brush) = phase switch
             {
-                "completed" => ("", this.FindResource("Brush.Success") as IBrush),
-                "error" or "cancelled" => ("", this.FindResource("Brush.Danger.Foreground") as IBrush),
-                _ => ("", Brand),
+                "completed" => ("", this.FindResource(ActualThemeVariant, "Brush.Success") as IBrush),
+                "error" or "cancelled" => ("", this.FindResource(ActualThemeVariant, "Brush.Danger.Foreground") as IBrush),
+                _ => ("", this.FindResource(ActualThemeVariant, "Brush.Primary.Text") as IBrush ?? Brand),
             };
             var detail = new StackPanel { Spacing = 2, Children = { new TextBlock { Text = (string?)entry["label"] ?? "", Classes = { "se-step" } } } };
             var note = (string?)entry["error"] is { Length: > 0 } error ? error : (string?)entry["meta"];

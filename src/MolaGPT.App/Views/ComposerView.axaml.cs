@@ -113,6 +113,12 @@ public partial class ComposerView : UserControl
             RoutingStrategies.Bubble);
         if (PART_SearchProvider.Flyout is { } searchFlyout)
             searchFlyout.Opened += (_, _) => (DataContext as ComposerViewModel)?.RefreshSearchProviderUi();
+        if (PART_Effort.Flyout is { } effortFlyout)
+            effortFlyout.Opened += (_, _) =>
+            {
+                if (PART_EffortSlider.IsVisible)
+                    Dispatcher.UIThread.Post(() => PART_EffortSlider.Focus(), DispatcherPriority.Loaded);
+            };
         PART_ClearPersona.Click += (_, _) => ClearPersona();
         PART_NewPersona.Click += (_, _) => OpenPersonaSettings(true);
         PART_ManagePersonas.Click += (_, _) => OpenPersonaSettings(false);
@@ -277,7 +283,9 @@ public partial class ComposerView : UserControl
 
     private async Task PickApprovalModeAsync(ToolPermissionMode mode)
     {
-        if (DataContext is not ComposerViewModel vm || mode == vm.ApprovalMode) return;
+        if (DataContext is not ComposerViewModel vm || mode == vm.ApprovalMode
+            || mode == ToolPermissionMode.FullAccess && !vm.IsFullAccessSelectable
+            || mode == ToolPermissionMode.AutoReview && !vm.IsAutoReviewSelectable) return;
         if (mode == ToolPermissionMode.FullAccess)
         {
             if (TopLevel.GetTopLevel(this) is not Window owner) return;

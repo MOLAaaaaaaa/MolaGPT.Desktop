@@ -2,6 +2,8 @@ using System.Collections.ObjectModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using MolaGPT.Core.Remote;
+using MolaGPT.Core.Chat.Agents.External;
+using MolaGPT.ViewModels;
 using MolaGPT.Desktop.Services.Remote;
 using MolaGPT.Storage.Repositories;
 
@@ -21,13 +23,33 @@ public sealed partial class PairedPhoneRow(PairedPhone phone, Action<PairedPhone
     private void Remove() => remove(this);
 }
 
-/// <summary>The 设置 → 远程控制 card. One switch: while on, phones signed in to
+public sealed partial class RemoteAgentRow : ObservableObject
+{
+    public RemoteAgentRow(ExternalAgentItemViewModel item, bool allowed)
+    {
+        Item = item;
+        _allowed = allowed;
+        item.PropertyChanged += (_, _) => OnPropertyChanged(string.Empty);
+    }
+
+    public ExternalAgentItemViewModel Item { get; }
+    public string Id => Item.Agent.Id;
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(ActionText)), NotifyPropertyChangedFor(nameof(Description))]
+    private bool _allowed;
+    public string ActionText => Allowed ? "关闭" : Item.IsReady ? "开启" : "查看设置";
+    public string Description => Allowed ? "已允许远程控制" : Item.IsReady ? "未开启" : Item.StatusText;
+}
+
+/// <summary>The 设置 → 远程控制 card. While on, phones signed in to
 /// the same account pair with one tap, and any phone pairs with a code shown
 /// here (the anonymous link, end-to-end encrypted).</summary>
 public sealed partial class RemoteWorkSettingsViewModel : ObservableObject, IDisposable
 {
     public const string EnabledKey = "remote.work.enabled";
-    private const string HintedKey = "remote.work.hinted";
+    private const string HintedKey = "promo.remote-agents.v1";
+    private const string GrantsKey = "remote.work.agent-grants.v1";
+    private const int RecentPhones = 3;
+    public IReadOnlyList<RemoteAgentRow> Agents { get; }
 
     private readonly RemoteControlHost _host;
     private readonly SettingsRepository _settings;
@@ -35,12 +57,15 @@ public sealed partial class RemoteWorkSettingsViewModel : ObservableObject, IDis
     private readonly Timer _countdown;
     private bool _disposed;
 
-    public RemoteWorkSettingsViewModel(RemoteControlHost host, SettingsRepository settings, Action<Action> post)
+    public RemoteWorkSettingsViewModel(RemoteControlHost host, SettingsRepository settings, ExternalAgentsViewModel agents, Action<Action> post)
     {
         _host = host;
         _settings = settings;
         _post = post;
         _isEnabled = settings.Get(EnabledKey) == "true";
+        var grants = settings.Get(GrantsKey)?.Split(',') ?? [];
+        Agents = agents.Agents.Select(item => new RemoteAgentRow(item, _isEnabled && grants.Contains(item.Agent.Id))).ToArray();
+        ApplyAgentAccess();
         _countdown = new Timer(_ => Post(RefreshCountdown), null, Timeout.Infinite, Timeout.Infinite);
         host.StateChanged += OnStateChanged;
         host.AnonymousPairingChanged += OnPairingChanged;
@@ -95,10 +120,38 @@ public sealed partial class RemoteWorkSettingsViewModel : ObservableObject, IDis
     public ObservableCollection<PairedPhoneRow> Phones { get; } = new();
     public bool HasPhones => Phones.Count > 0;
 
+    /// <summary>Off, only the most recently used phones are listed, so the agent
+    /// access below stays in view.</summary>
+    [ObservableProperty] private bool _showAllPhones;
+    [ObservableProperty] private string? _phonesToggleLabel;
+
+    [RelayCommand]
+    private void TogglePhones() => ShowAllPhones = !ShowAllPhones;
+
+    partial void OnShowAllPhonesChanged(bool value) => RefreshPhones();
+
+    private void ApplyAgentAccess() => _host.SetAgentAccess(
+        Agents.Any(row => row.Id == ExternalAgents.CodexProviderId && row.Allowed),
+        Agents.Any(row => row.Id == ExternalAgents.ClaudeCodeProviderId && row.Allowed));
+
+    public void SetAgentAccess(RemoteAgentRow row, bool allow)
+    {
+        if (!IsEnabled || allow && !row.Item.IsReady) return;
+        _settings.Set(GrantsKey, string.Join(",", Agents.Where(a => a == row ? allow : a.Allowed).Select(a => a.Id)));
+        row.Allowed = allow;
+        ApplyAgentAccess();
+    }
+
     partial void OnIsEnabledChanged(bool value)
     {
         _settings.Set(EnabledKey, value ? "true" : "false");
-        if (!value) _host.CancelAnonymousPairing();
+        if (!value)
+        {
+            _host.CancelAnonymousPairing();
+            foreach (var row in Agents) row.Allowed = false;
+            ApplyAgentAccess();
+            _settings.Remove(GrantsKey);
+        }
         Error = null;
         EnabledChanged?.Invoke();
         RefreshState();
@@ -181,7 +234,9 @@ public sealed partial class RemoteWorkSettingsViewModel : ObservableObject, IDis
         var account = _host.Phones.List().Select(phone => new PairedPhoneRow(phone, row => _host.Unpair(row.PairId)));
         var anonymous = _host.Phones.AnonymousList().Where(p => p.State == PairedPhoneStore.Active)
             .Select(phone => new PairedPhoneRow(phone, row => _host.UnpairAnonymous(row.PairId)));
-        foreach (var row in account.Concat(anonymous).OrderByDescending(row => row.LastSeenAtMs)) Phones.Add(row);
+        var rows = account.Concat(anonymous).OrderByDescending(row => row.LastSeenAtMs).ToList();
+        foreach (var row in ShowAllPhones ? rows : rows.Take(RecentPhones)) Phones.Add(row);
+        PhonesToggleLabel = rows.Count <= RecentPhones ? null : ShowAllPhones ? "收起" : $"显示全部 {rows.Count} 台设备";
         OnPropertyChanged(nameof(HasPhones));
     }
 }

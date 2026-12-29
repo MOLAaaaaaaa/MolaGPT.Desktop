@@ -391,7 +391,7 @@
   </Styles.Resources>
 
   <Style Selector=":is(Window).molawindow">
-    <Setter Property="Background" Value="{DynamicResource Brush.Bg.Elevated}" />
+    <Setter Property="Background" Value="{DynamicResource Brush.Bg.Primary}" />
     <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Primary}" />
     <Setter Property="FontFamily" Value="{DynamicResource Font.UI}" />
     <Setter Property="FontSize" Value="{DynamicResource Font.Size.Body}" />
@@ -550,7 +550,9 @@
   </Style>
 
   <Style Selector="Button.send:disabled /template/ Border#PART_Root">
-    <Setter Property="Background" Value="{DynamicResource Brush.Bg.Tertiary}" />
+    <Setter Property="Background" Value="{DynamicResource Brush.Bg.Sunken}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border.Subtle}" />
+    <Setter Property="BorderThickness" Value="1" />
   </Style>
   <Style Selector="Button.send:disabled TextBlock">
     <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Muted}" />
@@ -632,7 +634,7 @@
     <Setter Property="BorderBrush" Value="{DynamicResource Brush.Primary.Border}" />
   </Style>
   <Style Selector="ToggleButton.toolchip:checked">
-    <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Hover}" />
+    <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Text}" />
   </Style>
 
   <!-- ============================ ContextGauge =========================== -->
@@ -683,7 +685,7 @@
     <Setter Property="VerticalAlignment" Value="Center" />
   </Style>
   <Style Selector="Border.taskstatus.background TextBlock">
-    <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Hover}" />
+    <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Text}" />
   </Style>
   <Style Selector="Border.taskstatus.done TextBlock">
     <Setter Property="Foreground" Value="{DynamicResource Brush.Success.Foreground}" />
@@ -725,13 +727,13 @@
        Secondary body text. AboutWindow keeps its Primary.Hover; the padding
        stays with the callers, who disagree about it. -->
   <Style Selector="Button.textlink">
-    <Setter Property="Foreground" Value="{DynamicResource Brush.Primary}" />
+    <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Text}" />
     <Setter Property="FontSize" Value="{DynamicResource Font.Size.Small}" />
   </Style>
 
   <!-- ============================ OutlineButton ========================= -->
   <Style Selector="Button.outline">
-    <Setter Property="Background" Value="{DynamicResource Brush.Bg.Elevated}" />
+    <Setter Property="Background" Value="{DynamicResource Brush.Bg.Control}" />
     <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
     <Setter Property="BorderThickness" Value="1" />
     <Setter Property="CornerRadius" Value="{DynamicResource Radius.Sm}" />
@@ -775,10 +777,10 @@
     <Setter Property="RenderTransform" Value="scale(0.975)" />
   </Style>
   <Style Selector="Button.outline:pointerover /template/ Border#PART_Root">
-    <Setter Property="Background" Value="{DynamicResource Brush.Bg.Tertiary}" />
+    <Setter Property="Background" Value="{DynamicResource Brush.Bg.Control.Hover}" />
   </Style>
   <Style Selector="Button.outline:pressed /template/ Border#PART_Root">
-    <Setter Property="Background" Value="{DynamicResource Brush.Bg.Secondary}" />
+    <Setter Property="Background" Value="{DynamicResource Brush.Bg.Tertiary}" />
   </Style>
 
   <!-- ============================= form field =========================== -->
@@ -834,8 +836,8 @@
        picker needed the same shape and a class with no rule in scope renders as
        bare text on the flyout background. -->
   <Style Selector="Border.searchbox">
-    <Setter Property="Background" Value="{DynamicResource Brush.Bg.Tertiary}" />
-    <Setter Property="BorderBrush" Value="Transparent" />
+    <Setter Property="Background" Value="{DynamicResource Brush.Bg.Sunken}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border.Subtle}" />
     <Setter Property="BorderThickness" Value="1" />
     <Setter Property="CornerRadius" Value="{DynamicResource Radius.Sm}" />
   </Style>
@@ -845,7 +847,7 @@
 
   <!-- Text segments that switch what a window shows below them. -->
   <Style Selector="Border.segtrack">
-    <Setter Property="Background" Value="{DynamicResource Brush.Bg.Tertiary}" />
+    <Setter Property="Background" Value="{DynamicResource Brush.Bg.Sunken}" />
     <Setter Property="CornerRadius" Value="{DynamicResource Radius.Sm}" />
     <Setter Property="Padding" Value="3" />
   </Style>
@@ -865,7 +867,7 @@
     <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Primary}" />
   </Style>
   <Style Selector="Button.segtab.active">
-    <Setter Property="Background" Value="{DynamicResource Brush.Bg.Primary}" />
+    <Setter Property="Background" Value="{DynamicResource Brush.Segment.Active}" />
     <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border.Subtle}" />
     <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Primary}" />
     <Setter Property="FontWeight" Value="SemiBold" />
@@ -974,9 +976,15 @@
 
   <!-- The group owns one shimmer clock and mask for all its bars. -->
   <Style Selector="Border.skeleton">
-    <Setter Property="Background" Value="{DynamicResource Brush.Bg.Tertiary}" />
+    <Setter Property="Background" Value="{DynamicResource Brush.Skeleton}" />
     <Setter Property="CornerRadius" Value="{DynamicResource Radius.Sm}" />
     <Setter Property="IsHitTestVisible" Value="False" />
+  </Style>
+
+  <!-- Shared thin horizontal rule used inside grouped cards and dialogs. -->
+  <Style Selector="Border.divider">
+    <Setter Property="Height" Value="1" />
+    <Setter Property="Background" Value="{DynamicResource Brush.Divider}" />
   </Style>
 
   <!-- ======================= mode switcher segment ====================== -->
@@ -993,7 +1001,7 @@
        highlight can slide from one to the other instead of one going out as the
        other comes on. Foreground only. -->
   <Style Selector="Button.modeseg.active">
-    <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Hover}" />
+    <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Text}" />
   </Style>
 
   <!-- ========================== on / off switch ========================== -->
@@ -1023,7 +1031,7 @@
           <Ellipse Name="PART_Thumb"
                    Width="16" Height="16"
                    UseLayoutRounding="False"
-                   Fill="{DynamicResource Brush.Bg.Elevated}"
+                   Fill="{DynamicResource Brush.Toggle.Thumb}"
                    HorizontalAlignment="Left" />
         </Border>
       </ControlTemplate>
@@ -1190,7 +1198,7 @@
     <!-- Reaches 18px down, 14 sideways, 10 up — inside the 20px budget above.
          A shorter shadow that renders whole reads as more elevation than a tall
          one with its falloff sliced off. -->
-    <Setter Property="BoxShadow" Value="0 4 14 0 #3D16202A" />
+    <Setter Property="BoxShadow" Value="{DynamicResource Shadow.Flyout}" />
   </Style>
 
   <!-- Rows of the composer's menus. The project menu also opens from the start
@@ -1229,7 +1237,7 @@
   <Style Selector="ContextMenu /template/ Border">
     <Setter Property="Margin" Value="12" />
     <Setter Property="MinWidth" Value="152" />
-    <Setter Property="BoxShadow" Value="0 3 10 0 #3316202A" />
+    <Setter Property="BoxShadow" Value="{DynamicResource Shadow.Menu}" />
   </Style>
 
   <!-- The Windows tray menu hosts a MenuFlyoutPresenter in its own transparent
@@ -1250,7 +1258,7 @@
   <Style Selector="Popup > MenuFlyoutPresenter /template/ Border#LayoutRoot">
     <Setter Property="Margin" Value="12" />
     <Setter Property="MinWidth" Value="152" />
-    <Setter Property="BoxShadow" Value="0 3 10 0 #3316202A" />
+    <Setter Property="BoxShadow" Value="{DynamicResource Shadow.Menu}" />
   </Style>
   <!-- Fluent styles item states inside its control themes, and a theme's state
        trigger outranks a plain style here, so every state is restated. -->
@@ -1324,9 +1332,17 @@
     <Setter Property="TextWrapping" Value="Wrap" />
   </Style>
 
+  <Style Selector="r|MarkdownImageView.imagecard">
+    <Setter Property="Background" Value="{DynamicResource Brush.Bg.Tertiary}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
+    <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Muted}" />
+    <Setter Property="Margin" Value="0,4,0,12" />
+    <Setter Property="HorizontalAlignment" Value="Left" />
+  </Style>
+
   <!-- ============================ Code blocks ============================ -->
   <Style Selector="Border.codepanel">
-    <Setter Property="Background" Value="{DynamicResource Brush.Bg.Tertiary}" />
+    <Setter Property="Background" Value="{DynamicResource Brush.Bg.Sunken}" />
     <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
     <Setter Property="BorderThickness" Value="1" />
     <Setter Property="CornerRadius" Value="{DynamicResource Radius.Sm}" />

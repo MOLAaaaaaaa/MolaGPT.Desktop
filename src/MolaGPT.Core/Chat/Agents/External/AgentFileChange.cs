@@ -21,9 +21,12 @@ public sealed record AgentFileChange(string Path, AgentFileChangeKind Kind, stri
     /// <summary>Beyond this a diff is cut: it is stored with the message and nobody
     /// reads further in a chat row.</summary>
     private const int MaxDiffChars = 60_000;
+    private const string CutMark = "@@ 其余改动未显示 @@";
 
     public int Added => CountLines('+');
     public int Removed => CountLines('-');
+    /// <summary>The counts cover only the part of the diff that was kept.</summary>
+    public bool IsCut => Diff.EndsWith(CutMark, StringComparison.Ordinal);
 
     private int CountLines(char mark)
     {
@@ -40,7 +43,7 @@ public sealed record AgentFileChange(string Path, AgentFileChangeKind Kind, stri
     public static AgentFileChange Create(string path, AgentFileChangeKind kind, string diff, string? movedTo = null) =>
         new(path, kind, diff.Length <= MaxDiffChars
             ? diff
-            : diff[..(diff.LastIndexOf('\n', MaxDiffChars - 1) + 1)] + "@@ 其余改动未显示 @@", movedTo);
+            : diff[..(diff.LastIndexOf('\n', MaxDiffChars - 1) + 1)] + CutMark, movedTo);
 
     /// <summary>A whole file written or removed, as a diff.</summary>
     public static AgentFileChange Whole(string path, AgentFileChangeKind kind, string content) =>

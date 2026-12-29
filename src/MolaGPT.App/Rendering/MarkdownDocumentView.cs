@@ -66,7 +66,7 @@ public sealed class MarkdownDocumentView : StackPanel
                     },
                 },
                 MathBlock math => new MathView { Latex = math.Latex, Margin = new Thickness(8) },
-                ImageBlock image => new MarkdownImageView { Url = image.Url, Alt = image.Alt },
+                ImageBlock image => new MarkdownImageView { Url = image.Url, Alt = image.Alt, Classes = { "imagecard" } },
                 ThematicBreakBlock => new Border { Height = 1, Classes = { "artifactdivider" }, Margin = new Thickness(0, 8) },
                 RawTextBlock raw => new SelectableTextBlock { Text = raw.Text, TextWrapping = TextWrapping.Wrap },
                 _ => null,

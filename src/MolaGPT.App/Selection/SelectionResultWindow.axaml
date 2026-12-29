@@ -4,7 +4,7 @@
         Width="410" MinWidth="320" MinHeight="220" MaxHeight="620" SizeToContent="Height"
         WindowDecorations="BorderOnly" ExtendClientAreaToDecorationsHint="True"
         CanResize="True" ShowInTaskbar="False" Topmost="True"
-        Background="{DynamicResource Brush.Bg.Elevated}" Foreground="{DynamicResource Brush.Text.Primary}"
+        Background="{DynamicResource Brush.Bg.Primary}" Foreground="{DynamicResource Brush.Text.Primary}"
         FontFamily="{DynamicResource Font.UI}">
 
   <!-- 弹窗是另一个面：不继承 MolaWindow（不抢通知宿主、不算应用前台），
@@ -47,7 +47,7 @@
       <Setter Property="Background" Value="{DynamicResource Brush.Primary.Tint}" />
     </Style>
     <Style Selector="ToggleButton.winicon:checked">
-      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary}" />
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Text}" />
     </Style>
     <Style Selector="Button.winicon.close:pointerover /template/ Border#PART_Root">
       <Setter Property="Background" Value="#E81123" />
@@ -71,7 +71,7 @@
       <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Primary}" />
     </Style>
     <Style Selector="Button.modetab.active /template/ Border#PART_Root">
-      <Setter Property="Background" Value="{DynamicResource Brush.Bg.Tertiary}" />
+      <Setter Property="Background" Value="{DynamicResource Brush.Segment.Active}" />
     </Style>
     <Style Selector="Button.modetab.active">
       <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Primary}" />
@@ -90,14 +90,14 @@
       <Setter Property="Background" Value="{DynamicResource Brush.Primary.Tint}" />
     </Style>
     <Style Selector="Button.langchip:pointerover">
-      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary}" />
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Text}" />
     </Style>
     <Style Selector="Button.promptpill">
       <Setter Property="Height" Value="26" />
       <Setter Property="Padding" Value="10,0" />
       <Setter Property="Margin" Value="0,0,6,6" />
       <Setter Property="CornerRadius" Value="{DynamicResource Radius.Pill}" />
-      <Setter Property="Background" Value="{DynamicResource Brush.Bg.Secondary}" />
+      <Setter Property="Background" Value="{DynamicResource Brush.Bg.Tertiary}" />
       <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
       <Setter Property="BorderThickness" Value="1" />
       <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Secondary}" />
@@ -118,7 +118,7 @@
       <Setter Property="Padding" Value="8,0" />
       <Setter Property="VerticalContentAlignment" Value="Center" />
       <Setter Property="CornerRadius" Value="{DynamicResource Radius.Sm}" />
-      <Setter Property="Background" Value="{DynamicResource Brush.Bg.Tertiary}" />
+      <Setter Property="Background" Value="{DynamicResource Brush.Bg.Control}" />
       <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
       <Setter Property="BorderThickness" Value="1" />
       <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Secondary}" />
@@ -126,7 +126,7 @@
       <Setter Property="FontWeight" Value="Medium" />
     </Style>
     <Style Selector="Button.composerchip:pointerover /template/ Border#PART_Root, ToggleButton.composerchip:pointerover /template/ Border#PART_Root">
-      <Setter Property="Background" Value="{DynamicResource Brush.Bg.HoverOverlay}" />
+      <Setter Property="Background" Value="{DynamicResource Brush.Bg.Control.Hover}" />
       <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border.Strong}" />
     </Style>
     <Style Selector="Button.composerchip:pointerover, ToggleButton.composerchip:pointerover">
@@ -137,7 +137,7 @@
       <Setter Property="BorderBrush" Value="{DynamicResource Brush.Primary.Border}" />
     </Style>
     <Style Selector="ToggleButton.composerchip:checked, Button.composerchip.on">
-      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Hover}" />
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Text}" />
     </Style>
     <Style Selector="Button.actionchip">
       <Setter Property="Height" Value="26" />
@@ -163,28 +163,37 @@
       <Setter Property="FontSize" Value="12" />
       <Setter Property="FontWeight" Value="Medium" />
     </Style>
+    <Style Selector="Button.retrybtn:pointerover /template/ Border#PART_Root">
+      <Setter Property="Background" Value="{DynamicResource Brush.Bg.HoverOverlay}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource Brush.Error}" />
+    </Style>
+    <Style Selector="Button.retrybtn:pressed /template/ Border#PART_Root">
+      <Setter Property="Background" Value="{DynamicResource Brush.Danger.Surface}" />
+    </Style>
     <!-- .prose 在 TranscriptView 内作用域，弹窗用 Body/22 的更窄行距版本 -->
     <Style Selector="SelectableTextBlock.selprose">
       <Setter Property="FontSize" Value="14" />
       <Setter Property="LineHeight" Value="22" />
       <Setter Property="TextWrapping" Value="Wrap" />
       <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Primary}" />
-      <Setter Property="r:MarkdownTextBlock.AccentBrush" Value="{DynamicResource Brush.Primary}" />
-      <Setter Property="r:MarkdownTextBlock.CodeBackground" Value="{DynamicResource Brush.Bg.Tertiary}" />
+      <Setter Property="r:MarkdownTextBlock.AccentBrush" Value="{DynamicResource Brush.Primary.Text}" />
+      <Setter Property="r:MarkdownTextBlock.CodeBackground" Value="{DynamicResource Brush.Bg.Sunken}" />
     </Style>
     <Style Selector="r|MarkdownListView.sellist">
       <Setter Property="FontSize" Value="14" />
       <Setter Property="LineHeight" Value="22" />
-      <Setter Property="AccentBrush" Value="{DynamicResource Brush.Primary}" />
-      <Setter Property="CodeBackground" Value="{DynamicResource Brush.Bg.Tertiary}" />
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Primary}" />
+      <Setter Property="AccentBrush" Value="{DynamicResource Brush.Primary.Text}" />
+      <Setter Property="CodeBackground" Value="{DynamicResource Brush.Bg.Sunken}" />
     </Style>
     <Style Selector="r|MarkdownTableView.seltable">
       <Setter Property="FontSize" Value="13" />
       <Setter Property="LineHeight" Value="21" />
-      <Setter Property="AccentBrush" Value="{DynamicResource Brush.Primary}" />
-      <Setter Property="CodeBackground" Value="{DynamicResource Brush.Bg.Tertiary}" />
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Primary}" />
+      <Setter Property="AccentBrush" Value="{DynamicResource Brush.Primary.Text}" />
+      <Setter Property="CodeBackground" Value="{DynamicResource Brush.Bg.Sunken}" />
       <Setter Property="LineBrush" Value="{DynamicResource Brush.Border}" />
-      <Setter Property="HeaderBackground" Value="{DynamicResource Brush.Bg.Secondary}" />
+      <Setter Property="HeaderBackground" Value="{DynamicResource Brush.Bg.Tertiary}" />
     </Style>
     <Style Selector="Border.codepanel">
       <Setter Property="CornerRadius" Value="{DynamicResource Radius.Md}" />
@@ -192,8 +201,8 @@
     </Style>
   </Window.Styles>
 
-  <Border BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1" ClipToBounds="True"
-          Background="{DynamicResource Brush.Bg.Elevated}">
+  <Border BorderBrush="{DynamicResource Brush.Border.Strong}" BorderThickness="1" ClipToBounds="True"
+          Background="{DynamicResource Brush.Bg.Primary}">
     <Grid RowDefinitions="Auto,Auto,*,Auto,Auto,Auto,Auto">
 
       <!-- 标题栏（拖动区） -->
@@ -204,7 +213,7 @@
           <Border Name="BadgeBox" Width="22" Height="22" CornerRadius="{DynamicResource Radius.Sm}" VerticalAlignment="Center"
                   Background="{DynamicResource Brush.Primary.Tint}" IsVisible="False">
             <Path Width="13" Height="13" Stretch="Uniform"
-                  Stroke="{DynamicResource Brush.Primary}" StrokeThickness="1.5"
+                  Stroke="{DynamicResource Brush.Primary.Text}" StrokeThickness="1.5"
                   StrokeLineCap="Round" StrokeJoin="Round"
                   Data="M13.5 9.5a1.5 1.5 0 0 0 1.5-1.5V4a1.5 1.5 0 0 0-1.5-1.5h-11A1.5 1.5 0 0 0 1 4v4a1.5 1.5 0 0 0 1.5 1.5H4v3l3.5-3h6z" />
           </Border>
@@ -212,7 +221,7 @@
 
           <!-- 模式分段切换（翻译 / 解释 / 问 AI） -->
           <Border Name="ModeTabs" Grid.Column="0" Grid.ColumnSpan="2" VerticalAlignment="Center"
-                  Background="{DynamicResource Brush.Bg.Primary}" BorderBrush="{DynamicResource Brush.Divider}"
+                  Background="{DynamicResource Brush.Bg.Sunken}" BorderBrush="{DynamicResource Brush.Divider}"
                   BorderThickness="1" CornerRadius="{DynamicResource Radius.Sm}" Padding="2">
             <StackPanel Orientation="Horizontal" Spacing="2">
               <Button Name="TabTranslate" Classes="modetab" Tag="翻译" Content="翻译" Click="OnModeTabClick" />
@@ -335,7 +344,7 @@
 
       <!-- 追问与模型/推理控制栏（与主聊 composer 同构） -->
       <Border Name="ComposerBox" Grid.Row="6" Classes="composerbox" Margin="12,6,12,10"
-              CornerRadius="{DynamicResource Radius.Lg}" Background="{DynamicResource Brush.Bg.Secondary}"
+              CornerRadius="{DynamicResource Radius.Lg}" Background="{DynamicResource Brush.Bg.Tertiary}"
               BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1" Padding="10,7,8,7">
         <StackPanel Spacing="6">
           <TextBox Name="Question" Classes="compose" PlaceholderText="就选中内容继续提问…" AcceptsReturn="True"

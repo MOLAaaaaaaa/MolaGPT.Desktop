@@ -1,0 +1,61 @@
+<v:MolaContentWindow xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:v="clr-namespace:MolaGPT.App.Views" x:Class="MolaGPT.App.Views.AgentAccessWindow"
+    Width="480" MaxWidth="480" SizeToContent="Height" MaxHeight="630" CanResize="False" ShowInTaskbar="False"
+    WindowStartupLocation="CenterOwner" Background="{DynamicResource Brush.Bg.Primary}"
+    FontSize="{DynamicResource Font.Size.Body}" Foreground="{DynamicResource Brush.Text.Primary}">
+  <ScrollViewer HorizontalScrollBarVisibility="Disabled">
+    <StackPanel>
+      <StackPanel Name="Intro">
+        <Panel Height="142" Background="{DynamicResource Brush.Primary.Tint}">
+          <Ellipse Width="250" Height="112" Stroke="{DynamicResource Brush.Primary.Border}" StrokeThickness="2" RenderTransform="rotate(-12deg)" />
+          <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
+            <Border BorderThickness="2" BorderBrush="{DynamicResource Brush.Text.Secondary}" CornerRadius="10"
+                    Background="{DynamicResource Brush.Bg.Elevated}" Padding="26,20">
+              <StackPanel Orientation="Horizontal" Spacing="24">
+                <Image Source="/Assets/Agents/codex.png" Width="36" Height="36" />
+                <Image Source="/Assets/Agents/claude.png" Width="36" Height="36" />
+              </StackPanel>
+            </Border>
+            <Border Width="176" Height="5" CornerRadius="3" Background="{DynamicResource Brush.Text.Secondary}" />
+          </StackPanel>
+          <Border Background="{DynamicResource Brush.Bg.Elevated}" BorderBrush="{DynamicResource Brush.Text.Secondary}"
+                  BorderThickness="2" CornerRadius="9" Width="44" Height="74" Margin="166,36,0,0" RenderTransform="rotate(7deg)"
+                  VerticalAlignment="Center" HorizontalAlignment="Center">
+            <Image Width="28" Height="28" Source="/Assets/app-logo.png" />
+          </Border>
+        </Panel>
+        <StackPanel Margin="26,20,26,0" Spacing="10">
+          <TextBlock Text="MolaGPT Work" Foreground="{DynamicResource Brush.Primary.Text}" FontWeight="SemiBold" />
+          <TextBlock FontSize="22" FontWeight="SemiBold" Text="接入 Codex 和 Claude Code" TextWrapping="Wrap" />
+          <TextBlock Classes="muted" Text="在 Work 中打开项目，继续终端里的对话，或开始新任务。" TextWrapping="Wrap" />
+          <TextBlock FontWeight="SemiBold" Margin="0,6,0,0" Text="使用本机账号" />
+          <TextBlock Classes="muted" Text="沿用本机的登录状态和模型配置，无需重新绑定。" TextWrapping="Wrap" />
+          <TextBlock FontWeight="SemiBold" Margin="0,6,0,0" Text="通过手机或网页远程控制" />
+          <TextBlock Classes="muted" Text="远程控制默认关闭。请在本机为每个 Agent 单独授权。" TextWrapping="Wrap" />
+        </StackPanel>
+      </StackPanel>
+      <StackPanel Name="Consent" Margin="26,18,26,0" Spacing="12" IsVisible="False">
+        <Image Name="AgentLogo" Width="36" Height="36" HorizontalAlignment="Left" />
+        <TextBlock Name="Heading" FontSize="20" FontWeight="SemiBold" TextWrapping="Wrap" />
+        <TextBlock Text="授权后，当前及今后配对的设备均可在此电脑上执行以下操作。" TextWrapping="Wrap" />
+        <TextBlock Text="•  查看项目、历史对话及相关文件内容" TextWrapping="Wrap" />
+        <TextBlock Text="•  发起或继续任务、运行命令、修改文件" TextWrapping="Wrap" />
+        <TextBlock Text="•  处理审批请求、更改对话的审批模式" TextWrapping="Wrap" />
+        <Border Padding="14,12" CornerRadius="10" Background="{DynamicResource Brush.Primary.Tint}">
+          <TextBlock TextWrapping="Wrap" LineHeight="22"
+                     Text="请求及上下文会发送至本机配置的模型服务，可能产生费用。你可随时在「设置 → 远程控制」中撤销授权。" />
+        </Border>
+        <WrapPanel>
+          <Button Classes="textlink" Content="第三方 Agent 远程控制与隐私说明" Click="OpenDisclosure" />
+          <Button Classes="textlink" Margin="10,0,0,0" Content="使用条款与规则" Click="OpenTerms" />
+          <Button Classes="textlink" Margin="10,0,0,0" Content="隐私政策" Click="OpenPrivacy" />
+        </WrapPanel>
+        <CheckBox Name="Agree" Content="我已阅读并同意上述条款及隐私说明" />
+      </StackPanel>
+      <StackPanel Margin="26,22,26,24" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="10">
+        <Button Classes="outline" Name="Cancel" Content="稍后再说" />
+        <Button Classes="primary" Name="Confirm" Content="查看本机 Agent" />
+      </StackPanel>
+    </StackPanel>
+  </ScrollViewer>
+</v:MolaContentWindow>

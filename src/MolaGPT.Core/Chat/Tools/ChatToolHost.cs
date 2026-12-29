@@ -3,6 +3,7 @@ using System.Runtime.CompilerServices;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using System.Text.Json;
+using MolaGPT.Core.Chat.Agents;
 using MolaGPT.Core.Chat.LocalTools;
 using MolaGPT.Core.Chat.Tasks;
 using MolaGPT.Core.Chat.Tools.Browser;
@@ -132,6 +133,9 @@ public sealed class ChatToolHost : IChatToolHost
             tools.Add(SubagentTool.BuildFollowupDefinition());
             tools.Add(SubagentTool.BuildWaitDefinition());
         }
+        if (!options.IsSubagent && !context.Request.IsSubagent && context.Request.Dispatch is { } dispatch)
+            tools.AddRange(dispatch.Tools.Where(t => t.Name != TaskTools.StopToolName || !(backgroundTasks || subagents))
+                .Select(t => t.ForPi()));
         if (backgroundTasks || subagents)
         {
             tools.Add(TaskTools.BuildStatusDefinition());
@@ -219,6 +223,17 @@ public sealed class ChatToolHost : IChatToolHost
         LocalToolOptions options,
         CancellationToken ct)
     {
+        if (context.Request.Dispatch is { } dispatch && !options.IsSubagent && !context.Request.IsSubagent)
+        {
+            if (dispatch.Automated && (ComputerUseOptions.TryStripPrefix(toolName, out _)
+                || toolName is BrowserControlTool.ToolName or MemoryTools.WriteToolName or MemoryTools.RecallToolName
+                    or SubagentTool.ToolName or SubagentTool.FollowupToolName))
+                return new(ToolError("自动协作轮次不能执行此操作。"));
+            if (toolName is TaskTools.StatusToolName or TaskTools.StopToolName
+                ? AgentDispatch.TaskId(argumentsJson)?.StartsWith("dispatch-", StringComparison.Ordinal) == true
+                : AgentDispatch.Catalog.Any(t => t.Name == toolName))
+                return new(await dispatch.CallAsync(toolName, argumentsJson, ct).ConfigureAwait(false));
+        }
         if (ComputerUseOptions.TryStripPrefix(toolName, out var driverTool))
         {
             options = WithConversationWorkspace(options, context);
@@ -346,7 +361,9 @@ public sealed class ChatToolHost : IChatToolHost
         if (_computerUse.CheckFreshReadRequired(driverTool, context.Request.ConversationId, plan) is { } needsRead)
             return Reject("read_required", needsRead);
 
-        var mode = ToolApprovalPolicy.Combine(_modeSource?.Current ?? options.PermissionMode, options.ComputerUsePermissionMode);
+        var session = _modeSource?.Current ?? options.PermissionMode;
+        var mode = context.Request.Dispatch?.Ceiling is { } max
+            ? AgentDispatch.Limit(session, max) : ToolApprovalPolicy.Combine(session, options.ComputerUsePermissionMode);
         var fullAccess = mode == ToolPermissionMode.FullAccess;
         if ((plan.PointClick || plan.ReviewPoint) && plan is { TargetPid: int ownerPid, TargetWindow: long parent }
             && _computerUse.BlockingDialog?.Invoke(ownerPid, parent) is { } dialog)
@@ -464,9 +481,13 @@ public sealed class ChatToolHost : IChatToolHost
     {
         options = WithConversationWorkspace(options, context);
         // Approvals raised anywhere below this call know which conversation asked.
-        using var approvalScope = MolaGPT.Core.Remote.ApprovalScope.Enter(context.Request.ConversationId);
+        using var approvalScope = MolaGPT.Core.Remote.ApprovalScope.Enter(context.Request.ConversationId,
+            context.Request.Dispatch is { Automated: true, Child: true });
         var earlierCalls = _turnCalls.GetValue(context.Request, _ => new TurnCalls()).Add(toolName, argumentsJson);
-        var session = _modeSource?.Current ?? options.PermissionMode;
+        var ceiling = context.Request.Dispatch?.Ceiling;
+        var session = AgentDispatch.Limit(_modeSource?.Current ?? options.PermissionMode, ceiling);
+        ToolPermissionMode Effective(ToolPermissionMode perTool) =>
+            ceiling is not null || context.Request.Dispatch?.Automated == true ? session : ToolApprovalPolicy.Combine(session, perTool);
         PythonReviewContext Review() =>
             PythonReviewContext.From(context.Request, earlierCalls) with { ReportActivity = context.ReportActivity };
 
@@ -502,7 +523,7 @@ public sealed class ChatToolHost : IChatToolHost
                 ToolCapability.Read | ToolCapability.External,
                 argumentsJson,
                 "把当前对话中的图片发送给已配置的视觉模型分析");
-            if (!await IsApprovedAsync(request, ToolApprovalPolicy.Combine(session, options.VisionPermissionMode), options.IsSubagent, Review, ct).ConfigureAwait(false))
+            if (!await IsApprovedAsync(request, Effective(options.VisionPermissionMode), options.IsSubagent, Review, ct).ConfigureAwait(false))
                 return PermissionDenied(toolName);
             return await _vision.ExecuteAsync(argumentsJson, context, options.Vision, ct).ConfigureAwait(false);
         }
@@ -528,7 +549,7 @@ public sealed class ChatToolHost : IChatToolHost
                 return ToolError(error!);
             request = WithWorkspaceScope(request, target, options);
 
-            if (!await IsApprovedAsync(request, ToolApprovalPolicy.Combine(session, options.VisionPermissionMode), options.IsSubagent, Review, ct).ConfigureAwait(false))
+            if (!await IsApprovedAsync(request, Effective(options.VisionPermissionMode), options.IsSubagent, Review, ct).ConfigureAwait(false))
                 return PermissionDenied(toolName);
             return await _imageAnalysis.ExecuteResolvedAsync(target, query, options, ct).ConfigureAwait(false);
         }
@@ -541,7 +562,7 @@ public sealed class ChatToolHost : IChatToolHost
                 ToolCapability.Write | ToolCapability.External,
                 argumentsJson,
                 "调用外部图像服务并在本地创建图片");
-            if (!await IsApprovedAsync(request, ToolApprovalPolicy.Combine(session, options.ImageGenerationPermissionMode), options.IsSubagent, Review, ct).ConfigureAwait(false))
+            if (!await IsApprovedAsync(request, Effective(options.ImageGenerationPermissionMode), options.IsSubagent, Review, ct).ConfigureAwait(false))
                 return PermissionDenied(toolName);
             return await _imageGeneration.ExecuteToolAsync(
                 argumentsJson, options.ImageGeneration, options.WorkspaceRoot, ct,
@@ -561,7 +582,7 @@ public sealed class ChatToolHost : IChatToolHost
                 ProjectFolders: options.ProjectFolders);
             var python = options.Python is null ? null : options.Python with
             {
-                PermissionMode = ToPython(ToolApprovalPolicy.Combine(session,
+                PermissionMode = ToPython(Effective(
                     options.Python.PermissionMode == PythonPermissionMode.FullAccess
                         ? ToolPermissionMode.FullAccess : ToolPermissionMode.Approval))
             };
@@ -609,7 +630,7 @@ public sealed class ChatToolHost : IChatToolHost
 
             if (!plan.PreApproved)
             {
-                var mode = ToolApprovalPolicy.Combine(session, options.BrowserPermissionMode);
+                var mode = Effective(options.BrowserPermissionMode);
                 var request = new ToolApprovalRequest(
                     plan.GrantKey,
                     plan.DisplayName,
@@ -673,7 +694,7 @@ public sealed class ChatToolHost : IChatToolHost
         }
 
         if (McpToolName.TryDecode(toolName, out var serverSlug, out var toolSlug))
-            return await ExecuteMcpAsync(serverSlug, toolSlug, argumentsJson, options, session, Review, ct).ConfigureAwait(false);
+            return await ExecuteMcpAsync(serverSlug, toolSlug, argumentsJson, options, Effective(options.McpPermissionMode), Review, ct).ConfigureAwait(false);
 
         return ToolError($"Unknown tool: {toolName}");
     }
@@ -728,7 +749,7 @@ public sealed class ChatToolHost : IChatToolHost
                 descriptor.Capabilities,
                 argumentsJson,
                 descriptor.Description);
-            if (!await IsApprovedAsync(request, ToolApprovalPolicy.Combine(session, options.McpPermissionMode), options.IsSubagent, review, ct).ConfigureAwait(false))
+            if (!await IsApprovedAsync(request, session, options.IsSubagent, review, ct).ConfigureAwait(false))
                 return PermissionDenied(request.ToolName);
 
             return await _mcp.CallToolAsync(server, descriptor, argumentsJson, ct).ConfigureAwait(false);
@@ -905,7 +926,8 @@ public sealed class ChatToolHost : IChatToolHost
     private static string PermissionDenied(string toolName) => JsonSerializer.Serialize(new
     {
         success = false,
-        error = $"工具调用已被权限策略拒绝：{toolName}",
+        error = MolaGPT.Core.Remote.ApprovalScope.DenialNote is { Length: > 0 } note
+            ? $"用户拒绝了 {toolName}：{note}" : $"工具调用已被权限策略拒绝：{toolName}",
         permission = "denied"
     });
 

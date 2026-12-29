@@ -30,7 +30,8 @@ public sealed class AgentApprovalService(UserQuestionService questions) : IExter
         lock (_gate)
         {
             waiting = _waiting.Find(w => w.Request.Id == requestId);
-            if (waiting is null) return false;
+            if (waiting is null || answer.Decision == AgentApprovalDecision.ApprovePlanAutoReview
+                && !waiting.Request.AllowPlanAuto) return false;
             _waiting.Remove(waiting);
         }
         waiting.Answer.TrySetResult(answer);

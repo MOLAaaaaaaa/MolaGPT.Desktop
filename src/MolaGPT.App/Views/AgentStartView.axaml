@@ -82,7 +82,9 @@
       </ItemsControl.ItemsPanel>
       <ItemsControl.ItemTemplate>
         <DataTemplate x:DataType="vm:PersonaItemViewModel">
-          <Button Classes="row" Click="OnRole" Width="168" Margin="0,4,8,4" BorderThickness="1" BorderBrush="{DynamicResource Brush.Border}">
+          <Button Classes="row" Click="OnRole" Width="168" Margin="0,4,8,4"
+                  Background="{DynamicResource Brush.Bg.Tertiary}"
+                  BorderThickness="1" BorderBrush="{DynamicResource Brush.Border}">
             <Grid ColumnDefinitions="Auto,*">
               <views:PersonaAvatar Value="{Binding Avatar}" Width="20" Height="20" Margin="0,0,10,0" />
               <TextBlock Text="{Binding Name}" Grid.Column="1" FontSize="13" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />

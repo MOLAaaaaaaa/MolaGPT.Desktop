@@ -31,7 +31,10 @@ internal sealed class CanvasWebView : NativeControlHost
     private IntPtr _hwnd;
     private CoreWebView2Controller? _controller;
     private TaskCompletionSource<CoreWebView2> _ready = NewReady();
-    private System.Drawing.Color _background = System.Drawing.Color.White;
+    private System.Drawing.Color _background =
+        Application.Current?.ActualThemeVariant == Avalonia.Styling.ThemeVariant.Dark
+            ? System.Drawing.Color.FromArgb(255, 28, 28, 31)
+            : System.Drawing.Color.White;
     private readonly List<Visual> _ancestors = [];
     private readonly Func<Task<CoreWebView2Environment>>? _environmentProvider;
     private readonly DispatcherTimer _idleTimer;

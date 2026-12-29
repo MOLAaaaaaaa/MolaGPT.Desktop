@@ -85,6 +85,8 @@ public sealed partial class ComposerViewModel
     /// <summary>Also brings the mode into a turn that is running.</summary>
     internal void SetAgentApprovalMode(string? conversationId, ExternalAgentProvider agent, ToolPermissionMode mode)
     {
+        if (conversationId is not null && _chat.ConversationRepo?.Get(conversationId) is { } row)
+            mode = Core.Chat.Agents.AgentDispatch.Limit(mode, DispatchCeiling(row));
         _chat.ApplyAgentState(conversationId, new(ApprovalMode: mode));
         if (conversationId is not null) _ = agent.ApplyModeAsync(conversationId, mode);
     }

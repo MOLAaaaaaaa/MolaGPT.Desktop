@@ -53,7 +53,7 @@ internal static class LinkLauncher
         if (TopLevel.GetTopLevel(source) is not Views.MainWindow { DataContext: MainViewModel main } owner
             || !main.Chat.IsWork || main.Chat.ConversationId is not { } id) return;
 
-        string[] roots = [.. main.Chat.ActiveProject?.Folders ?? [], PythonExecutionTool.GetSessionDirectory(id)];
+        string[] roots = [.. main.Chat.WorkingFolders, PythonExecutionTool.GetSessionDirectory(id)];
         try
         {
             var file = await Task.Run(() => ResolveFile(url, roots));

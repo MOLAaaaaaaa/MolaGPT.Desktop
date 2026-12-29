@@ -329,6 +329,11 @@ public sealed partial class SettingsViewModel : ObservableObject
 
     private readonly CredentialStore? _credentialStore;
     private readonly SettingsRepository? _settingsRepo;
+    internal bool CollaborationOpen
+    {
+        get => _settingsRepo?.Get("work.collaboration.open") == "true";
+        set => _settingsRepo?.Set("work.collaboration.open", value ? "true" : "false");
+    }
     private readonly ProviderRegistry? _providerRegistry;
     private bool _loadingSettings;
     private string? _titleProviderId;

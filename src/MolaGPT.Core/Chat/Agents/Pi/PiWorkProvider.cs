@@ -102,6 +102,8 @@ public sealed class PiWorkProvider : IAgentRunProvider, IStatefulHistoryProvider
         if (string.IsNullOrWhiteSpace(userText) && images.Count == 0 && files.Count == 0) yield break;
 
         var options = LocalToolOptions.FromExtraBody(request.ExtraBody);
+        if (request.Dispatch?.Automated == true)
+            options = options with { Browser = null, ComputerUse = null, Memory = false, MemoryRecall = false, Subagents = false };
         var activeModel = Models.FirstOrDefault(m => m.Id.Equals(request.ModelId, StringComparison.OrdinalIgnoreCase));
         var modelSupportsVision = activeModel?.SupportsVision ?? false;
 
@@ -228,6 +230,16 @@ public sealed class PiWorkProvider : IAgentRunProvider, IStatefulHistoryProvider
         // its own coding-assistant prompt when nobody says otherwise, so failing to
         // forward these would quietly discard whatever the user selected.
         var systemPrompt = ExtractSystemPrompt(request.Messages);
+        var collaboration = request.Dispatch?.CollaborationSkillPath;
+        if (request.Dispatch is { Child: false, Plan: false } && !request.IsSubagent)
+        {
+            systemPrompt += "\n\n跨引擎协作先用 list_agents 查看可用引擎，再用 delegate_task 直接委派给用户指定的执行方（Claude Code 用 claude，Codex 用 codex），不要经由其他引擎转派。需要补充要求时用 send_message。"
+                + (request.Dispatch.CrossReviewEnabled && options.FileTools
+                    ? "交叉评审前先用 read_file 读取已启用的 cross-review 技能。" : "")
+                + "自动回报时不要轮询，结束本轮等待通知。收到回报后用 read_conversation 传 task_id 和 detail=true 核实依据，只汇总一次。";
+        }
+        else if (request.Dispatch is { Child: true })
+            systemPrompt += "\n\n你是接收委派的工作对话，不能继续委派。只完成自己的任务。确需协调时用 send_message 联系主对话，最终回复作为交付结果。";
         if (builtinVendor is { } hintVendor
             && BuiltinWebSearch.BuildSystemHint(hintVendor, creds.Api, creds.Model, builtinWebFetch) is { Length: > 0 } builtinHint)
         {
@@ -248,8 +260,8 @@ public sealed class PiWorkProvider : IAgentRunProvider, IStatefulHistoryProvider
         var citations = new SearchCitations();
 
         var skills = !options.IsSubagent && !request.IsSubagent
-            && (options.BrowserSkillPath is not null || options.ComputerUseSkillPath is not null)
-            ? new PiToolSkills(options) : null;
+            && (options.BrowserSkillPath is not null || options.ComputerUseSkillPath is not null || collaboration is not null)
+            ? new PiToolSkills(options, collaboration) : null;
         var serverSources = builtinVendor is null ? null : new ServerSearchSources(options);
         async Task<ToolExecutionResult> ExecuteToolRichAsync(string name, string argsJson, CancellationToken toolCt, Action<string>? report = null)
         {

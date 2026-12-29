@@ -132,7 +132,7 @@ public sealed partial class ActionRow
                 .Select(t => t.ResultPreviewJson).OfType<string>().ToArray();
             if (edits.Length > 0 || results.Length > 0 || content.Contains("]("))
             {
-                string[] roots = [.. chat.ActiveProject?.Folders ?? [], PythonExecutionTool.GetSessionDirectory(id)];
+                string[] roots = [.. chat.WorkingFolders, PythonExecutionTool.GetSessionDirectory(id)];
                 var outputs = await Task.Run(() => DeliverableFiles.Resolve(content, edits, results, roots));
                 if (!current() || _loadedContent != content || chat.ConversationId != id) return;
                 foreach (var file in outputs)

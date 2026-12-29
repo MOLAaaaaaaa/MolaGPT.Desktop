@@ -58,7 +58,9 @@ public sealed record ExternalAgentTurnOptions(
     ToolPermissionMode ApprovalMode,
     bool PlanMode,
     string? AttachmentRoot = null,
-    ClaudeFork? PendingFork = null);
+    ClaudeFork? PendingFork = null,
+    AgentMcpEndpoint? Mcp = null,
+    ToolPermissionMode? Ceiling = null);
 
 /// <summary>Something the run changed about the conversation's agent state. Only the
 /// fields that changed are set.</summary>
@@ -145,7 +147,8 @@ public sealed record AgentApprovalRequest(
     string? ArgumentsJson = null,
     string? Plan = null,
     string? Reason = null,
-    string? SessionGrant = null)
+    string? SessionGrant = null,
+    bool AllowPlanAuto = true)
 {
     public string? SessionGrantLabel => SessionGrant is not { Length: > 0 } grant ? null
         : char.IsAscii(grant[0]) ? $"本对话内允许 {grant}" : $"本对话内允许{grant}";

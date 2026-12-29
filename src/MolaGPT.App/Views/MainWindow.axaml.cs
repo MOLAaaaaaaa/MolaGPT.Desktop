@@ -8,6 +8,7 @@ using Avalonia.Animation;
 using Avalonia.Animation.Easings;
 using Avalonia.Controls;
 using Avalonia.Input;
+using Avalonia.VisualTree;
 using Avalonia.Media;
 using Avalonia.Platform.Storage;
 using Avalonia.Styling;
@@ -373,6 +374,7 @@ public partial class MainWindow : MolaWindow
 
         PART_TitleBar.CloseRequested += (_, _) => Close();
 
+        Activated += ShowAgentIntro;
         Opened += (_, _) =>
         {
             PART_Composer.FocusInput();
@@ -1006,6 +1008,20 @@ public partial class MainWindow : MolaWindow
         PART_Header.RefreshSecondaryUi();
     }
 
+    private void ShowAgentIntro(object? sender, EventArgs e)
+    {
+        Avalonia.Threading.Dispatcher.UIThread.Post(async () =>
+        {
+            if (!IsActive || !IsVisible || WindowState == WindowState.Minimized) return;
+            Activated -= ShowAgentIntro;
+            if (_remoteWork.TryClaimHint() && await new AgentAccessWindow().ShowDialog<bool>(this))
+                OpenSettings(window => window.OpenExternalAgentsPage());
+        }, Avalonia.Threading.DispatcherPriority.Background);
+    }
+
+    internal bool UseExternalAgent(ExternalAgentItemViewModel item) =>
+        item.IsReady && !_chat.IsConversationLoading && _main.TrySwitchMode(AppMode.Work) && _main.TrySelectWorkEngine(item.Agent);
+
     internal void OpenAgentSettings() => OpenSettings(window => window.OpenAgentPage());
 
     internal void OpenBrowserSettings() => OpenSettings(window => window.OpenBrowserPage());
@@ -1274,6 +1290,7 @@ public partial class MainWindow : MolaWindow
     {
         if (e.Key != Key.Escape || !_main.ArtifactPanelVisible) return;
         if (_main.IsArtifactPreviewVisible) _main.ShowArtifactListCommand.Execute(null);
+        else if (_main.SubagentsOpen && _chat.InspectingDispatch) _chat.InspectDispatch(null);
         else if (_main.IsSubagentDetailVisible) _main.ShowSubagentListCommand.Execute(null);
         else _main.ToggleArtifactPanelCommand.Execute(null);
         e.Handled = true;
@@ -1359,6 +1376,65 @@ public partial class MainWindow : MolaWindow
 
     private bool _subagentFollowBottom = true;
     private bool _subagentScrollQueued;
+
+    internal void OnDispatchHover(object? sender, PointerEventArgs e)
+    {
+        if (sender is not Control source) return;
+        var id = source is Border { DataContext: Storage.Repositories.DispatchCard card } ? card.Id : source.Tag as string;
+        if (id is null) return;
+        var active = e.RoutedEvent == PointerEnteredEvent;
+        var root = source is Button ? (Control)PART_ArtifactCard : PART_Transcript;
+        foreach (var control in root.GetVisualDescendants().OfType<Control>())
+        {
+            if (control.Classes.Contains("dispatchcard") && control.DataContext is Storage.Repositories.DispatchCard row && row.Id == id
+                || control.Classes.Contains("dispatchnode") && Equals(control.Tag, id))
+                control.Classes.Set("linked", active);
+        }
+    }
+
+    private void OnDispatchFilter(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: string index }) _chat.DispatchFilter = int.Parse(index);
+    }
+
+    private async void OnDispatchAction(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: string action } button || _chat.ConversationId is not { } parent) return;
+        var row = button.DataContext as Storage.Repositories.DispatchCard;
+        if (action == "stopAll")
+        {
+            if (await Confirm.AskAsync(this, "停止全部任务？", "已完成的改动会保留，停止的任务不再回报。", "全部停止")
+                && parent == _chat.ConversationId) _composer.StopChildrenCommand.Execute(null);
+            return;
+        }
+        if (action == "back") { _chat.InspectDispatch(null); return; }
+        if (row is null && action != "tidy") return;
+        if (action == "approval") { _composer.Approvals.SelectSource(row!.ChildId); return; }
+        if (action == "inspect")
+        {
+            if (row!.WaitReason == "question") await _main.OpenConversationAsync(row.ChildId);
+            else _chat.InspectDispatch(row.Id);
+            return;
+        }
+        if (action == "retry" && row!.Report == "deferred")
+        {
+            if (!await Confirm.AskAsync(this, "继续回报？", "将在主对话发送「继续回报」，并可能开始新一轮回答。", "发送并继续")
+                || _chat.ConversationId != parent) return;
+            try { await _composer.ContinueReportsAsync(parent, row.Id); }
+            catch (InvalidOperationException ex) { _notifications.Error("无法继续回报", ex.Message, "dispatch-action"); }
+            return;
+        }
+        if (action == "stop" && !await Confirm.AskAsync(this, row!.StopLabel + "？", row.Title, row.StopLabel)) return;
+        if (action == "open") { await _main.OpenConversationAsync(row!.ChildId); return; }
+        if (action == "resume" && !await Confirm.AskAsync(this, "继续中断的任务？", $"将在「{row!.Title}」中重新发送原任务。请先确认已有改动，避免重复执行。", "继续任务")) return;
+        if (action == "retry" && !await Confirm.AskAsync(this, "重新回报？", "主对话将再次收到任务状态，可能开始新一轮回答。", "重新回报")) return;
+        if (_chat.ConversationId != parent) return;
+        try
+        {
+            if (!_composer.ManageDispatch(parent, row?.Id ?? "", action)) _notifications.Info("任务状态已更新", "请查看当前任务列表。", "dispatch-action");
+        }
+        catch (InvalidOperationException ex) { _notifications.Error("无法操作任务", ex.Message, "dispatch-action"); }
+    }
 
     private void OnSubagentClick(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
     {

@@ -17,12 +17,15 @@
   <Grid RowDefinitions="Auto,Auto,Auto,Auto" Margin="2,1">
     <Grid ColumnDefinitions="Auto,Auto,*,Auto,Auto" Margin="1,0,0,7">
       <TextBlock Text="待审批" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center"
-                 Foreground="{DynamicResource Brush.Primary}" />
+                 Foreground="{DynamicResource Brush.Primary.Text}" />
       <TextBlock Grid.Column="1" Text="{Binding Title}" FontSize="13" FontWeight="SemiBold" Margin="10,0,0,0"
                  VerticalAlignment="Center" MaxWidth="320" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding Title}" />
-      <TextBlock Grid.Column="2" Classes="muted" Text="{Binding QueueText}" FontSize="12" Margin="10,0"
-                 VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
-      <Button Grid.Column="3" Name="PART_Mode" Background="Transparent" BorderThickness="0" Padding="8,0" Height="30"
+      <StackPanel Grid.Column="2" Orientation="Horizontal" HorizontalAlignment="Right" IsVisible="{Binding HasQueue}">
+        <Button Classes="ghost" Content="‹" ToolTip.Tip="上一项审批" Command="{Binding StepApprovalCommand}" CommandParameter="previous" />
+        <TextBlock Classes="muted" Text="{Binding QueueText}" FontSize="12" VerticalAlignment="Center" />
+        <Button Classes="ghost" Content="›" ToolTip.Tip="下一项审批" Command="{Binding StepApprovalCommand}" CommandParameter="next" />
+      </StackPanel>
+      <Button Grid.Column="3" Name="PART_Mode" IsVisible="{Binding CanChangeMode}" Background="Transparent" BorderThickness="0" Padding="8,0" Height="30"
               CornerRadius="8" ToolTip.Tip="审批模式" AutomationProperties.Name="审批模式">
         <StackPanel Orientation="Horizontal" Spacing="5">
           <TextBlock Text="{Binding $parent[views:ComposerView].((vm:ComposerViewModel)DataContext).ApprovalModeLabel}"
@@ -38,9 +41,9 @@
           </MenuFlyout>
         </Button.Flyout>
       </Button>
-      <Button Grid.Column="4" Background="{DynamicResource Brush.Bg.Secondary}" Width="30" Height="30" Padding="0"
+      <Button Grid.Column="4" Background="{DynamicResource Brush.Bg.Control}" Width="30" Height="30" Padding="0"
               CornerRadius="8" Margin="4,0,0,0"
-              Command="{Binding $parent[views:ComposerView].((vm:ComposerViewModel)DataContext).StopCommand}"
+              Command="{Binding $parent[views:ComposerView].((vm:ComposerViewModel)DataContext).StopApprovalCommand}"
               ToolTip.Tip="停止任务" AutomationProperties.Name="停止任务">
         <Border Width="10" Height="10" CornerRadius="2" Background="{DynamicResource Brush.Text.Secondary}" />
       </Button>
@@ -51,7 +54,7 @@
       <StackPanel Spacing="6" Margin="1,0,3,2">
         <TextBlock Text="{Binding Reason}" IsVisible="{Binding HasReason}" FontSize="12.5" TextWrapping="Wrap"
                    Foreground="{DynamicResource Brush.Text.Secondary}" />
-        <Border IsVisible="{Binding HasCommand}" Background="{DynamicResource Brush.Bg.Tertiary}"
+        <Border IsVisible="{Binding HasCommand}" Background="{DynamicResource Brush.Bg.Sunken}"
                 BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1"
                 CornerRadius="{DynamicResource Radius.Sm}" Padding="10,8">
           <SelectableTextBlock Text="{Binding Command}" FontFamily="{DynamicResource Font.Mono}" FontSize="12.5"
@@ -65,7 +68,7 @@
             <DataTemplate x:DataType="vm:AgentFileChangeViewModel"><views:AgentFileChangeView /></DataTemplate>
           </ItemsControl.ItemTemplate>
         </ItemsControl>
-        <Border IsVisible="{Binding HasArguments}" Background="{DynamicResource Brush.Bg.Tertiary}"
+        <Border IsVisible="{Binding HasArguments}" Background="{DynamicResource Brush.Bg.Sunken}"
                 BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1"
                 CornerRadius="{DynamicResource Radius.Sm}" Padding="10,8">
           <SelectableTextBlock Text="{Binding Arguments}" FontFamily="{DynamicResource Font.Mono}" FontSize="12"
@@ -99,7 +102,7 @@
         <DockPanel IsVisible="{Binding IsPlan}" LastChildFill="False">
           <Button DockPanel.Dock="Left" Classes="act" Content="继续修改" Command="{Binding ToggleNoteCommand}" />
           <WrapPanel DockPanel.Dock="Right" HorizontalAlignment="Right">
-            <Button Classes="act" Content="批准，自动审批" Command="{Binding ApprovePlanAutoReviewCommand}" />
+            <Button Classes="act" Content="批准，自动审批" IsVisible="{Binding AllowPlanAuto}" Command="{Binding ApprovePlanAutoReviewCommand}" />
             <Button Classes="primary act" Content="批准，按需审批" Command="{Binding ApprovePlanCommand}" />
           </WrapPanel>
         </DockPanel>

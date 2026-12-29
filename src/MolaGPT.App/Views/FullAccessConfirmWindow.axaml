@@ -15,7 +15,7 @@
 
   <views:MolaContentWindow.Header>
     <Border Height="52"
-            Background="{DynamicResource Brush.Bg.Tertiary}"
+            Background="{DynamicResource Brush.Bg.Secondary}"
             BorderBrush="{DynamicResource Brush.Divider}"
             BorderThickness="0,0,0,1"
             Padding="20,0">
@@ -81,8 +81,8 @@
 
   <Window.Styles>
     <Style Selector="Border.scopecard">
-      <Setter Property="Background" Value="{DynamicResource Brush.Bg.Secondary}" />
-      <Setter Property="BorderBrush" Value="{DynamicResource Brush.Divider}" />
+      <Setter Property="Background" Value="{DynamicResource Brush.Bg.Tertiary}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
       <Setter Property="BorderThickness" Value="1" />
       <Setter Property="CornerRadius" Value="{DynamicResource Radius.Md}" />
     </Style>
@@ -136,6 +136,9 @@
     <Style Selector="Button.dangeraction:pointerover /template/ Border#PART_Root">
       <Setter Property="Background" Value="{DynamicResource Brush.Danger.Surface}" />
       <Setter Property="BorderBrush" Value="{DynamicResource Brush.Error}" />
+    </Style>
+    <Style Selector="Button.dangeraction:pressed /template/ Border#PART_Root">
+      <Setter Property="Background" Value="{DynamicResource Brush.Danger.Border}" />
     </Style>
     <Style Selector="Button.dangeraction:pointerover">
       <Setter Property="Foreground" Value="{DynamicResource Brush.Danger.Foreground}" />

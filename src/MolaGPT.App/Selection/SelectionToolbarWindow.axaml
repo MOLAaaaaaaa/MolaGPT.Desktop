@@ -25,7 +25,10 @@
       <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Primary}" />
     </Style>
     <Style Selector="Button.tb:pressed, Button.tb.pressed">
-      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary}" />
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Text}" />
+    </Style>
+    <Style Selector="Button.tb.undo">
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Text}" />
     </Style>
   </Window.Styles>
 
@@ -92,8 +95,8 @@
 
       <StackPanel Name="DonePanel" Orientation="Horizontal" Spacing="2" IsVisible="False">
         <TextBlock Name="DoneText" Margin="10,0,4,0" FontSize="12" MaxWidth="480" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
-        <Button Classes="tb" Tag="撤销" Click="OnAction" AutomationProperties.Name="撤销">
-          <TextBlock Text="撤销" Foreground="{DynamicResource Brush.Primary}" VerticalAlignment="Center" />
+        <Button Classes="tb undo" Tag="撤销" Click="OnAction" AutomationProperties.Name="撤销">
+          <TextBlock Text="撤销" VerticalAlignment="Center" />
         </Button>
       </StackPanel>
     </Panel>

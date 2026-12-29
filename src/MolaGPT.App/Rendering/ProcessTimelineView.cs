@@ -349,7 +349,7 @@ public sealed class ProcessTimelineView : Decorator
     {
         var secondary = TryBrush("Brush.Text.Secondary");
         var muted = TryBrush("Brush.Text.Muted");
-        var primary = TryBrush("Brush.Primary");
+        var primary = TryBrush("Brush.Primary.Text");
 
         _title.Foreground = _row?.IsStopped == true ? muted ?? secondary : secondary;
         _chevron.Foreground = secondary;

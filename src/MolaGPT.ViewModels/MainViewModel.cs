@@ -103,6 +103,11 @@ public sealed partial class MainViewModel : ObservableObject
         _chat.AutoCollapseThinking = _settings.AutoCollapseThinking;
         _chat.CodeFenceKinds = _settings.CodeFenceKinds;
 
+        _composer.DispatchChanged += id =>
+        {
+            if (Chat.ConversationId == id) Chat.RefreshDispatchCards();
+            _conversationList.UpdateDispatchSummary(id);
+        };
         _composer.UserQuestions.PendingChanged += RefreshAwaiting;
         _composer.Approvals.PendingChanged += RefreshAwaiting;
         void RefreshAwaiting(string id) => _conversationList.SetAwaiting(id,
@@ -124,6 +129,12 @@ public sealed partial class MainViewModel : ObservableObject
                 Composer.StopConversation(id);
                 Chat.Tasks?.StopConversation(id);
             }
+            if (Chat.ParentConversationId is { } parent && ids.Contains(parent))
+            {
+                Chat.ParentConversationId = Chat.ParentConversationTitle = null;
+                Chat.DispatchLimit = null;
+            }
+            Chat.RefreshDispatchCards();
             if (!string.IsNullOrEmpty(Chat.ConversationId) && ids.Contains(Chat.ConversationId))
             {
                 Composer.DetachToBackground();
@@ -476,6 +487,19 @@ public sealed partial class MainViewModel : ObservableObject
             }
         };
         Chat.ArtifactWorkspace.LiveArtifactChanged += OnLiveArtifactChanged;
+        Chat.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName != nameof(ChatViewModel.HasDispatches)) return;
+            if (Chat.HasDispatches && Settings.CollaborationOpen && !ArtifactPanelVisible && !_autoOpenDismissed)
+                ShowSubagentList();
+            OnPropertyChanged(nameof(IsArtifactPanelAvailable));
+            OnPropertyChanged(nameof(IsArtifactHandleVisible));
+            if (!Chat.HasSubagents && SubagentPanelSelected)
+            {
+                SubagentPanelSelected = false;
+                if (!Chat.HasArtifacts) ArtifactPanelVisible = false;
+            }
+        };
         Chat.Subagents.CollectionChanged += (_, _) =>
         {
             OnPropertyChanged(nameof(IsArtifactPanelAvailable));
@@ -493,7 +517,7 @@ public sealed partial class MainViewModel : ObservableObject
         Chat.TaskChanged += task =>
         {
             if (task.ConversationId != Chat.ConversationId || !task.IsRunning
-                || task.Kind != AgentTaskKinds.Agent || ArtifactPanelVisible || _autoOpenDismissed)
+                || !Settings.CollaborationOpen || task.Kind != AgentTaskKinds.Agent || ArtifactPanelVisible || _autoOpenDismissed)
                 return;
             SubagentPanelSelected = true;
             ArtifactPanelVisible = true;
@@ -528,6 +552,7 @@ public sealed partial class MainViewModel : ObservableObject
             SubagentPanelSelected = false;
             ArtifactPanelVisible = false;
             _autoOpenDismissed = false;
+            if (Chat.HasDispatches && Settings.CollaborationOpen) ShowSubagentList();
         };
         Composer.MessageSubmitted += () => _autoOpenDismissed = false;
     }
@@ -693,6 +718,14 @@ public sealed partial class MainViewModel : ObservableObject
     private void ToggleArtifactPanel(string? section)
     {
         var agents = section == "agents";
+        if (agents || section is null && SubagentsOpen)
+            Settings.CollaborationOpen = !SubagentsOpen;
+        if (agents && !SubagentsOpen)
+        {
+            if (Chat.InspectingDispatch) Chat.InspectDispatch(null);
+            if (Chat.AttentionCount > 0) Chat.DispatchFilter = 1;
+            else if (Chat.HasDispatches && Chat.EmptyDispatches) Chat.DispatchFilter = Chat.SubagentCount == 0 ? 2 : 0;
+        }
         if (section is null || (ArtifactPanelVisible && SubagentPanelSelected == agents))
         {
             ArtifactPanelVisible = false;
@@ -783,6 +816,12 @@ public sealed partial class MainViewModel : ObservableObject
         Composer.IsImageGenerationMode = false;
         Chat.StartDraftConversation();
         if (project is { IsRemoved: false }) Chat.ActiveProjectId = project.Id;
+    }
+
+    [RelayCommand]
+    private async Task OpenParentAsync()
+    {
+        if (Chat.ParentConversationId is { } id) await OpenConversationAsync(id);
     }
 
     public async Task<bool> OpenConversationAsync(string id)

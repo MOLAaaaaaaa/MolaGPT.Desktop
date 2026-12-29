@@ -4,12 +4,14 @@ using System.Text.Json.Nodes;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using MolaGPT.Core.Chat;
+using MolaGPT.Core.Chat.Agents;
 using MolaGPT.Core.Chat.Agents.External;
 using MolaGPT.Core.Chat.Agents.Pi;
 using MolaGPT.Core.Chat.Tasks;
 using MolaGPT.Core.Chat.Tools.PythonExecution;
 using MolaGPT.Core.Models;
 using MolaGPT.Storage;
+using MolaGPT.Storage.Repositories;
 
 namespace MolaGPT.ViewModels;
 
@@ -71,9 +73,10 @@ public sealed partial class ChatViewModel
 
     public int RunningTaskCount => ConversationTasks.Count;
     public bool HasRunningTasks => ConversationTasks.Count > 0;
-    public int SubagentCount => Subagents.Count;
+    public bool ShowSubagentCount => SubagentCount > 0;
+    public int SubagentCount => Subagents.Count + _collaborators;
     public bool HasMultipleSubagents => Subagents.Count > 1;
-    public bool HasSubagents => Subagents.Count > 0;
+    public bool HasSubagents => Subagents.Count > 0 || HasDispatches;
     [ObservableProperty] private bool _hasRunningSubagents;
 
     /// <summary>Every task change in every conversation, on the UI thread.</summary>
@@ -110,6 +113,7 @@ public sealed partial class ChatViewModel
         Subagents.CollectionChanged += (_, _) =>
         {
             OnPropertyChanged(nameof(SubagentCount));
+            OnPropertyChanged(nameof(ShowSubagentCount));
             OnPropertyChanged(nameof(HasMultipleSubagents));
             OnPropertyChanged(nameof(HasSubagents));
         };
@@ -176,16 +180,26 @@ public sealed partial class ChatViewModel
         }
     }
 
+    internal void ResolveChild(string conversation, string messageId, string batch, string child, string status)
+    {
+        if (_messageRepo is null) return;
+        _messageRepo.ResolveChild(conversation, messageId, batch, child, status);
+        if (conversation != ConversationId) return;
+        var frame = Messages.FirstOrDefault(m => m.MessageId == messageId)?.ServerSubagents
+            ?? _pendingOlderMessages.FirstOrDefault(m => m.Id == messageId)?.Subagents;
+        if (MessageRepository.ResolveChildStatus(frame, batch, child, status)) RefreshServerSubagents();
+    }
+
     private IReadOnlyList<JsonObject> _externalChildren = [];
 
     public ExternalThread? GetExternalThread(string conversationId)
     {
         if (!IsConversationLoading && ConversationId == conversationId && ActiveProvider is ExternalAgentProvider active
             && RoleContext.Agent?.SessionId is { } session)
-            return new(active, session, ActiveProject?.Path ?? PythonExecutionTool.GetSessionDirectory(conversationId));
+            return new(active, session, WorkDirectory ?? ActiveProject?.Path ?? PythonExecutionTool.GetSessionDirectory(conversationId));
         if (ReadStoredConversation(conversationId) is not { Provider: ExternalAgentProvider provider } stored
             || stored.RoleContext.Agent?.SessionId is not { } parent) return null;
-        return new(provider, parent, Projects?.Find(stored.Row.ProjectId)?.Path ?? PythonExecutionTool.GetSessionDirectory(conversationId));
+        return new(provider, parent, stored.Row.WorkDir ?? Projects?.Find(stored.Row.ProjectId)?.Path ?? PythonExecutionTool.GetSessionDirectory(conversationId));
     }
 
     private async Task RestoreExternalChildrenAsync(ExternalThread thread, CancellationToken ct)
@@ -209,6 +223,155 @@ public sealed partial class ChatViewModel
         if (item.ExternalChildId is { } child && ConversationId is { } id && GetExternalThread(id) is { } thread
             && item.Id == $"server:{thread.Batch}:{child}")
             _ = item.ReadExternalAsync(thread, child, NavigationToken);
+    }
+
+    private readonly Dictionary<string, SubagentViewModel> _dispatchCards = [];
+
+    private int _collaborators;
+    public int AttentionCount { get; private set; }
+    public string CollaborationTitle => AttentionCount > 0 ? $"协作 · {AttentionCount} 需关注" : "协作任务";
+    public string? InspectedDispatch { get; private set; }
+    public bool InspectingDispatch => InspectedDispatch is not null;
+    public void InspectDispatch(string? task)
+    {
+        InspectedDispatch = task;
+        OnPropertyChanged(nameof(InspectingDispatch));
+        LoadDispatchPage();
+    }
+    private readonly Stack<long> _dispatchPages = [];
+    private long _nextDispatchCursor;
+    public bool HasDispatches { get; private set; }
+    public IReadOnlyList<DispatchCard> DispatchRows { get; private set; } = [];
+    public bool MoreDispatches { get; private set; }
+    public bool PreviousDispatches => !InspectingDispatch && _dispatchPages.Count > 0;
+    public bool EmptyDispatches => DispatchRows.Count == 0;
+    public bool CanTidy => DispatchFilter == 2 && (MoreDispatches || PreviousDispatches
+        ? DispatchRows.Any(t => t.CanArchive) : DispatchRows.Count(t => t.CanArchive) > 1);
+    [ObservableProperty] private int _dispatchFilter;
+    public string AttentionLabel => AttentionCount == 0 ? "需关注" : $"需关注 {AttentionCount}";
+    public bool ActiveTab => DispatchFilter == 0;
+    public bool AttentionTab => DispatchFilter == 1;
+    public bool HistoryTab => DispatchFilter == 2;
+    public bool ArchiveTab => DispatchFilter == 3;
+    public bool ShowGroupNote => ActiveTab && !InspectingDispatch && DispatchRows.Any(t => t.Grouped);
+
+    partial void OnDispatchFilterChanged(int value)
+    {
+        _dispatchPages.Clear();
+        foreach (var name in new[] { nameof(ActiveTab), nameof(AttentionTab), nameof(HistoryTab), nameof(ArchiveTab) })
+            OnPropertyChanged(name);
+        LoadDispatchPage();
+    }
+
+    [RelayCommand]
+    private void DispatchPage(string? direction)
+    {
+        if (direction == "next" && MoreDispatches) _dispatchPages.Push(_nextDispatchCursor);
+        else if (direction == "previous" && PreviousDispatches) _dispatchPages.Pop();
+        LoadDispatchPage();
+    }
+
+    private bool DispatchVisible(string? providerId) =>
+        AccountProvidersAllowed || !MolaGptProviderIds.IsMolaGptAccount(providerId);
+
+    private void LoadDispatchPage()
+    {
+        var filter = DispatchFilter switch { 1 => "attention", 2 => "history", 3 => "archive", _ => "active" };
+        if (InspectedDispatch is { } key && ConversationId is { } parent)
+        {
+            var card = _conversationRepo?.DispatchCards(parent, "references", ids: [key]).SingleOrDefault();
+            if (card is not null && (AccountProvidersAllowed || !MolaGptProviderIds.IsMolaGptAccount(card.ProviderId)))
+            {
+                DispatchRows = [card with { IsDetail = true }];
+                MoreDispatches = false;
+                OnPropertyChanged(nameof(DispatchRows));
+                OnPropertyChanged(nameof(ShowGroupNote));
+                OnPropertyChanged(nameof(EmptyDispatches));
+                OnPropertyChanged(nameof(MoreDispatches));
+                OnPropertyChanged(nameof(PreviousDispatches));
+                return;
+            }
+            InspectedDispatch = null;
+            OnPropertyChanged(nameof(InspectingDispatch));
+        }
+        IReadOnlyList<DispatchCard> page;
+        while (true)
+        {
+            page = ConversationId is { } id ? _conversationRepo?.DispatchCards(id, filter,
+                _dispatchPages.TryPeek(out var before) ? before : long.MaxValue, allowed: DispatchVisible) ?? [] : [];
+            if (page.Count > 0 || !_dispatchPages.TryPop(out _)) break;
+        }
+        MoreDispatches = filter != "active" && page.Count > 32;
+        if (MoreDispatches) _nextDispatchCursor = page[31].Cursor;
+        DispatchRows = MoreDispatches ? page.Take(32).ToArray() : page;
+        foreach (var property in new[] { nameof(DispatchRows), nameof(MoreDispatches), nameof(PreviousDispatches), nameof(EmptyDispatches), nameof(ShowGroupNote), nameof(CanTidy) })
+            OnPropertyChanged(property);
+    }
+
+    internal void RefreshDispatchCards(bool reset = false)
+    {
+        if (reset)
+        {
+            _dispatchPages.Clear();
+            InspectedDispatch = null;
+            OnPropertyChanged(nameof(InspectingDispatch));
+            DispatchFilter = 0;
+        }
+        var id = ConversationId;
+        var tasks = id is null ? [] : _conversationRepo?.DispatchCards(id, allowed: DispatchVisible) ?? [];
+        var wasAvailable = HasDispatches;
+        var summary = id is null ? default : _conversationRepo?.DispatchSummary(id, DispatchVisible) ?? default;
+        AttentionCount = summary.AttentionCount;
+        OnPropertyChanged(nameof(AttentionCount));
+        OnPropertyChanged(nameof(AttentionLabel));
+        OnPropertyChanged(nameof(CollaborationTitle));
+        HasDispatches = summary.Available;
+        if (AttentionCount > 0 && (!wasAvailable || reset)) DispatchFilter = 1;
+        else if (HasDispatches && (!wasAvailable || reset) && tasks.All(t => !t.IsActive && !t.CanRetry && t.Report is not ("pending" or "sending")))
+            DispatchFilter = tasks.Count == 0 ? 3 : 2;
+        _collaborators = tasks.Where(t => t.IsActive || t.CanRetry || t.Report is "pending" or "sending")
+            .Select(t => t.ChildId).Distinct().Count();
+        foreach (var property in new[] { nameof(HasDispatches), nameof(SubagentCount), nameof(ShowSubagentCount), nameof(HasSubagents) })
+            OnPropertyChanged(property);
+        if (HasDispatches || DispatchRows.Count > 0) LoadDispatchPage();
+        var references = Messages.SelectMany(m => m.ToolCalls)
+            .Where(t => t.Name is "delegate_task" or "send_message").Select(t => AgentDispatch.TaskId(t.ResultPreviewJson))
+            .Concat(Messages.Select(m => m.TaskNotification is { Count: 1 } notice && notice.Id.StartsWith("dispatch-", StringComparison.Ordinal) ? notice.Id : null))
+            .OfType<string>().Except(tasks.Select(t => t.Id)).ToArray();
+        if (references.Length > 0 && id is not null && _conversationRepo is not null)
+            tasks = tasks.Concat(_conversationRepo.DispatchCards(id, "references", ids: references)).ToArray();
+        var ids = tasks.Select(t => t.Id).ToHashSet();
+        foreach (var key in _dispatchCards.Keys.Where(key => !ids.Contains(key)).ToArray())
+        {
+            _dispatchCards[key].Dispose();
+            _dispatchCards.Remove(key);
+        }
+        foreach (var task in tasks)
+        {
+            if (!AccountProvidersAllowed && MolaGptProviderIds.IsMolaGptAccount(task.ProviderId))
+            {
+                if (_dispatchCards.Remove(task.Id, out var orphan)) orphan.Dispose();
+                continue;
+            }
+            var name = ExternalAgents.NameOfProvider(task.ProviderId) ?? "MolaGPT";
+            var info = new JsonObject
+            {
+                ["id"] = task.Id, ["status"] = task.Status, ["started_at"] = task.CreatedAt,
+                ["ended_at"] = task.EndedAt, ["model"] = task.ModelId, ["error"] = task.FailureText, ["state_text"] = task.StateText, ["can_stop"] = task.CanStop,
+                ["label"] = $"{name} · {task.Title}" + (task.ModelId is null or "default" ? "" : $" · {task.ModelId}")
+            };
+            if (_dispatchCards.TryGetValue(task.Id, out var card)) card.UpdateServer(info);
+            else _dispatchCards[task.Id] = card = new SubagentViewModel(task.Id, info) { ConversationId = task.ChildId };
+            card.Dispatch = task;
+        }
+        foreach (var message in Messages) NameTaskNotice(message);
+        RefreshServerSubagents();
+    }
+
+    private void NameTaskNotice(MessageViewModel message)
+    {
+        if (message.TaskNotification is { Count: 1 } notice && _dispatchCards.TryGetValue(notice.Id, out var card))
+            message.NameTaskNotice(card.Dispatch!.Title);
     }
 
     public void RefreshServerSubagents()
@@ -245,7 +408,8 @@ public sealed partial class ChatViewModel
         foreach (var (id, agent) in current)
         {
             var item = Subagents.FirstOrDefault(item => item.Id == id);
-            if (item is null) Subagents.Add(new SubagentViewModel(id, agent));
+            if (item is null) Subagents.Add(new SubagentViewModel(id, agent,
+                id.StartsWith("server:claude:", StringComparison.Ordinal) ? StopClaudeTask : null));
             else item.UpdateServer(agent);
         }
         var byId = Subagents.ToDictionary(item => item.Id);
@@ -265,7 +429,10 @@ public sealed partial class ChatViewModel
                     if (byId.TryGetValue("server:" + id, out var agent)) links.Add((toolId, agent));
             }
             foreach (var tool in message.ToolCalls)
-                if (tool.SpawnedAgentId is { } id && byId.TryGetValue(id, out var agent))
+                if (tool.Name is "delegate_task" or "send_message" && AgentDispatch.TaskId(tool.ResultPreviewJson) is { } task
+                    && _dispatchCards.TryGetValue(task, out var card))
+                    links.Add((tool.Id, card));
+                else if (tool.SpawnedAgentId is { } id && byId.TryGetValue(id, out var agent))
                     links.Add((tool.Id, agent));
             if (!links.SequenceEqual(message.InlineAgents)) message.InlineAgents = links;
         }
@@ -412,6 +579,13 @@ public sealed partial class ChatViewModel
         catch (JsonException) { return null; }
     }
 
+    private async void StopClaudeTask(string id)
+    {
+        if (ActiveProvider is not ExternalAgentProvider provider || ConversationId is not { } conversation) return;
+        try { await provider.StopBackgroundAsync(conversation, id); }
+        catch (ExternalAgentException ex) { System.Diagnostics.Trace.TraceWarning(ex.Message); }
+    }
+
     public void StopTask(string taskId)
     {
         if (_tasks is null || string.IsNullOrEmpty(ConversationId)) return;
@@ -420,7 +594,7 @@ public sealed partial class ChatViewModel
 
     private void UpdateTaskClock()
     {
-        HasRunningSubagents = Subagents.Any(a => a.IsRunning);
+        HasRunningSubagents = Subagents.Any(a => a.IsRunning) || _dispatchCards.Values.Any(a => a.IsRunning);
         if (ConversationTasks.Count == 0 && !HasRunningSubagents)
         {
             _taskClock?.Dispose();
@@ -433,6 +607,7 @@ public sealed partial class ChatViewModel
             {
                 foreach (var chip in ConversationTasks) chip.Tick();
                 foreach (var agent in Subagents) agent.Tick();
+                foreach (var card in _dispatchCards.Values.Where(c => c.IsRunning)) card.Tick();
             }
             _post?.Invoke(Tick);
         }, null, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1));
@@ -465,18 +640,22 @@ public sealed partial class ChatViewModel
         };
         PersistMessage(vm, conversationId);
         vm.VersionSelected += OnMessageVersionSelected;
-        if (ConversationId == conversationId) Messages.Add(vm);
+        if (ConversationId == conversationId)
+        {
+            NameTaskNotice(vm);
+            Messages.Add(vm);
+        }
         TouchConversation(conversationId);
         return vm;
     }
 
     /// <summary>A new, still-streaming reply after <paramref name="parent"/>, carrying
     /// over the labels of the reply it continues.</summary>
-    public MessageViewModel BeginAssistantMessageFor(string conversationId, MessageViewModel parent, MessageViewModel labels)
+    public MessageViewModel BeginAssistantMessageFor(string conversationId, MessageViewModel? parent, MessageViewModel labels)
     {
         var vm = new MessageViewModel(ChatMessage.RoleAssistant, string.Empty, DateTimeOffset.UtcNow)
         {
-            ParentMessageId = parent.MessageId,
+            ParentMessageId = parent?.MessageId ?? _messageRepo?.GetActiveLeaf(conversationId)?.Id,
             IsStreaming = true,
             ModelLabel = labels.ModelLabel,
             ProviderLabel = labels.ProviderLabel,
@@ -564,7 +743,7 @@ public sealed partial class ChatViewModel
             var context = RoleJson.Deserialize<ConversationRoleContext>(contextJson);
             if (message.Role != ChatMessage.RoleAssistant || context.Agent?.SessionId is not { } sessionId) return null;
             var prompts = kept.Where(m => m.Role == ChatMessage.RoleUser).Select(m => m.Content).ToArray();
-            var folder = (sourceId == ConversationId ? ActiveProject : Projects?.Find(source.ProjectId))?.Path
+            var folder = source.WorkDir ?? (sourceId == ConversationId ? ActiveProject : Projects?.Find(source.ProjectId))?.Path
                 ?? PythonExecutionTool.GetSessionDirectory(sourceId);
             (forkId, context.Agent.PendingFork) = await external.ForkAsync(folder, sessionId, context.Agent.PendingFork, prompts, retry: false, ct);
             context.Agent.SessionId = forkId;
@@ -588,7 +767,8 @@ public sealed partial class ChatViewModel
             PersonaId = source.PersonaId,
             SystemPromptMode = source.SystemPromptMode,
             RoleContextJson = contextJson,
-            ProjectId = source.ProjectId
+            ProjectId = source.ProjectId,
+            WorkDir = source.WorkDir
         };
         _conversationRepo.CreateWithMessages(row, kept
             .Select(item => new MessageRow(

@@ -15,6 +15,8 @@ public sealed partial class ChatViewModel
     private readonly Dictionary<string, Task> _messageWrites = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, MessagePersistenceSnapshot> _unsavedMessages = new();
 
+    internal event Action<string>? MessageSaveRecovered;
+
     internal bool HasUnsavedMessages(string conversationId) =>
         _unsavedMessages.Values.Any(message => message.ConversationId == conversationId);
 
@@ -58,7 +60,8 @@ public sealed partial class ChatViewModel
             }
             else if (!_messageRepo!.Update(messageId, content, meta))
                 throw new InvalidOperationException("消息已不存在，无法保存回答。");
-            _unsavedMessages.TryRemove(messageId, out _);
+            if (_unsavedMessages.TryRemove(messageId, out _) && snapshot.ConversationId is { } id)
+                PostToUi(() => MessageSaveRecovered?.Invoke(id));
         }
         catch
         {

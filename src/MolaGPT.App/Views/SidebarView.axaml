@@ -188,7 +188,7 @@
       <Grid ColumnDefinitions="*,Auto">
         <TextBlock Text="{Binding SelectionSummary}" FontSize="12"
                    FontWeight="SemiBold" VerticalAlignment="Center"
-                   Foreground="{DynamicResource Brush.Primary.Hover}" />
+                   Foreground="{DynamicResource Brush.Primary.Text}" />
         <Button Grid.Column="1" Classes="headericon" Width="28" Height="28"
                 Command="{Binding DeleteSelectedConversationsCommand}"
                 ToolTip.Tip="删除已选对话">
@@ -213,12 +213,12 @@
                 Command="{Binding UndoDeleteCommand}" />
         <TextBlock DockPanel.Dock="Left" Classes="icon" Text="&#xE74D;" FontSize="12"
                    VerticalAlignment="Center" Margin="0,0,8,0"
-                   Foreground="{DynamicResource Brush.Primary.Hover}" />
+                   Foreground="{DynamicResource Brush.Primary.Text}" />
         <StackPanel VerticalAlignment="Center">
           <TextBlock Text="{Binding PendingUndoMessage}"
                      TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"
                      FontSize="12.5" FontWeight="SemiBold"
-                     Foreground="{DynamicResource Brush.Primary.Hover}" />
+                     Foreground="{DynamicResource Brush.Primary.Text}" />
           <TextBlock Text="{Binding PendingUndoMemoryNote}"
                      IsVisible="{Binding PendingUndoDeletesMemories}"
                      TextWrapping="Wrap" FontSize="11" Margin="0,2,0,0"
@@ -354,25 +354,50 @@
 
     <DataTemplate DataType="vm:ConversationListItem">
       <Grid ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto" Background="Transparent"
-            ContextFlyout="{StaticResource SharedConversationFlyout}">
+            Classes.nestedConversation="{Binding IsChild}" ContextFlyout="{StaticResource SharedConversationFlyout}">
 
-        <Image Width="15" Height="15" Margin="0,0,8,0" IsVisible="{Binding IsExternalAgent}"
-               Source="{Binding AgentId, Converter={x:Static views:WorkEnginePicker.IconConverter}}"
-               RenderOptions.BitmapInterpolationMode="HighQuality" />
-        <Panel Grid.Column="0" Grid.Row="0"
-               Classes="rowicon" IsVisible="{Binding !IsExternalAgent}"
-               Width="13" Height="15"
-               ClipToBounds="False"
-               VerticalAlignment="Center"
-               Margin="0,0,10,0">
-          <r:MolaGlyphIcon IsVisible="{Binding IsCloudChat}"
-                           Width="15" Height="15"
-                           HorizontalAlignment="Center" VerticalAlignment="Center" />
-          <TextBlock Classes="icon"
-                     IsVisible="{Binding !IsCloudChat}"
-                     Text="{Binding IconGlyph}"
-                     FontSize="13"
-                     HorizontalAlignment="Center" VerticalAlignment="Center" />
+        <Grid.Styles>
+          <Style Selector="Grid.nestedConversation">
+            <Setter Property="Margin" Value="17,0,0,0" />
+          </Style>
+        </Grid.Styles>
+        <Path IsVisible="{Binding IsChild}" Data="M1,0 L1,9 Q1,12 4,12 L10,12" Margin="-14,-4,0,0"
+              Stroke="{DynamicResource Brush.Border.Strong}" StrokeThickness="1" HorizontalAlignment="Left" VerticalAlignment="Center" />
+        <ItemsControl ItemsSource="{Binding CollapsedEngines}" IsVisible="{Binding ShowEngineLogos}"
+                      VerticalAlignment="Center" Margin="-2,0,7,0" IsHitTestVisible="False">
+          <ItemsControl.ItemsPanel>
+            <ItemsPanelTemplate>
+              <StackPanel Orientation="Horizontal" Spacing="-7" />
+            </ItemsPanelTemplate>
+          </ItemsControl.ItemsPanel>
+          <ItemsControl.ItemTemplate>
+            <DataTemplate x:DataType="x:String">
+              <Border Background="{DynamicResource Brush.Bg.Secondary}" CornerRadius="10" Padding="1" ClipToBounds="True">
+                <Image Width="17" Height="17" RenderOptions.BitmapInterpolationMode="HighQuality"
+                       Source="{Binding Converter={x:Static views:WorkEnginePicker.IconConverter}}" />
+              </Border>
+            </DataTemplate>
+          </ItemsControl.ItemTemplate>
+        </ItemsControl>
+        <Panel IsVisible="{Binding !ShowEngineLogos}">
+          <Image Width="15" Height="15" Margin="0,0,8,0" IsVisible="{Binding IsExternalAgent}"
+                 Source="{Binding AgentId, Converter={x:Static views:WorkEnginePicker.IconConverter}}"
+                 RenderOptions.BitmapInterpolationMode="HighQuality" />
+          <Panel Grid.Column="0" Grid.Row="0"
+                 Classes="rowicon" IsVisible="{Binding !IsExternalAgent}"
+                 Width="13" Height="15"
+                 ClipToBounds="False"
+                 VerticalAlignment="Center"
+                 Margin="0,0,10,0">
+            <r:MolaGlyphIcon IsVisible="{Binding IsCloudChat}"
+                             Width="15" Height="15"
+                             HorizontalAlignment="Center" VerticalAlignment="Center" />
+            <TextBlock Classes="icon"
+                       IsVisible="{Binding !IsCloudChat}"
+                       Text="{Binding IconGlyph}"
+                       FontSize="13"
+                       HorizontalAlignment="Center" VerticalAlignment="Center" />
+          </Panel>
         </Panel>
 
         <Grid Grid.Column="1" Grid.Row="0" ColumnDefinitions="*,Auto,Auto">
@@ -404,6 +429,13 @@
               <Ellipse Width="4" Height="4" Fill="{DynamicResource Brush.Primary}" Opacity="0.6" />
             </StackPanel>
 
+            <Button Classes="ghost" Click="OnToggleChildren" IsVisible="{Binding HasChildren}"
+                    ToolTip.Tip="子任务" Padding="5,1" MinHeight="18" VerticalContentAlignment="Center">
+              <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                <TextBlock Classes="icon" Text="{Binding ChildChevron}" FontSize="9" VerticalAlignment="Center" />
+                <TextBlock Text="{Binding ChildSummary}" FontSize="11" VerticalAlignment="Center" />
+              </StackPanel>
+            </Button>
             <TextBlock Text="{Binding AwaitingLabel}" IsVisible="{Binding IsAwaiting}"
                        FontSize="{DynamicResource Font.Size.XSmall}"
                        Foreground="{DynamicResource Brush.Warning}"
@@ -450,10 +482,10 @@
   <UserControl.Styles>
     <!-- Selected conversation: brand text, matching the WPF trigger. -->
     <Style Selector="ListBoxItem:selected:not(.bare) TextBlock, Button.project.current TextBlock">
-      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Hover}" />
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Text}" />
     </Style>
     <Style Selector="ListBoxItem:selected:not(.bare) r|MolaGlyphIcon">
-      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Hover}" />
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Text}" />
     </Style>
 
     <!-- Time ⇄ delete swap. Both live in the same fixed slot, so only their
@@ -512,7 +544,7 @@
       <Setter Property="CornerRadius" Value="{DynamicResource Radius.Sm}" />
     </Style>
     <Style Selector="Button.rowaction:pointerover">
-      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary}" />
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Text}" />
     </Style>
     <Style Selector="Button.rowdelete:pointerover">
       <Setter Property="Foreground" Value="{DynamicResource Brush.Error}" />
@@ -525,7 +557,7 @@
       <Setter Property="CornerRadius" Value="{DynamicResource Radius.Sm}" />
       <Setter Property="Padding" Value="12,8" />
       <Setter Property="Margin" Value="14,4,12,12" />
-      <Setter Property="BoxShadow" Value="0 4 20 0 #3D000000" />
+      <Setter Property="BoxShadow" Value="{DynamicResource Shadow.Toast}" />
     </Style>
     <!-- The undo toast is a deadline: it appears after a delete and takes the
          only chance to get the conversation back with it. Sliding up from the
@@ -599,7 +631,7 @@
       <Setter Property="BorderBrush" Value="{DynamicResource Brush.Primary.Border}" />
     </Style>
     <Style Selector="Button.pillcompanion:pointerover">
-      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary}" />
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Text}" />
     </Style>
     <Style Selector="Button.pillcompanion:pressed">
       <Setter Property="RenderTransform" Value="scale(0.97)" />
@@ -662,12 +694,12 @@
     </Style>
     <Style Selector="Button.sourcepick.filtered">
       <Setter Property="Background" Value="{DynamicResource Brush.Primary.Soft}" />
-      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Hover}" />
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Text}" />
     </Style>
 
     <Style Selector="Border.searchbox">
-      <Setter Property="Background" Value="{DynamicResource Brush.Bg.Tertiary}" />
-      <Setter Property="BorderBrush" Value="Transparent" />
+      <Setter Property="Background" Value="{DynamicResource Brush.Bg.Sunken}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border.Subtle}" />
       <Setter Property="BorderThickness" Value="1" />
       <Setter Property="CornerRadius" Value="{DynamicResource Radius.Sm}" />
       <Setter Property="Transitions">

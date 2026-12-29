@@ -9,18 +9,30 @@ namespace MolaGPT.Core.Remote;
 /// </summary>
 public static class ApprovalScope
 {
-    private static readonly AsyncLocal<string?> Current = new();
+    private sealed class Scope(string? id, bool delegated)
+    {
+        public string? Id => id;
+        public bool Delegated => delegated;
+        public string? Note;
+    }
+    private static readonly AsyncLocal<Scope?> Current = new();
 
-    public static string? ConversationId => Current.Value;
+    public static string? ConversationId => Current.Value?.Id;
+    public static bool Delegated => Current.Value?.Delegated == true;
+    public static string? DenialNote
+    {
+        get => Current.Value?.Note;
+        set { if (Current.Value is { } scope) scope.Note = value?.Trim(); }
+    }
 
-    public static IDisposable Enter(string? conversationId)
+    public static IDisposable Enter(string? conversationId, bool delegated = false)
     {
         var previous = Current.Value;
-        Current.Value = conversationId;
+        Current.Value = new(conversationId, delegated);
         return new Exit(previous);
     }
 
-    private sealed class Exit(string? previous) : IDisposable
+    private sealed class Exit(Scope? previous) : IDisposable
     {
         public void Dispose() => Current.Value = previous;
     }

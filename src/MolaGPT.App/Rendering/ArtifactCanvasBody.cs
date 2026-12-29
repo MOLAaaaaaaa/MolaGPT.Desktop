@@ -180,7 +180,9 @@ public sealed class ArtifactCanvasBody : UserControl
             if (_pendingError is { } error) FixErrorRequested?.Invoke(this, error);
         };
         var errorRow = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto") };
-        errorRow.Children.Add(new TextBlock { Classes = { "icon" }, Text = "", FontSize = 12, Margin = new Thickness(0, 0, 6, 0), VerticalAlignment = VerticalAlignment.Center });
+        var errorIcon = new TextBlock { Classes = { "icon" }, Text = "", FontSize = 12, Margin = new Thickness(0, 0, 6, 0), VerticalAlignment = VerticalAlignment.Center };
+        errorIcon.Bind(TextBlock.ForegroundProperty, errorIcon.GetResourceObservable("Brush.Danger.Foreground"));
+        errorRow.Children.Add(errorIcon);
         Grid.SetColumn(_errorText, 1);
         errorRow.Children.Add(_errorText);
         Grid.SetColumn(fix, 2);
@@ -386,9 +388,12 @@ public sealed class ArtifactCanvasBody : UserControl
         _snapshotThemeChanged = false;
         _webZoom = 1;
         Track(null);
+        var bgColor = ThemeColor("Color.Bg.Primary",
+            ActualThemeVariant == Avalonia.Styling.ThemeVariant.Dark ? Color.Parse("#1C1C1F") : Colors.White);
         if (_web is null)
         {
             _web = new CanvasWebView();
+            _web.SetBackground(bgColor);
             // Parked before it is attached, so its window is never on screen
             // before the browser has drawn in it.
             _web.Park();
@@ -396,7 +401,7 @@ public sealed class ArtifactCanvasBody : UserControl
         }
 
         _web.AllowSuspend = false;
-        _web.SetBackground(ThemeColor("Color.Bg.Primary", Colors.White));
+        _web.SetBackground(bgColor);
 
         // A page already on screen stays there until its successor has loaded.
         // A web view that is only now appearing — the first time, which also
@@ -633,7 +638,8 @@ public sealed class ArtifactCanvasBody : UserControl
         // theme into the SVG when it draws, so a diagram is drawn again.
         if (_webMode && _item?.RenderKind != ArtifactRenderKind.Mermaid)
         {
-            _web?.SetBackground(ThemeColor("Color.Bg.Primary", Colors.White));
+            _web?.SetBackground(ThemeColor("Color.Bg.Primary",
+                ActualThemeVariant == Avalonia.Styling.ThemeVariant.Dark ? Color.Parse("#1C1C1F") : Colors.White));
             _sandbox.ApplyTheme(BuildTheme());
             return;
         }
@@ -674,12 +680,15 @@ public sealed class ArtifactCanvasBody : UserControl
         var dark = ActualThemeVariant == Avalonia.Styling.ThemeVariant.Dark;
         var variables = new List<KeyValuePair<string, string>>
         {
-            new("--mola-bg", Css(ThemeColor("Color.Bg.Primary", dark ? Color.Parse("#1A1A1A") : Colors.White))),
-            new("--mola-surface", Css(ThemeColor("Color.Bg.Secondary", dark ? Color.Parse("#2D2D2D") : Color.Parse("#F8F9FA")))),
-            new("--mola-text", Css(ThemeColor("Color.Text.Primary", dark ? Color.Parse("#E0E0E0") : Color.Parse("#212529")))),
-            new("--mola-muted", Css(ThemeColor("Color.Text.Secondary", dark ? Color.Parse("#B4B4B4") : Color.Parse("#6C757D")))),
-            new("--mola-border", Css(ThemeColor("Color.Border", dark ? Color.Parse("#404040") : Color.Parse("#DEE2E6")))),
-            new("--mola-accent", Css(ThemeColor("Color.Primary", Color.Parse("#BE727F")))),
+            new("--mola-bg", Css(ThemeColor("Color.Bg.Primary", dark ? Color.Parse("#1C1C1F") : Colors.White))),
+            new("--mola-surface", Css(ThemeColor(dark ? "Color.Bg.Tertiary" : "Color.Bg.Secondary", dark ? Color.Parse("#232327") : Color.Parse("#F8F9FA")))),
+            new("--mola-text", Css(ThemeColor("Color.Text.Primary", dark ? Color.Parse("#EDEDEF") : Color.Parse("#212529")))),
+            new("--mola-muted", Css(ThemeColor("Color.Text.Secondary", dark ? Color.Parse("#B0B0B8") : Color.Parse("#6C757D")))),
+            new("--mola-border", Css(ThemeColor("Color.Border", dark ? Color.Parse("#1FFFFFFF") : Color.Parse("#DEE2E6")))),
+            new("--mola-accent", Css(ThemeColor(dark ? "Color.Primary.Text" : "Color.Primary", dark ? Color.Parse("#E5A3B0") : Color.Parse("#BE727F")))),
+            new("--mola-danger-bg", Css(ThemeColor("Color.Danger.Surface", dark ? Color.Parse("#301A1D") : Color.Parse("#FDECEC")))),
+            new("--mola-danger-border", Css(ThemeColor("Color.Danger.Border", dark ? Color.Parse("#6E363C") : Color.Parse("#E8B0B0")))),
+            new("--mola-danger-fg", Css(ThemeColor("Color.Danger.Foreground", dark ? Color.Parse("#F8B4B8") : Color.Parse("#8A1C1C")))),
         };
         for (var i = 1; i <= 6; i++)
             variables.Add(new($"--mola-chart-{i}", Css(VisualTheme.Series(this, i - 1))));

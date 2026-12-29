@@ -67,7 +67,7 @@
         <Button Grid.Column="0" Name="PART_AfdianHome" Classes="outline" HorizontalAlignment="Stretch"
                 HorizontalContentAlignment="Center" Padding="14,8">
           <StackPanel Classes="inlinerow" Orientation="Horizontal" Spacing="7">
-            <TextBlock Classes="icon" Text="&#xEB51;" Foreground="{DynamicResource Brush.Primary}" />
+            <TextBlock Classes="icon" Text="&#xEB51;" Foreground="{DynamicResource Brush.Primary.Text}" />
             <TextBlock Text="前往爱发电" />
           </StackPanel>
         </Button>
@@ -138,14 +138,14 @@
     <Style Selector="Button.supportoption">
       <Setter Property="HorizontalAlignment" Value="Stretch" />
       <Setter Property="HorizontalContentAlignment" Value="Stretch" />
-      <Setter Property="Background" Value="{DynamicResource Brush.Bg.Secondary}" />
+      <Setter Property="Background" Value="{DynamicResource Brush.Bg.Tertiary}" />
       <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
       <Setter Property="BorderThickness" Value="1" />
       <Setter Property="CornerRadius" Value="{DynamicResource Radius.Md}" />
       <Setter Property="Padding" Value="16,13" />
     </Style>
     <Style Selector="Button.supportoption:pointerover /template/ Border#PART_Root">
-      <Setter Property="Background" Value="{DynamicResource Brush.Bg.Tertiary}" />
+      <Setter Property="Background" Value="{DynamicResource Brush.Bg.Control.Hover}" />
       <Setter Property="BorderBrush" Value="{DynamicResource Brush.Primary}" />
     </Style>
   </Window.Styles>

@@ -17,7 +17,7 @@ public sealed partial class RemoteControlHost
     private const int FileChunkBytes = 256 * 1024;
 
     /// <summary>Path by id, for the files on messages sent to a phone. It can read nothing else.</summary>
-    private readonly ConcurrentDictionary<string, string> _files = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, (string Conversation, string Path)> _files = new(StringComparer.Ordinal);
 
     /// <summary>Turns stored rows of one conversation into what a phone receives.</summary>
     private sealed class MessageProjector(RemoteControlHost host, string conversationId, Func<IReadOnlyList<MessageRow>> rows)
@@ -30,6 +30,9 @@ public sealed partial class RemoteControlHost
         {
             var message = RemoteProjection.Message(row, detail, _taskState);
             if (Files(row) is { Count: > 0 } files) message["files"] = files;
+            if (Text(message, "kind") == "task_notification" && ViewModels.TaskNotice.TryParse(row.Content) is { Count: 1 } notice
+                && host.DispatchRows(conversationId, "references", ids: [notice.Id]).FirstOrDefault() is { } task)
+                message["taskTitle"] = task.Title;
             return message;
         }
 
@@ -50,13 +53,18 @@ public sealed partial class RemoteControlHost
             }
             var results = tools.Where(t => Text(t, "name") == PythonExecutionTool.ToolName)
                 .Select(t => Text(t, "result_preview_json")).OfType<string>().ToArray();
-            _roots ??= [.. host._chat.Projects?.Find(host._conversations.Get(conversationId)?.ProjectId)?.Folders ?? [],
-                PythonExecutionTool.GetSessionDirectory(conversationId)];
+            if (_roots is null)
+            {
+                var stored = host._conversations.Get(conversationId);
+                var project = host._chat.Projects?.Find(stored?.ProjectId);
+                IReadOnlyList<string> folders = stored?.WorkDir is { } dir && dir != project?.Path ? [dir] : project?.Folders ?? [];
+                _roots = [.. folders, PythonExecutionTool.GetSessionDirectory(conversationId)];
+            }
 
             return new JsonArray(DeliverableFiles.Resolve(row.Content, edits, results, _roots).Select(file =>
             {
-                var id = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(file.FullPath)))[..32];
-                host._files[id] = file.FullPath;
+                var id = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(conversationId + "\n" + file.FullPath)))[..32];
+                host._files[id] = (conversationId, file.FullPath);
                 return (JsonNode)new JsonObject
                 {
                     ["id"] = id,
@@ -83,8 +91,10 @@ public sealed partial class RemoteControlHost
 
     private async Task<JsonObject> FileAsync(JsonObject args)
     {
-        if (!_files.TryGetValue(Text(args, "fileId") ?? string.Empty, out var path))
+        if (!_files.TryGetValue(Text(args, "fileId") ?? string.Empty, out var file))
             throw new RemoteError("not_found", "文件不可用，请重新打开对话");
+        if (!AllowedConversation(file.Conversation)) throw AccessDenied();
+        var path = file.Path;
         var offset = Long(args, "offset") ?? 0;
         try
         {

@@ -240,6 +240,11 @@ public partial class SettingsWindow : MolaContentWindow
 
         PART_Nav.SelectedItem = _settings.ShowAccountFeatures ? PART_AccountNav : PART_AppearanceNav;
         PART_Nav.SelectionChanged += (_, _) => ShowSelectedPage();
+        ActualThemeVariantChanged += (_, _) =>
+        {
+            if (IsPageActive(PAGE_Browser)) RefreshBrowserActivity();
+            if (IsPageActive(PAGE_ComputerUse)) RefreshComputerUseActivity();
+        };
         PropertyChanged += (_, e) =>
         {
             if (e.Property == IsVisibleProperty || e.Property == WindowStateProperty)
@@ -600,6 +605,24 @@ public partial class SettingsWindow : MolaContentWindow
         await window.ShowDialog(this);
     }
 
+    private void OnRemoteTermsClick(object? sender, RoutedEventArgs e) => LinkLauncher.Open(AgentAccessWindow.Disclosure);
+    private void OnOpenRemoteClick(object? sender, RoutedEventArgs e) => OpenAgentPage();
+
+    private void OnUseAgentClick(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Control { DataContext: ExternalAgentItemViewModel item } && Owner is MainWindow main && main.UseExternalAgent(item))
+            Close();
+    }
+
+    private async void OnRemoteAgentClick(object? sender, RoutedEventArgs e)
+    {
+        if (sender is not Control { DataContext: RemoteAgentRow row }) return;
+        if (row.Allowed) _remoteWork.SetAgentAccess(row, false);
+        else if (!row.Item.IsReady) OpenExternalAgentsPage();
+        else if (await new AgentAccessWindow(row.Item).ShowDialog<bool>(this))
+            _remoteWork.SetAgentAccess(row, true);
+    }
+
     private void OnAgentInstallGuideClick(object? sender, RoutedEventArgs e)
     {
         if (sender is Control { DataContext: ExternalAgentItemViewModel agent }) OpenExternal(agent.InstallUrl);
@@ -616,6 +639,7 @@ public partial class SettingsWindow : MolaContentWindow
         page.Children.Add(content.Result);
         if (page == PAGE_Chat && !_settings.VoiceSeen)
             TrackNewFeature(page, "PART_VoiceNewBadge", () => _settings.VoiceSeen = true);
+        if (page == PAGE_Agent) _remoteWork.ShowAllPhones = false;
         if (page == PAGE_Agent && !_settings.RemoteControlSeen)
             TrackNewFeature(page, "PART_RemoteControlNewBadge", () => _settings.RemoteControlSeen = true);
         if (page == PAGE_ComputerUse && !_settings.ComputerUseSeen)

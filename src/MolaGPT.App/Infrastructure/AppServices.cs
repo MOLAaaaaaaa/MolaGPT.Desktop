@@ -297,6 +297,7 @@ internal static class AppServices
         services.AddSingleton(sp => new RemoteWorkSettingsViewModel(
             sp.GetRequiredService<RemoteControlHost>(),
             sp.GetRequiredService<SettingsRepository>(),
+            sp.GetRequiredService<ExternalAgentsViewModel>(),
             action => Avalonia.Threading.Dispatcher.UIThread.Post(action)));
 
         // ---- tools ---------------------------------------------------------
@@ -559,6 +560,7 @@ internal static class AppServices
             sp.GetRequiredService<SkillManager>(),
             sp.GetRequiredService<SettingsRepository>(),
             sp.GetRequiredService<SettingsViewModel>()));
+        services.AddSingleton<AgentMcpServer>();
         services.AddSingleton(sp => new ComposerViewModel(
             sp.GetRequiredService<ChatViewModel>(),
             sp.GetRequiredService<BackgroundStreamService>(),
@@ -573,7 +575,8 @@ internal static class AppServices
             slidesLog: message => DiagnosticLog.Write("slides", message),
             userQuestions: sp.GetRequiredService<UserQuestionService>(),
             uiDispatch: action => Avalonia.Threading.Dispatcher.UIThread.Post(action),
-            agentApprovals: sp.GetRequiredService<AgentApprovalService>())
+            agentApprovals: sp.GetRequiredService<AgentApprovalService>(),
+            agentMcp: sp.GetRequiredService<AgentMcpServer>())
         {
             StreamRunRepo = sp.GetRequiredService<StreamRunRepository>(),
             ResolveComputerUseRuntime = () =>

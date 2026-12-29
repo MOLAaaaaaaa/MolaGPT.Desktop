@@ -62,7 +62,7 @@
             </Button>
             <Button Name="PART_Support" Classes="outline" Padding="16,9">
               <StackPanel Classes="inlinerow" Orientation="Horizontal" Spacing="8">
-                <TextBlock Classes="icon" Text="&#xEB51;" Foreground="{DynamicResource Brush.Primary}" />
+                <TextBlock Classes="icon" Text="&#xEB51;" Foreground="{DynamicResource Brush.Primary.Text}" />
                 <TextBlock Text="支持 MolaGPT" />
               </StackPanel>
             </Button>
@@ -113,7 +113,7 @@
 
           <TextBlock Text="开放源代码协议" Classes="section" Margin="0,32,0,12" />
           <Expander Header="查看完整开源许可证">
-            <Border Background="{DynamicResource Brush.Bg.Tertiary}"
+            <Border Background="{DynamicResource Brush.Bg.Sunken}"
                     BorderBrush="{DynamicResource Brush.Border.Subtle}"
                     BorderThickness="1" CornerRadius="{DynamicResource Radius.Md}"
                     Padding="16" Margin="0,12,0,0" MaxHeight="330">
@@ -144,7 +144,7 @@
       <Setter Property="Background" Value="{DynamicResource Brush.Primary.Hover}" />
     </Style>
     <Style Selector="Button.textlink">
-      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Hover}" />
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Text}" />
       <Setter Property="FontSize" Value="{DynamicResource Font.Size.Small}" />
     </Style>
   </Window.Styles>

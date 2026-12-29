@@ -63,6 +63,9 @@ internal static class ExternalAgentLocator
         foreach (var argument in arguments) info.ArgumentList.Add(argument);
         // Set when MolaGPT itself was started from a Claude Code terminal; the agent
         // would take itself for a nested run.
+        info.Environment.TryGetValue("NO_PROXY", out var bypass);
+        if (!(bypass ?? "").Split(',', StringSplitOptions.TrimEntries).Contains("127.0.0.1"))
+            info.Environment["NO_PROXY"] = string.IsNullOrWhiteSpace(bypass) ? "127.0.0.1" : bypass + ",127.0.0.1";
         info.Environment.Remove("CLAUDECODE");
         info.Environment.Remove("CLAUDE_CODE_ENTRYPOINT");
         return info;

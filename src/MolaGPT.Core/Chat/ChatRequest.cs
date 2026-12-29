@@ -34,7 +34,8 @@ public sealed record ChatRequest(
     Action<string, string>? ResolvedRoutesModel = null,
     SlidesChatMode? SlidesMode = null,
     bool VisualAnswers = true,
-    Agents.External.ExternalAgentTurnOptions? Agent = null);
+    Agents.External.ExternalAgentTurnOptions? Agent = null,
+    Agents.AgentDispatch? Dispatch = null);
 
 public sealed record SlidesChatMode(string? StyleId = null, bool Brand = true);
 

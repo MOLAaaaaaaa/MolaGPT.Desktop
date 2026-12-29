@@ -285,16 +285,33 @@ public sealed partial class ConversationListViewModel : ObservableObject
     };
 
     /// <summary>Opens or clears whatever keeps the conversation off the list.</summary>
+    private readonly HashSet<string> _expandedParents = [];
+
+    public void ToggleChildren(ConversationListItem item)
+    {
+        if (!_expandedParents.Add(item.Id)) _expandedParents.Remove(item.Id);
+        RefreshRows();
+    }
+
     private void Uncover(ConversationListItem item)
     {
+        if (item.ParentId is { } parent) _expandedParents.Add(parent);
         if (InProject(item))
         {
             var folded = !_projectsSection.IsOpen;
             _projectsSection.IsOpen = true;
+            if (item.ParentId is not null) _fullProjects.Add(item.ProjectId!);
             if (_openProjects.Add(item.ProjectId!) || folded) SaveOpenProjects();
         }
         else if (!IsFrom(item, Source)) Source = ConversationSource.All;
         if (!Rows.Contains(item)) RefreshRows();
+    }
+
+    internal void UpdateDispatchSummary(string parent)
+    {
+        if (Items.FirstOrDefault(i => i.Id == parent) is not { } row || _repository is null) return;
+        row.DispatchAlert = _repository.DispatchAlerts(parent).GetValueOrDefault(parent);
+        RefreshRows();
     }
 
     private void RefreshRows()
@@ -315,12 +332,23 @@ public sealed partial class ConversationListViewModel : ObservableObject
         if (_appliedSearchQuery.Trim().Length > 0) AddMatches(rows, visible);
         else
         {
+            var ids = visible.Select(item => item.Id).ToHashSet();
+            var children = visible.Where(item => item.ParentId is { } p && ids.Contains(p)).ToLookup(item => item.ParentId!);
+            foreach (var item in visible)
+                item.ShowChildren(children[item.Id], _expandedParents.Contains(item.Id));
+            if (children.Count != 0)
+                visible = visible.OrderByDescending(i => i.Pinned).ThenByDescending(i => i.FamilyTime).ToList();
+            var projectItems = visible.Where(InProject).ToLookup(item => item.ProjectId!);
+            visible.RemoveAll(item => item.ParentId is { } p && ids.Contains(p));
             if (_projects is { Projects.Count: > 0 })
             {
-                AddProjects(rows, visible.Where(InProject).ToLookup(item => item.ProjectId!));
+                AddProjects(rows, projectItems, children);
                 visible.RemoveAll(InProject);
             }
             AddConversations(rows, visible);
+            for (var index = rows.Count - 1; index >= 0; index--)
+                if (rows[index] is ConversationListItem { HasChildren: true } parent && _expandedParents.Contains(parent.Id))
+                    rows.InsertRange(index + 1, children[parent.Id]);
         }
         SetRows(rows);
     }
@@ -332,27 +360,30 @@ public sealed partial class ConversationListViewModel : ObservableObject
         rows.Add(_resultsSection);
         foreach (var item in matches)
         {
-            item.Place(InProject(item) ? _projects!.Find(item.ProjectId)!.Name : string.Empty);
+            item.ShowChildren([], false);
+            item.Place(item.IsChild ? "子任务" : InProject(item) ? _projects!.Find(item.ProjectId)!.Name : string.Empty);
             rows.Add(item);
         }
     }
 
-    private void AddProjects(List<object> rows, ILookup<string, ConversationListItem> conversations)
+    private void AddProjects(List<object> rows, ILookup<string, ConversationListItem> conversations,
+        ILookup<string, ConversationListItem> children)
     {
         if (_projects is not { Projects.Count: > 0 }) return;
         rows.Add(_projectsSection);
         foreach (var project in _projects.Projects)
         {
-            var own = conversations[project.Id].ToList();
+            var all = conversations[project.Id].ToList();
             if (!_sidebarProjects.TryGetValue(project.Id, out var row))
                 _sidebarProjects[project.Id] = row = new SidebarProject(project);
             row.IsOpen = _openProjects.Contains(project.Id);
-            row.Conversations = own;
+            row.Conversations = all;
             row.Refresh(SelectedId);
             if (!_projectsSection.IsOpen) continue;
             rows.Add(row);
             if (!row.IsOpen) continue;
 
+            var own = all.Where(item => item.ParentId is not { } parent || !children.Contains(parent)).ToList();
             foreach (var item in own) item.Place(string.Empty);
             // A row saying one more is left would take the place of that one.
             var isShort = own.Count > ProjectPreviewCount + 1 && !_fullProjects.Contains(project.Id)
@@ -381,7 +412,7 @@ public sealed partial class ConversationListViewModel : ObservableObject
         DateTime? previousDate = null;
         foreach (var item in conversations.Where(item => IsFrom(item, Source)))
         {
-            var date = item.Pinned ? (DateTime?)null : item.UpdatedAt.LocalDateTime.Date;
+            var date = item.Pinned ? (DateTime?)null : item.FamilyTime.LocalDateTime.Date;
             var day = date is null ? "置顶"
                 : date == previousDate ? current! : SidebarDay.TitleFor(date.Value, today);
             previousDate = date;
@@ -602,7 +633,7 @@ public sealed partial class ConversationListViewModel : ObservableObject
         var snippet = query.Length == 0 ? string.Empty : _messageMatches.GetValueOrDefault(row.Id) ?? string.Empty;
         if (existing is not null && existing.Title == title && existing.UpdatedAt == updated
             && existing.Group == group && existing.IsImageTask == image && existing.Pinned == row.Pinned
-            && existing.ProjectId == row.ProjectId && existing.AgentId == (ExternalAgents.IsExternal(row.ProviderId) ? row.ProviderId : null))
+            && existing.ProjectId == row.ProjectId && existing.ParentId == row.ParentId && existing.AgentId == (ExternalAgents.IsExternal(row.ProviderId) ? row.ProviderId : null))
         {
             existing.PersonaLabel = personaLabel;
             if (query.Length != 0 || existing.SearchQuery.Length != 0) existing.UpdateSearchMatch(query, snippet);
@@ -612,7 +643,7 @@ public sealed partial class ConversationListViewModel : ObservableObject
         var item = new ConversationListItem(
             row.Id, title, updated, group,
             personaLabel, image,
-            row.Pinned) { ProjectId = row.ProjectId, AgentId = ExternalAgents.IsExternal(row.ProviderId) ? row.ProviderId : null };
+            row.Pinned) { ProjectId = row.ProjectId, ParentId = row.ParentId, WorkDir = row.WorkDir, AgentId = ExternalAgents.IsExternal(row.ProviderId) ? row.ProviderId : null };
 
         if (_generatingIds.Contains(row.Id) || existing?.IsGenerating == true)
             item.IsGenerating = true;
@@ -632,6 +663,7 @@ public sealed partial class ConversationListViewModel : ObservableObject
         var visibleRows = alreadyFiltered
             ? rows
             : FilterRows(rows, query, _messageMatches);
+        var alerts = _repository?.DispatchAlerts();
         var isNewQuery = _appliedSearchQuery.Trim() != query.Trim();
         _appliedSearchQuery = query;
         // An empty list can stay empty while the reason changes (no rows at all →
@@ -644,9 +676,12 @@ public sealed partial class ConversationListViewModel : ObservableObject
             for (var i = 0; i < visibleRows.Count; i++)
             {
                 var current = Items[i];
+                var alert = alerts?.GetValueOrDefault(current.Id);
+                regroup |= current.DispatchAlert != alert;
+                current.DispatchAlert = alert;
                 var next = BuildItem(visibleRows[i], current);
                 if (ReferenceEquals(current, next)) continue;
-                regroup |= !SameGroup(current, next);
+                regroup |= !SameGroup(current, next) || current.ParentId is not null || current.HasChildren;
                 current.UpdateFrom(next);
             }
             if (regroup) RefreshRows();
@@ -659,7 +694,9 @@ public sealed partial class ConversationListViewModel : ObservableObject
         foreach (var row in visibleRows)
         {
             existingById.TryGetValue(row.Id, out var existing);
-            items.Add(BuildItem(row, existing));
+            var item = BuildItem(row, existing);
+            (existing ?? item).DispatchAlert = alerts?.GetValueOrDefault(row.Id);
+            items.Add(item);
         }
         ReplaceAllItems(items, existingById);
         if (isNewQuery) QueryApplied?.Invoke(this, EventArgs.Empty);
@@ -731,7 +768,7 @@ public sealed partial class ConversationListViewModel : ObservableObject
     }
 
     private static bool SameGroup(ConversationListItem left, ConversationListItem right) =>
-        left.Pinned == right.Pinned && left.Group == right.Group && left.ProjectId == right.ProjectId
+        left.Pinned == right.Pinned && left.Group == right.Group && left.ProjectId == right.ProjectId && left.ParentId == right.ParentId
         && (left.Pinned || left.UpdatedAt.LocalDateTime.Date == right.UpdatedAt.LocalDateTime.Date);
 
     private bool SameItemOrder(IReadOnlyList<ConversationRow> rows)
@@ -788,11 +825,14 @@ public sealed partial class ConversationListViewModel : ObservableObject
             "" => null,
             _ => personaLabel
         };
+        var created = existingIdx < 0 ? _repository?.Get(id) : null;
         var next = new ConversationListItem(id, normalized, updatedAt, group, resolvedPersonaLabel, isImageTask, isPinned)
         {
             AgentId = providerId is null && existingIdx >= 0 ? Items[existingIdx].AgentId
                 : ExternalAgents.IsExternal(providerId) ? providerId : null,
-            ProjectId = existingIdx >= 0 ? Items[existingIdx].ProjectId : _repository?.Get(id)?.ProjectId
+            ProjectId = existingIdx >= 0 ? Items[existingIdx].ProjectId : created?.ProjectId,
+            ParentId = existingIdx >= 0 ? Items[existingIdx].ParentId : created?.ParentId,
+            WorkDir = existingIdx >= 0 ? Items[existingIdx].WorkDir : created?.WorkDir
         };
         if (wasGenerating) next.IsGenerating = true;
         next.AwaitingLabel = _awaiting.GetValueOrDefault(id);
@@ -805,6 +845,7 @@ public sealed partial class ConversationListViewModel : ObservableObject
         if (existingIdx == position && SameGroup(Items[existingIdx], next))
         {
             Items[existingIdx].UpdateFrom(next);
+            if (next.ParentId is not null || Items[existingIdx].HasChildren) RefreshRows();
             return;
         }
         UpdateItems(() =>
@@ -946,6 +987,9 @@ public sealed partial class ConversationListViewModel : ObservableObject
         lock (_undoGate)
         {
             _repository.SoftDeleteMany(ids, timestamp);
+            foreach (var child in Items.Where(i => i.ParentId is { } id && ids.Contains(id)))
+                child.ParentId = null;
+            RefreshRows();
             superseded = _pendingUndoIds;
             _pendingUndoIds = ids;
             _undoTimer?.Dispose();
@@ -1157,7 +1201,10 @@ public sealed partial class ConversationListViewModel : ObservableObject
         else _awaiting.Remove(conversationId);
         foreach (var item in Items)
         {
-            if (item.Id == conversationId) { item.AwaitingLabel = label; return; }
+            if (item.Id != conversationId) continue;
+            item.AwaitingLabel = label;
+            if (item.ParentId is not null) RefreshRows();
+            return;
         }
     }
 
@@ -1177,6 +1224,7 @@ public sealed partial class ConversationListViewModel : ObservableObject
             if (Items[i].Id == conversationId)
             {
                 Items[i].IsGenerating = isGenerating;
+                if (Items[i].ParentId is not null) RefreshRows();
                 RefreshFoldedProjects();
                 return;
             }
@@ -1212,6 +1260,69 @@ public sealed class ConversationListItem : CommunityToolkit.Mvvm.ComponentModel.
     public bool IsExternalAgent => AgentId is not null;
     private string? _projectId;
     public string? ProjectId { get => _projectId; init => _projectId = value; }
+    public string? WorkDir { get; init; }
+    private string? _parentId;
+    public string? ParentId
+    {
+        get => _parentId;
+        internal set { if (SetProperty(ref _parentId, value)) OnPropertyChanged(nameof(IsChild)); }
+    }
+    public bool IsChild => ParentId is not null;
+    private string _childSummary = "";
+    public string ChildSummary => _childSummary;
+    private bool _childrenExpanded;
+    public string ChildChevron => _childrenExpanded ? "\uE70D" : "\uE76C";
+    private IReadOnlyList<string> _collapsedEngines = [];
+    public IReadOnlyList<string> CollapsedEngines => _collapsedEngines;
+    public bool ShowEngineLogos => _collapsedEngines.Count > 0;
+    internal string? DispatchAlert { get; set; }
+    private DateTimeOffset _familyTime;
+    public DateTimeOffset FamilyTime => UpdatedAt > _familyTime ? UpdatedAt : _familyTime;
+    public bool HasChildren => ChildSummary.Length > 0;
+
+    internal void ShowChildren(IEnumerable<ConversationListItem> children, bool expanded)
+    {
+        var count = 0;
+        var running = 0;
+        var waiting = 0;
+        var latest = UpdatedAt;
+        List<string>? engines = null;
+        foreach (var child in children)
+        {
+            count++;
+            if (!expanded && child.AgentId != AgentId)
+            {
+                engines ??= [];
+                var engine = child.AgentId ?? "MolaGPT";
+                if (!engines.Contains(engine)) engines.Add(engine);
+            }
+            if (child.UpdatedAt > latest) latest = child.UpdatedAt;
+            if (child.IsAwaiting) waiting++;
+            else if (child.IsGenerating) running++;
+        }
+        if (_familyTime != latest)
+        {
+            _familyTime = latest;
+            RefreshTimeLabel();
+        }
+        if (!expanded && count > 0)
+        {
+            // Keep collaborators stable as their timestamps change. The leader is painted last.
+            engines ??= [];
+            engines.Sort(StringComparer.Ordinal);
+            engines.Add(AgentId ?? "MolaGPT");
+        }
+        if (engines is null ? ShowEngineLogos : !_collapsedEngines.SequenceEqual(engines))
+        {
+            _collapsedEngines = engines ?? [];
+            OnPropertyChanged(nameof(CollapsedEngines));
+            OnPropertyChanged(nameof(ShowEngineLogos));
+        }
+        SetProperty(ref _childrenExpanded, expanded, nameof(ChildChevron));
+        var summary = count == 0 ? "" : expanded ? count.ToString() :
+            waiting > 0 ? $"{waiting} 待处理" : DispatchAlert ?? (running > 0 ? $"{running} 运行中" : count.ToString());
+        if (SetProperty(ref _childSummary, summary, nameof(ChildSummary))) OnPropertyChanged(nameof(HasChildren));
+    }
     private string _title;
     public string Title => _title;
     private string _searchQuery = string.Empty;
@@ -1329,6 +1440,7 @@ public sealed class ConversationListItem : CommunityToolkit.Mvvm.ComponentModel.
         SetProperty(ref _pinned, source.Pinned, nameof(Pinned));
         if (SetProperty(ref _agentId, source.AgentId, nameof(AgentId))) OnPropertyChanged(nameof(IsExternalAgent));
         SetProperty(ref _projectId, source.ProjectId, nameof(ProjectId));
+        ParentId = source.ParentId;
         PersonaLabel = source.PersonaLabel;
         IsGenerating = source.IsGenerating;
         AwaitingLabel = source.AwaitingLabel;
@@ -1364,7 +1476,7 @@ public sealed class ConversationListItem : CommunityToolkit.Mvvm.ComponentModel.
     {
         get
         {
-            var local = UpdatedAt.ToLocalTime();
+            var local = FamilyTime.ToLocalTime();
             var now = DateTimeOffset.Now;
             if (local.Date == now.Date || _isUnderDay && local.Date == now.Date.AddDays(-1))
                 return local.ToString("HH:mm");

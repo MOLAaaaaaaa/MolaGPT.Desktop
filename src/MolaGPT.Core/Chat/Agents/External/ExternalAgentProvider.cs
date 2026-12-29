@@ -8,6 +8,9 @@ namespace MolaGPT.Core.Chat.Agents.External;
 
 public sealed record ExternalAgentProject(string Name, string Path, string ProviderId);
 
+public sealed record ExternalAgentReply(string ConversationId, IAsyncEnumerable<ChatChunk> Chunks,
+    CancellationTokenSource Stop, Task Completion);
+
 /// <summary>
 /// Claude Code or Codex as a chat provider. The agent brings its own model, tools and
 /// history; MolaGPT shows the run, passes on what the user says and asks for approval.
@@ -42,6 +45,7 @@ public sealed class ExternalAgentProvider : IAgentRunProvider, IAsyncDisposable
         Agent = agent;
         _host = host;
         _engine = engine;
+        if (engine is ClaudeEngine claude) claude.ReplyStarted = StartReply;
         Models = [new ProviderModel(ExternalAgents.DefaultModelId, DisplayName, SupportsVision: true)];
     }
 
@@ -55,6 +59,7 @@ public sealed class ExternalAgentProvider : IAgentRunProvider, IAsyncDisposable
 
     /// <summary>Raised on any thread when <see cref="Status"/> or <see cref="Models"/> changed.</summary>
     public event Action<ExternalAgentProvider>? Changed;
+    public event Action<ExternalAgentReply>? ReplyStarted;
 
     /// <summary>Look the agent up again: whether it is installed, signed in, and with
     /// which models.</summary>
@@ -115,10 +120,31 @@ public sealed class ExternalAgentProvider : IAgentRunProvider, IAsyncDisposable
         await work.ConfigureAwait(false);
     }
 
-    private async Task DriveAsync(ExternalAgentRun run, CancellationToken ct)
+    private void StartReply(ExternalAgentRun run, Func<CancellationToken, Task> resume)
+    {
+        var id = run.ConversationId;
+        // A settled predecessor can still be unwinding DriveAsync. Its removal
+        // checks the run identity, so replacing it here cannot remove this reply.
+        bool Register() =>
+            (_runs.TryGetValue(id, out var previous) && previous.IsSettled && _runs.TryUpdate(id, run, previous))
+            || _runs.TryAdd(id, run);
+
+        if (ReplyStarted is not { } notify || !Register())
+        {
+            _ = DriveAsync(run, new CancellationToken(canceled: true), resume);
+            return;
+        }
+        var cts = new CancellationTokenSource();
+        var token = cts.Token;
+        run.Options.Mcp?.BeginReply(token);
+        var completion = DriveAsync(run, token, resume);
+        notify(new(id, run.Output.ReadAllAsync(), cts, completion));
+    }
+
+    private async Task DriveAsync(ExternalAgentRun run, CancellationToken ct, Func<CancellationToken, Task>? resume = null)
     {
         Exception? failure = null;
-        try { await _engine.RunAsync(run, ct).ConfigureAwait(false); }
+        try { await (resume is null ? _engine.RunAsync(run, ct) : resume(ct)).ConfigureAwait(false); }
         catch (Exception ex) { failure = ex; }
         _runs.TryRemove(new(run.ConversationId, run));
         run.Complete(failure);
@@ -165,7 +191,9 @@ public sealed class ExternalAgentProvider : IAgentRunProvider, IAsyncDisposable
     /// by full access.</summary>
     public async Task ApplyModeAsync(string conversationId, ToolPermissionMode mode)
     {
-        if (Running(conversationId) is not { } run || run.Mode == mode) return;
+        if (Running(conversationId) is not { } run) return;
+        mode = AgentDispatch.Limit(mode, run.Options.Ceiling);
+        if (run.Mode == mode) return;
         bool applied;
         try { applied = await _engine.ApplyModeAsync(run, mode, CancellationToken.None).ConfigureAwait(false); }
         catch (Exception) { applied = false; }
@@ -196,6 +224,9 @@ public sealed class ExternalAgentProvider : IAgentRunProvider, IAsyncDisposable
 
     public Task<IReadOnlyList<ExternalAgentHistoryMessage>> ReadSessionAsync(string folder, string sessionId, CancellationToken ct) =>
         _engine.ReadSessionAsync(folder, sessionId, ct);
+
+    public Task StopBackgroundAsync(string conversationId, string taskId) =>
+        _engine is ClaudeEngine claude ? claude.StopBackgroundAsync(conversationId, taskId) : Task.CompletedTask;
 
     public ValueTask DisposeAsync() => _engine.DisposeAsync();
 }

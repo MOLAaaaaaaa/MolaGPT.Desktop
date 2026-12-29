@@ -13,7 +13,7 @@
         <Grid Name="PART_Header" ColumnDefinitions="Auto,*,Auto" Margin="28,28,28,8"
               Background="Transparent">
           <TextBlock Classes="icon" Text="&#xE777;" FontSize="18"
-                     Foreground="{DynamicResource Brush.Primary}" VerticalAlignment="Center" />
+                     Foreground="{DynamicResource Brush.Primary.Text}" VerticalAlignment="Center" />
           <TextBlock Grid.Column="1" Text="发现新版本" FontSize="20" FontWeight="SemiBold"
                      Margin="10,0,0,0" VerticalAlignment="Center" />
           <Button Grid.Column="2" Name="PART_Close" Classes="headericon" ToolTip.Tip="稍后">
@@ -34,8 +34,8 @@
                  release-note lines clip instead of wrapping. -->
             <r:MarkdownTextBlock Name="PART_Notes" Classes="prose"
                                  TextWrapping="Wrap"
-                                 AccentBrush="{DynamicResource Brush.Primary}"
-                                 CodeBackground="{DynamicResource Brush.Bg.Tertiary}" />
+                                 AccentBrush="{DynamicResource Brush.Primary.Text}"
+                                 CodeBackground="{DynamicResource Brush.Bg.Sunken}" />
           </ScrollViewer>
         </Border>
 

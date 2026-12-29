@@ -7,7 +7,7 @@
              Height="52">
   <Border Name="PART_DragArea"
           Padding="18,0,10,0"
-          Background="{DynamicResource Brush.Bg.Elevated}"
+          Background="{DynamicResource Brush.Bg.Primary}"
           BorderBrush="{DynamicResource Brush.Divider}"
           BorderThickness="0,0,0,1"
           chrome:WindowDecorationProperties.ElementRole="TitleBar">

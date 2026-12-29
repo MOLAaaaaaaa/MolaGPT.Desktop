@@ -80,7 +80,7 @@ internal static class CodeHighlighter
     private static readonly Dictionary<bool, Palette> Palettes = new();
     private static readonly Dictionary<(bool Dark, string Language), IGrammar?> Grammars = new();
     private static readonly Dictionary<(bool Dark, string Language), List<Memo>> Memos = new();
-    private static readonly Dictionary<string, IBrush> BrushCache = new(StringComparer.Ordinal);
+    private static readonly Dictionary<string, IBrush?> BrushCache = new(StringComparer.Ordinal);
     private const int MemosPerLanguage = 6;
 
     /// <summary>
@@ -329,7 +329,7 @@ internal static class CodeHighlighter
 
     // Immutable: built on the worker, drawn on the UI thread. A mutable
     // SolidColorBrush is an AvaloniaObject and would refuse the cross-thread use.
-    private static IBrush Parse(string hex)
+    private static IBrush? Parse(string hex)
     {
         if (BrushCache.TryGetValue(hex, out var brush)) return brush;
         try
@@ -338,7 +338,7 @@ internal static class CodeHighlighter
         }
         catch
         {
-            brush = Brushes.Transparent;
+            brush = null;
         }
 
         BrushCache[hex] = brush;

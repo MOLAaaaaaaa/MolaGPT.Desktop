@@ -32,6 +32,11 @@ internal sealed class ExternalAgentRun(
     private bool _wroteText;
     private bool _wroteThinking;
 
+    // A CLI-initiated reply must not retain the preceding input and its images.
+    public ExternalAgentRun NextReply(string? sessionId) =>
+        new(conversationId, agentName, modelId, effort, new("", []),
+            options with { SessionId = sessionId, PendingFork = null, ApprovalMode = Mode, PlanMode = PlanMode }, host);
+
     public string ConversationId => conversationId;
     public string AgentName => agentName;
     public string ModelId => modelId;
@@ -50,6 +55,7 @@ internal sealed class ExternalAgentRun(
             CancellationTokenSource? granted = null;
             lock (_gate)
             {
+                value = AgentDispatch.Limit(value, Options.Ceiling);
                 if (_mode == value) return;
                 if (value == ToolPermissionMode.FullAccess) granted = _fullAccess;
                 else if (_mode == ToolPermissionMode.FullAccess) _fullAccess = new();
@@ -152,7 +158,9 @@ internal sealed class ExternalAgentRun(
         CancellationToken granted;
         lock (_gate) granted = _fullAccess.Token;
         // Full access covers what the agent wants to do, not whether its plan is right.
-        if (request.Kind == AgentApprovalKind.Plan) return await host.ApproveAsync(request, ct).ConfigureAwait(false);
+        if (request.Kind == AgentApprovalKind.Plan)
+            return await host.ApproveAsync(request with { AllowPlanAuto = Options.Ceiling != ToolPermissionMode.Approval }, ct)
+                .ConfigureAwait(false);
         if (granted.IsCancellationRequested || Mode == ToolPermissionMode.FullAccess) return new(AgentApprovalDecision.AllowOnce);
 
         using var either = CancellationTokenSource.CreateLinkedTokenSource(ct, granted);
@@ -171,10 +179,10 @@ internal sealed class ExternalAgentRun(
     public async Task<UserQuestionResult> AskAsync(string rowId, IReadOnlyList<UserQuestion> questions, CancellationToken ct)
     {
         var arguments = QuestionArguments(questions);
-        Tool(new(rowId, UserQuestionDefaults.ToolName, "running", ArgumentsJson: arguments));
         await _asking.WaitAsync(ct).ConfigureAwait(false);
         try
         {
+            Tool(new(rowId, UserQuestionDefaults.ToolName, "running", ArgumentsJson: arguments));
             var result = await host.AskAsync(conversationId, questions, ct).ConfigureAwait(false);
             var saved = UserQuestionTool.SuccessJson(result);
             saved["agent"] = AgentName;

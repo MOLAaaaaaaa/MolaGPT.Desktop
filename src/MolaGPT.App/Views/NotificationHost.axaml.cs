@@ -103,10 +103,16 @@ public partial class NotificationHost : UserControl
         _overflowFlyout ??= new Flyout
         {
             Placement = PlacementMode.BottomEdgeAlignedRight,
-            Content = new ScrollViewer
+            FlyoutPresenterClasses = { "molaflyout" },
+            Content = new Border
             {
-                MaxHeight = 320, HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled,
-                Content = _overflowContent
+                Classes = { "flyoutsurface" },
+                Padding = new Thickness(10),
+                Child = new ScrollViewer
+                {
+                    MaxHeight = 320, HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled,
+                    Content = _overflowContent
+                }
             }
         };
         _overflowContent.MaxWidth = PART_Stack.Bounds.Width;
