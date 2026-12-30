@@ -18,7 +18,7 @@ internal static class CrashReportBootstrap
         "CrashReports");
     private static int _initialized;
     private static int _reportWritten;
-    private static bool _monitorStarted;
+    private static Task<bool>? _monitor;
     private static string PipeName => "MolaGPT.CrashReport." + SessionId;
 
     public static void Initialize()
@@ -34,13 +34,13 @@ internal static class CrashReportBootstrap
         TaskScheduler.UnobservedTaskException += OnUnobservedTaskException;
         NativeCrashHooks.Initialize((pointers, threadId, code, address) =>
             WriteReport("Windows.UnhandledExceptionFilter", null, true, pointers, threadId, code, address));
-        StartMonitor();
+        _monitor = Task.Run(StartMonitor);
     }
 
     private static void OnUnobservedTaskException(object? sender, UnobservedTaskExceptionEventArgs args)
     {
         args.SetObserved();
-        DiagnosticLog.Write("unobserved-task", args.Exception.ToString());
+        DiagnosticLog.WriteFailure("unobserved-task", "unobserved", args.Exception);
     }
 
     private static void OnUnhandledException(object sender, UnhandledExceptionEventArgs args)
@@ -101,10 +101,11 @@ internal static class CrashReportBootstrap
 
     private static void RequestMinidump(CrashCaptureRequest request)
     {
-        if (!OperatingSystem.IsWindows() || !_monitorStarted) return;
+        if (!OperatingSystem.IsWindows() || _monitor is null) return;
         try
         {
-            RequestMinidumpAsync(request).GetAwaiter().GetResult();
+            if (_monitor.Wait(TimeSpan.FromSeconds(3)) && _monitor.Result)
+                RequestMinidumpAsync(request).GetAwaiter().GetResult();
         }
         catch { }
     }
@@ -185,12 +186,12 @@ internal static class CrashReportBootstrap
         nint lpParameter, uint dwCreationFlags, out uint lpThreadId);
 #endif
 
-    private static void StartMonitor()
+    private static bool StartMonitor()
     {
         try
         {
             // The reporter is this same executable in a second process (see Program.Main).
-            if (Environment.ProcessPath is not { } helperPath || !File.Exists(helperPath)) return;
+            if (Environment.ProcessPath is not { } helperPath || !File.Exists(helperPath)) return false;
 
             var processStart = new ProcessStartInfo(helperPath)
             {
@@ -220,12 +221,14 @@ internal static class CrashReportBootstrap
             processStart.ArgumentList.Add("--log-directory");
             processStart.ArgumentList.Add(DiagnosticLog.SessionDirectory);
             using var process = Process.Start(processStart);
-            _monitorStarted = process is not null;
-            if (!_monitorStarted) DiagnosticLog.Write("crash", "failed to start crash monitor");
+            if (process is null) throw new InvalidOperationException("No watcher process");
+            DiagnosticLog.Write("crash", $"watcher started pid={process.Id}");
+            return true;
         }
         catch (Exception ex)
         {
-            DiagnosticLog.Write("crash", $"failed to start crash monitor: {ex.GetType().Name}: {ex.Message}");
+            DiagnosticLog.WriteFailure("crash", "start watcher", ex);
+            return false;
         }
     }
 }

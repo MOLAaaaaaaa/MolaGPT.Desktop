@@ -1,3 +1,4 @@
+using DiagnosticLog = MolaGPT.Desktop.Services.DiagnosticLog;
 using System.Collections.ObjectModel;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -5,6 +6,7 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using MolaGPT.Core.Chat;
 using MolaGPT.Core.Chat.Agents.External;
 using MolaGPT.Core.Chat.Agents.Pi;
+using MolaGPT.Core.Chat.Providers;
 using MolaGPT.Core.Models;
 using MolaGPT.Presentation.Artifacts;
 using MolaGPT.Storage;
@@ -112,7 +114,9 @@ public sealed partial class ChatViewModel : ObservableObject
     private string? _workDirectory;
     public IReadOnlyList<string> WorkingFolders => WorkDirectory is { } dir && dir != ActiveProject?.Path
         ? [dir] : ActiveProject?.Folders ?? [];
-    [ObservableProperty] private string? _parentConversationId;
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(IsChildConversation))]
+    private string? _parentConversationId;
+    public bool IsChildConversation => ParentConversationId is not null;
     [ObservableProperty] private string? _parentConversationTitle;
     [ObservableProperty] private Core.Chat.Tools.ToolPermissionMode? _dispatchLimit;
 
@@ -214,7 +218,9 @@ public sealed partial class ChatViewModel : ObservableObject
             ?? message.RoutesModelKey;
     }
 
-    public string ActiveModelLabel => (IsExternalAgent ? ActiveProvider?.DisplayName : ActiveModel?.DisplayName) ?? "未选择";
+    public bool IsStartupChatPending => ActiveProvider is MolaGptProxyProvider && ActiveModel is null && ConversationId is null;
+    public string ActiveModelLabel => IsStartupChatPending ? "正在加载模型" :
+        (IsExternalAgent ? ActiveProvider?.DisplayName : ActiveModel?.DisplayName) ?? "未选择";
     public string ActiveProviderLabel => ActiveProvider?.DisplayName ?? "未选择";
 
     /// <summary>
@@ -395,21 +401,36 @@ public sealed partial class ChatViewModel : ObservableObject
     /// </summary>
     public bool AccountProvidersAllowed { get; set; } = true;
 
+    // In automatic mode keep the restored local selection. For a configured
+    // Chat model, show its provider before the account model list arrives.
+    public void PrepareStartupChat(MolaGptProxyProvider proxy)
+    {
+        if (ConversationId is not null) return;
+        var startupProvider = _settingsRepo?.Get(SettingsViewModel.StartupProviderIdKey);
+        if (_startupModelPending ? startupProvider != proxy.Id : ActiveProvider is not null) return;
+
+        ActiveModel = null;
+        ActiveProvider = proxy;
+        DiagnosticLog.Write("startup", $"chat pending explicit={_startupModelPending}");
+    }
+
     /// <summary>If no provider is currently active, pick the startup model, or else
     /// the first registered one.</summary>
     public void TryAutoPickActive()
     {
+        if (IsStartupChatPending) return;
         if (ActiveProvider is not null && ActiveModel is not null) return;
         if (ResolveStartupModel() is { } startup)
         {
             _startupModelPending = false;
+            DiagnosticLog.Write("startup", $"preferred model resolved kind={startup.Provider.Kind}");
             SetActive(startup.Provider, startup.Model);
             return;
         }
         var first = _providers.Providers
-            .FirstOrDefault(p => p.Kind != ProviderKind.ExternalAgent
+            .FirstOrDefault(p => p.Kind != ProviderKind.ExternalAgent && p.Models.Count > 0
                                  && (AccountProvidersAllowed || !MolaGptProviderIds.IsMolaGptAccount(p.Id)));
-        if (first is null || first.Models.Count == 0) return;
+        if (first is null) return;
         ActiveProvider = first;
         ActiveModel = first.Models[0];
     }
@@ -851,7 +872,7 @@ public sealed partial class ChatViewModel : ObservableObject
         {
             var row = rows[index];
             var split = ChatMessageText.SplitInlineThinking(row.Content);
-            string? modelLabel = null;
+            string? modelLabel = null, agentMessageId = null;
             string? routesModelKey = null;
             string? routesModelName = null;
             string? providerLabel = null;
@@ -896,6 +917,7 @@ public sealed partial class ChatViewModel : ObservableObject
                     if (doc.RootElement.TryGetProperty("persona_name", out var roleName)) personaName = roleName.GetString();
                     if (doc.RootElement.TryGetProperty("model", out var m) && m.ValueKind == JsonValueKind.String)
                         modelLabel = m.GetString();
+                    agentMessageId = ReadString(doc.RootElement, "agent_message_id");
                     routesModelKey = ReadString(doc.RootElement, "routed_model_key");
                     routesModelName = ReadString(doc.RootElement, "routed_model");
                     if (doc.RootElement.TryGetProperty("provider", out var p) && p.ValueKind == JsonValueKind.String)
@@ -1076,7 +1098,7 @@ public sealed partial class ChatViewModel : ObservableObject
                 RequestError = requestError, RoutesModelKey = routesModelKey, RoutesModelName = routesModelName,
                 StreamRunId = streamRunId, StreamRunStatus = streamRunStatus, StreamRunStartedAt = streamRunStartedAt,
                 StreamRunIsRegen = streamRunIsRegen, StreamRunIsContinue = streamRunIsContinue,
-                StreamRunModelId = streamRunModelId, StreamRunModelLabel = streamRunModelLabel,
+                AgentMessageId = agentMessageId, StreamRunModelId = streamRunModelId, StreamRunModelLabel = streamRunModelLabel,
                 IsStopPending = isStopPending
             });
         }
@@ -1107,6 +1129,7 @@ public sealed partial class ChatViewModel : ObservableObject
         {
             MessageId = prepared.Id,
             ModelLabel = prepared.ModelLabel,
+            AgentMessageId = prepared.AgentMessageId,
             RoutesModelKey = prepared.RoutesModelKey,
             RoutesModelName = prepared.RoutesModelName,
             ProviderLabel = prepared.ProviderLabel,
@@ -1205,6 +1228,7 @@ public sealed partial class ChatViewModel : ObservableObject
         public bool StreamRunIsContinue { get; init; }
         public string? StreamRunModelId { get; init; }
         public string? StreamRunModelLabel { get; init; }
+        public string? AgentMessageId { get; init; }
         public bool IsStopPending { get; init; }
     }
 
@@ -1680,26 +1704,53 @@ public sealed partial class ChatViewModel : ObservableObject
 
     private void RefreshActiveModelAfterProviderChange()
     {
-        if (TryRestoreActiveModelForCurrentConversation()) return;
-
-        if (_startupModelPending && ConversationId is null && ResolveStartupModel() is { } startup)
+        try
         {
-            _startupModelPending = false;
-            SetActive(startup.Provider, startup.Model);
-            return;
-        }
+            if (TryRestoreActiveModelForCurrentConversation()) return;
 
-        if (ActiveProvider is { } activeProvider && ActiveModel is { } activeModel
-            && _providers.FindModel(activeProvider.Id, activeModel.Id) is { } current
-            && CanSwitchToProvider(current.Provider))
+            if (_startupModelPending && ConversationId is null && ResolveStartupModel() is { } startup)
+            {
+                _startupModelPending = false;
+                DiagnosticLog.Write("startup", $"preferred model resolved kind={startup.Provider.Kind}");
+                SetActive(startup.Provider, startup.Model);
+                return;
+            }
+
+            if (IsStartupChatPending)
+            {
+                // External agent probes also raise Changed before the account refresh finishes.
+                if (_providers.GetById(MolaGptProviderIds.Proxy) is not { } proxy) return;
+                if (AccountProvidersAllowed && proxy.Models.Count > 0)
+                {
+                    _startupModelPending = false;
+                    DiagnosticLog.Write("startup", "selected first chat model");
+                    SetActive(proxy, proxy.Models[0]);
+                    return;
+                }
+                DiagnosticLog.Write("startup", $"chat fallback allowed={AccountProvidersAllowed} models={proxy.Models.Count}");
+            }
+
+            if (ActiveProvider is { } activeProvider && ActiveModel is { } activeModel
+                && _providers.FindModel(activeProvider.Id, activeModel.Id) is { } current
+                && CanSwitchToProvider(current.Provider))
+            {
+                SetActive(current.Provider, current.Model);
+                return;
+            }
+
+            ActiveProvider = null;
+            ActiveModel = null;
+            TryAutoPickActive();
+        }
+        finally
         {
-            SetActive(current.Provider, current.Model);
-            return;
+            if (ActiveProvider is ExternalAgentProvider)
+            {
+                OnPropertyChanged(nameof(CanBranch));
+                UpdateLatestAssistantFlags();
+                AgentCapabilitiesChanged?.Invoke();
+            }
         }
-
-        ActiveProvider = null;
-        ActiveModel = null;
-        TryAutoPickActive();
     }
 
     private bool TryRestoreActiveModelForCurrentConversation()
@@ -1725,12 +1776,14 @@ public sealed partial class ChatViewModel : ObservableObject
     {
         var latest = Messages.LastOrDefault(message => message.Role == ChatMessage.RoleAssistant);
 
-        var hasUser = false;
+        var users = 0;
+        var firstOnly = ActiveProvider is ExternalAgentProvider { Features.RetryAfterFirst: false };
         foreach (var message in Messages)
         {
-            message.HasPreviousUser = hasUser;
+            message.HasPreviousUser = users != 0;
+            message.RetryAvailable = !firstOnly || (_pendingOlderMessages.Count == 0 && users == 1);
             message.IsLatestAssistant = ReferenceEquals(message, latest);
-            if (message.Role == ChatMessage.RoleUser) hasUser = true;
+            if (message.Role == ChatMessage.RoleUser) users++;
         }
 
         if (ReferenceEquals(LatestAssistant, latest)) return;

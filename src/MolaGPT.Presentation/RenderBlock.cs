@@ -166,6 +166,8 @@ public sealed class RenderDocument
     /// <summary>Hash of the <em>original</em> body, for change detection.</summary>
     public string SourceHash { get; }
 
+    internal bool CanAppendRaw { get; init; }
+
     /// <summary>
     /// The body after <see cref="MolaGptMarkupSplitter.NormalizeOutputSegmentMarkers"/>.
     /// Every block's <see cref="RenderBlock.SourceStart"/> indexes into this

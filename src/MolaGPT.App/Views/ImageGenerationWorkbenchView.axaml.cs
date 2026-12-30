@@ -264,6 +264,7 @@ public partial class ImageGenerationWorkbenchView : UserControl
         }
         catch (Exception ex)
         {
+            DiagnosticLog.WriteFailure("images", "start task", ex);
             _notifications.Error("无法开始图像任务", ex.Message);
         }
     }
@@ -616,6 +617,7 @@ public partial class ImageGenerationWorkbenchView : UserControl
         }
         catch (Exception ex)
         {
+            DiagnosticLog.WriteFailure("images", "read source", ex);
             if (request == _sourceRequest) StatusText = "无法读取图片 · " + ex.Message;
             return false;
         }
@@ -721,6 +723,7 @@ public partial class ImageGenerationWorkbenchView : UserControl
         }
         catch (Exception ex)
         {
+            DiagnosticLog.WriteFailure("images", "read source", ex);
             if (request == _sourceRequest) StatusText = "无法读取图片 · " + ex.Message;
         }
     }
@@ -762,8 +765,9 @@ public partial class ImageGenerationWorkbenchView : UserControl
                 }
             }
         }
-        catch
+        catch (Exception ex)
         {
+            DiagnosticLog.WriteFailure("images", "paste source", ex);
             // The clipboard is shared state and can be locked mid-read by
             // another process; a failed paste is not worth surfacing.
         }
@@ -967,6 +971,7 @@ public partial class ImageGenerationWorkbenchView : UserControl
         catch (OperationCanceledException) when (load.IsCancellationRequested) { }
         catch (Exception ex)
         {
+            DiagnosticLog.WriteFailure("images", "load tasks", ex);
             if (!load.IsCancellationRequested) _notifications.Error("读取图像任务失败", ex.Message);
         }
         finally
@@ -996,7 +1001,7 @@ public partial class ImageGenerationWorkbenchView : UserControl
         catch (OperationCanceledException) when (load.IsCancellationRequested) { }
         catch (Exception ex)
         {
-            DiagnosticLog.Write("images", "读取画廊失败：" + ex.Message);
+            DiagnosticLog.WriteFailure("images", "load gallery", ex);
         }
         finally
         {
@@ -1039,6 +1044,7 @@ public partial class ImageGenerationWorkbenchView : UserControl
         }
         catch (Exception ex)
         {
+            DiagnosticLog.WriteFailure("images", "export", ex);
             _notifications.Error("图片保存失败", ex.Message, ResultNotificationKey);
         }
     }

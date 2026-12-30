@@ -37,7 +37,7 @@ public static class ImageSourceLoader
     private static readonly Dictionary<(string Url, int Width), PendingLoad> s_pending = new();
     private static readonly List<(string Url, int Width)> s_order = [];
     private static readonly ConditionalWeakTable<Bitmap, BitmapMemoryPressure> s_pressure = new();
-    private static readonly LinkedList<(string Url, byte[] Bytes)> s_remoteSources = new();
+    private static readonly LinkedList<RemoteSource> s_remoteSources = new();
     private static long s_cacheBytes;
     private static long s_remoteSourceBytes;
     private static readonly SemaphoreSlim s_gate = new(1, 1);
@@ -59,12 +59,53 @@ public static class ImageSourceLoader
     {
         lock (s_cache)
         {
-            // Keep remote images available even if their URL expires or the
-            // connection goes offline. Controls still own displayed bitmaps.
-            foreach (var key in s_order.ToArray())
+            // Displayed bitmaps belong to their controls. Encoded originals survive expiring URLs.
+            s_cache.Clear();
+            s_order.Clear();
+            s_cacheBytes = 0;
+        }
+    }
+
+    private sealed class RemoteSource(string url, byte[] bytes)
+    {
+        public string Url { get; } = url;
+        public int Length { get; } = bytes.Length;
+        public byte[]? Bytes = bytes;
+        public FileStream? File;
+
+        public byte[] Read()
+        {
+            if (Bytes is not null) return Bytes;
+            var data = new byte[Length];
+            File!.Position = 0;
+            File.ReadExactly(data);
+            return data;
+        }
+    }
+
+    internal static void EvictRemoteBytes()
+    {
+        // Process-private temporary files retain the bounded offline cache only until eviction or exit.
+        lock (s_remoteSources)
+        {
+            foreach (var entry in s_remoteSources)
             {
-                if (IsRemote(key.Url)) continue;
-                RemoveCached(key);
+                if (entry.Bytes is null) continue;
+                FileStream? file = null;
+                try
+                {
+                    file = new FileStream(Path.Combine(Path.GetTempPath(), Path.GetRandomFileName()),
+                        FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 4096, FileOptions.DeleteOnClose);
+                    file.Write(entry.Bytes);
+                    file.Flush();
+                    entry.File = file;
+                    entry.Bytes = null;
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    file?.Dispose();
+                    return; // Preserve the in-memory copy if the temp directory is unavailable.
+                }
             }
         }
     }
@@ -277,7 +318,7 @@ public static class ImageSourceLoader
                 if (node.Value.Url != url) continue;
                 s_remoteSources.Remove(node);
                 s_remoteSources.AddFirst(node);
-                return node.Value.Bytes;
+                return node.Value.Read();
             }
         }
         return null;
@@ -292,10 +333,11 @@ public static class ImageSourceLoader
         {
             while (s_remoteSources.Count >= RemoteSourceCapacity || s_remoteSourceBytes + bytes.Length > RemoteSourceBudget)
             {
-                s_remoteSourceBytes -= s_remoteSources.Last!.Value.Bytes.Length;
+                s_remoteSourceBytes -= s_remoteSources.Last!.Value.Length;
+                s_remoteSources.Last.Value.File?.Dispose();
                 s_remoteSources.RemoveLast();
             }
-            s_remoteSources.AddFirst((url, bytes));
+            s_remoteSources.AddFirst(new RemoteSource(url, bytes));
             s_remoteSourceBytes += bytes.Length;
         }
     }

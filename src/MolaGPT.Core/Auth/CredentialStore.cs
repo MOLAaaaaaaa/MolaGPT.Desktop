@@ -64,6 +64,16 @@ public sealed class CredentialStore : IDisposable
             ?? throw new CryptographicException("加密内容为空。")
         : value;
 
+    public void Prewarm()
+    {
+        lock (_gate)
+        {
+            LoadMapLocked();
+            if (OperatingSystem.IsWindows() && File.Exists(_filePath + ".rsa"))
+                GetRsaLocked();
+        }
+    }
+
     public void UpgradeEncryption()
     {
         lock (_gate)

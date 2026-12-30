@@ -11,9 +11,11 @@
           <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
             <Border BorderThickness="2" BorderBrush="{DynamicResource Brush.Text.Secondary}" CornerRadius="10"
                     Background="{DynamicResource Brush.Bg.Elevated}" Padding="26,20">
-              <StackPanel Orientation="Horizontal" Spacing="24">
-                <Image Source="/Assets/Agents/codex.png" Width="36" Height="36" />
-                <Image Source="/Assets/Agents/claude.png" Width="36" Height="36" />
+              <StackPanel Orientation="Horizontal" Spacing="8">
+                <Image Source="/Assets/Agents/codex.png" Width="24" Height="24" />
+                <Image Source="/Assets/Agents/claude.png" Width="24" Height="24" />
+                <Image Source="/Assets/Agents/deepseek.png" Width="24" Height="24" />
+                <Image Source="/Assets/Agents/antigravity.png" Width="24" Height="24" />
               </StackPanel>
             </Border>
             <Border Width="176" Height="5" CornerRadius="3" Background="{DynamicResource Brush.Text.Secondary}" />
@@ -26,7 +28,7 @@
         </Panel>
         <StackPanel Margin="26,20,26,0" Spacing="10">
           <TextBlock Text="MolaGPT Work" Foreground="{DynamicResource Brush.Primary.Text}" FontWeight="SemiBold" />
-          <TextBlock FontSize="22" FontWeight="SemiBold" Text="接入 Codex 和 Claude Code" TextWrapping="Wrap" />
+          <TextBlock FontSize="22" FontWeight="SemiBold" Text="接入本机 Agent" TextWrapping="Wrap" />
           <TextBlock Classes="muted" Text="在 Work 中打开项目，继续终端里的对话，或开始新任务。" TextWrapping="Wrap" />
           <TextBlock FontWeight="SemiBold" Margin="0,6,0,0" Text="使用本机账号" />
           <TextBlock Classes="muted" Text="沿用本机的登录状态和模型配置，无需重新绑定。" TextWrapping="Wrap" />

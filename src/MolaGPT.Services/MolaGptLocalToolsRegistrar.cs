@@ -107,7 +107,7 @@ public sealed class MolaGptLocalToolsRegistrar
         const string api = "openai-completions";
         var config = new PiWorkProviderConfig(
             MolaGptProviderIds.LocalTools,
-            MolaGptProxyProvider.LocalToolsDisplayName,
+            MolaGptProxyProvider.SourceName,
             models,
             new PiSidecarSpec(
                 MolaGptProviderIds.LocalTools,
@@ -124,7 +124,7 @@ public sealed class MolaGptLocalToolsRegistrar
                 PiModelCatalog.BuildJson(
                     models,
                     api,
-                    MolaGptProxyProvider.LocalToolsDisplayName,
+                    MolaGptProxyProvider.SourceName,
                     endpoint,
                     multiplexedRelay: true),
                 models[0].Id,

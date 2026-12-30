@@ -1,6 +1,7 @@
 using System.Text.RegularExpressions;
 using System.Net;
 using MolaGPT.Core.Chat.Tasks;
+using MolaGPT.Core.Chat.Agents.External;
 
 namespace MolaGPT.ViewModels;
 
@@ -58,10 +59,17 @@ public sealed partial record TaskNotice(string Id, string Status, string Label, 
     private static string Read(Regex regex, string content) =>
         regex.Match(content) is { Success: true } match ? match.Groups["v"].Value.Trim() : string.Empty;
 
+    public bool IsAssignment => AgentMessage is not null && Status.Length > 0;
+    public string Sender => Label.Split(" · ", 2)[0];
+    public string? SenderProviderId => ExternalAgents.All.FirstOrDefault(a => a.Name == Sender)?.Id;
+    public bool IsCompleted => Status == "completed";
     public bool IsFailure => Status is "failed" or "interrupted" or "unknown";
 
     public string StatusText => Status switch
     {
+        "running" => "运行中",
+        "queued" => "排队中",
+        "waiting" => "等待处理",
         "completed" => "已完成",
         "failed" => "失败",
         "cancelled" or "stopped" => "已停止",

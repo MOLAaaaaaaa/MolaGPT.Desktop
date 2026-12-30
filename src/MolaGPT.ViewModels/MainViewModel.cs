@@ -106,6 +106,7 @@ public sealed partial class MainViewModel : ObservableObject
         _composer.DispatchChanged += id =>
         {
             if (Chat.ConversationId == id) Chat.RefreshDispatchCards();
+            else if (Chat.ParentConversationId == id) Chat.RefreshAssignments();
             _conversationList.UpdateDispatchSummary(id);
         };
         _composer.UserQuestions.PendingChanged += RefreshAwaiting;

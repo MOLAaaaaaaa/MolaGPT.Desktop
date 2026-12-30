@@ -36,6 +36,10 @@ public sealed class TranscriptSource : ObservableCollection<TranscriptRow>, IDis
     private sealed class Segment
     {
         public ActionRow? Actions;
+        public bool TailOnly;
+        public int ProseStart = -1;
+        public int DisplayRevision = -1;
+        public Dictionary<string, MolaGptMarkupSplitter.MarkupUnit>? WebCalls;
         public int Start;
         public List<TranscriptRow> Rows = new();
         /// <summary>Last parse per text block index, so streaming can re-parse
@@ -280,7 +284,7 @@ public sealed class TranscriptSource : ObservableCollection<TranscriptRow>, IDis
             return;
         }
         if (e.PropertyName is not { } name || Array.IndexOf(RebuildTriggers, name) < 0) return;
-        MarkDirty(message);
+        MarkDirty(message, name == nameof(MessageViewModel.Content));
     }
 
     private void OnDisplayBlocksChanged(object? sender, NotifyCollectionChangedEventArgs e)
@@ -433,10 +437,10 @@ public sealed class TranscriptSource : ObservableCollection<TranscriptRow>, IDis
         choices[row.Ordinal] = showCode;
     }
 
-    private void MarkDirty(MessageViewModel message)
+    private void MarkDirty(MessageViewModel message, bool tailOnly = false)
     {
-        if (_disposed || !_segments.ContainsKey(message)) return;
-        _dirty.Add(message);
+        if (_disposed || !_segments.TryGetValue(message, out var segment)) return;
+        segment.TailOnly = _dirty.Add(message) ? tailOnly : segment.TailOnly && tailOnly;
         if (_flushQueued) return;
 
         _flushQueued = true;
@@ -503,10 +507,15 @@ public sealed class TranscriptSource : ObservableCollection<TranscriptRow>, IDis
         var markupTools = new Dictionary<string, MarkupUnitBlock>();
         var thinkingTools = message.ToolCalls.Count > 0 ? WebToolPresentation.ThinkingTools(message) : null;
         var seenWebCalls = new HashSet<string>(StringComparer.Ordinal);
-        var completeWebCalls = message.DisplayBlocks.Count > 1 && message.Content.Contains("data-tool-call=", StringComparison.OrdinalIgnoreCase)
-            ? MolaGptMarkupSplitter.Split(message.Content).Where(unit => unit.ToolCallId is not null)
-                .ToDictionary(unit => unit.ToolCallId!, StringComparer.Ordinal)
-            : null;
+        if (segment.DisplayRevision != message.DisplayRevision)
+        {
+            segment.DisplayRevision = message.DisplayRevision;
+            segment.WebCalls = message.DisplayBlocks.Count > 1 && message.Content.Contains("data-tool-call=", StringComparison.OrdinalIgnoreCase)
+                ? MolaGptMarkupSplitter.Split(message.Content).Where(unit => unit.ToolCallId is not null)
+                    .ToDictionary(unit => unit.ToolCallId!, StringComparer.Ordinal)
+                : null;
+        }
+        var completeWebCalls = segment.WebCalls;
         var slidesService = Application.Current?.Resources["SlidesEditorService"] as SlidesEditorService;
         ToolRunRow? precedingRun = null;
 
@@ -922,6 +931,16 @@ public sealed class TranscriptSource : ObservableCollection<TranscriptRow>, IDis
             _chat.ArtifactWorkspace.SetOutputs(message, []);
         }
 
+        // Only a paragraph ending exactly at the end of the last text block can grow in isolation.
+        segment.ProseStart = -1;
+        var last = message.DisplayBlocks.Count - 1;
+        if (message.IsStreaming && last >= 0 && message.DisplayBlocks[last].Text is { } source
+            && segment.Documents.TryGetValue(last, out var parsed) && ReferenceEquals(source, parsed.Source)
+            && parsed.Blocks.Count > 0 && parsed.Blocks[^1] is ParagraphBlock paragraph
+            && paragraph.SourceStart + paragraph.SourceLength == source.Length
+            && rows[^1] is ProseRow prose && ReferenceEquals(prose.Block, paragraph)
+            && !followingProse.Keys.Any(run => run.NeedsProseSignal))
+            segment.ProseStart = paragraph.SourceStart;
         MarkFadingTail(message, rows);
         return rows;
     }
@@ -960,6 +979,23 @@ public sealed class TranscriptSource : ObservableCollection<TranscriptRow>, IDis
         return -1;
     }
 
+    private bool TryUpdateProseTail(MessageViewModel message, Segment segment)
+    {
+        var index = message.DisplayBlocks.Count - 1;
+        if (!segment.TailOnly || segment.DisplayRevision != message.DisplayRevision || segment.ProseStart < 0
+            || index < 0 || segment.Rows[^1] is not ProseRow { Block: ParagraphBlock prior } row
+            || message.DisplayBlocks[index].StreamingSuffix(prior.SourceStart + prior.SourceLength) is not { } suffix
+            || suffix.AsSpan().ContainsAny('\r', '\n')) return false;
+
+        // A line break or a new non-paragraph block needs all the normal list, fence and tool handling.
+        var tail = MessageDocumentParser.Parse(prior.Markdown + suffix);
+        if (tail.Blocks is not [ParagraphBlock paragraph] || paragraph.SourceStart != 0
+            || paragraph.SourceLength != tail.Source.Length || IsVisuallyEmptyBlock(paragraph)) return false;
+        row.Refresh(paragraph with { SourceStart = segment.ProseStart });
+        this[segment.Start + segment.Rows.Count - 1] = row;
+        return true;
+    }
+
     /// <summary>
     /// Replaces a message's rows with the minimum number of collection events.
     ///
@@ -969,6 +1005,7 @@ public sealed class TranscriptSource : ObservableCollection<TranscriptRow>, IDis
     /// </summary>
     private void Splice(MessageViewModel message, Segment segment)
     {
+        if (TryUpdateProseTail(message, segment)) return;
         var toolHeights = segment.Rows.OfType<ToolRunRow>().ToDictionary(run => run, run => run.EstimatedHeight);
         var timelineHeights = segment.Rows.OfType<ProcessTimelineRow>().ToDictionary(row => row, row => row.EstimatedHeight);
         var next = Build(message, segment);

@@ -18,15 +18,23 @@ public sealed class ArtifactCanvasBodyHost : UserControl
     public static readonly StyledProperty<MainViewModel?> MainProperty =
         AvaloniaProperty.Register<ArtifactCanvasBodyHost, MainViewModel?>(nameof(Main));
 
-    private readonly ArtifactCanvasBody _body = new();
+    private ArtifactCanvasBody? _body;
     private MainViewModel? _main;
     private ArtifactItemViewModel? _watched;
 
     public ArtifactCanvasBodyHost()
     {
-        Content = _body;
-        _body.FixErrorRequested += (_, message) => _main?.ReportArtifactError(message);
-        _body.AskRequested += (_, image) => AskRequested?.Invoke(this, image);
+    }
+
+    private ArtifactCanvasBody EnsureBody()
+    {
+        if (_body is not null) return _body;
+        var body = new ArtifactCanvasBody();
+        body.FixErrorRequested += (_, message) => _main?.ReportArtifactError(message);
+        body.AskRequested += (_, image) => AskRequested?.Invoke(this, image);
+        _body = body;
+        Content = body;
+        return body;
     }
 
     /// <summary>「附图提问」 on the canvas; the window puts it in the composer.</summary>
@@ -77,15 +85,15 @@ public sealed class ArtifactCanvasBodyHost : UserControl
 
         if (_main is null || !_main.ArtifactCanvasVisible || selected is null)
         {
-            _body.Clear();
+            _body?.Clear();
             return;
         }
 
         if (!_main.ArtifactsOpen)
         {
-            _body.HidePreview();
+            _body?.HidePreview();
             return;
         }
-        _body.Show(selected, _main.ArtifactSourceMode, _main.Chat.ConversationId);
+        EnsureBody().Show(selected, _main.ArtifactSourceMode, _main.Chat.ConversationId);
     }
 }

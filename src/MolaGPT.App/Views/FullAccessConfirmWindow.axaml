@@ -70,7 +70,7 @@
     </StackPanel>
 
     <Border Classes="banner warning">
-      <TextBlock TextWrapping="Wrap" Text="存在数据丢失、泄露及提示注入风险。仅本次启动有效。" />
+      <TextBlock Name="PART_Risk" TextWrapping="Wrap" Text="存在数据丢失、泄露及提示注入风险。仅本次启动有效。" />
     </Border>
 
     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">

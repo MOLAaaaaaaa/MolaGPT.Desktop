@@ -24,6 +24,8 @@ public sealed record ChatChunk(
     System.Text.Json.Nodes.JsonObject? Subagents = null,
     Agents.External.ExternalAgentStateDelta? AgentState = null)
 {
+    public string? AgentMessageId { get; init; }
+
     // Local continuation for a Claude notification arriving after the final snapshot.
     [System.Text.Json.Serialization.JsonIgnore]
     public Task<string>? ChildResolution { get; init; }

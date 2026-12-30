@@ -14,7 +14,15 @@ namespace MolaGPT.Core.Chat.Agents.External;
 /// </summary>
 internal sealed class CodexEngine : IExternalAgentEngine
 {
-    private static readonly TimeSpan IdleLimit = TimeSpan.FromMinutes(10);
+    public Task<IReadOnlyList<JsonObject>> ListChildrenAsync(string parentId, string folder, CancellationToken ct) =>
+        ListChildrenAsync(parentId, ct);
+    public Task<(IReadOnlyList<ExternalAgentHistoryMessage> Messages, string? Status)> ReadChildAsync(
+        string parentId, string folder, string id, CancellationToken ct) => ReadChildAsync(parentId, id, ct);
+    public async Task<(string? SessionId, ClaudeFork? PendingFork)> ForkAsync(string folder, string sessionId,
+        ClaudeFork? pending, IReadOnlyList<string> prompts, bool retry, CancellationToken ct, string? messageId = null) =>
+        (await ForkAsync(sessionId, prompts, retry, ct).ConfigureAwait(false), null);
+
+    private static readonly TimeSpan IdleLimit = TimeSpan.FromMinutes(3);
     private static readonly TimeSpan StopLimit = TimeSpan.FromSeconds(10);
     private const string AnswerPrefix = "molagpt-answer-";
     private const string PlanPrefix = "molagpt-plan-";
@@ -28,6 +36,21 @@ internal sealed class CodexEngine : IExternalAgentEngine
     private readonly Timer _idle;
     private CodexAppServer? _server;
     private int _users;
+    private int _disposed;
+    private volatile bool _background;
+
+    public void SetBackgroundMode(bool background)
+    {
+        _background = background;
+        if (background) ScheduleIdle(TimeSpan.Zero);
+    }
+
+    private void ScheduleIdle(TimeSpan delay)
+    {
+        if (Volatile.Read(ref _disposed) != 0) return;
+        try { _idle.Change(delay, Timeout.InfiniteTimeSpan); }
+        catch (ObjectDisposedException) { }
+    }
 
     public CodexEngine() => _idle = new Timer(_ => _ = StopWhenIdleAsync());
 
@@ -60,7 +83,7 @@ internal sealed class CodexEngine : IExternalAgentEngine
 
     /// <summary>Use the running server, starting it if need be. It is not stopped for
     /// being idle until the lease is returned.</summary>
-    private async Task<Lease> RentAsync(CancellationToken ct)
+    private async Task<Lease> RentAsync(CancellationToken ct, bool probe = false)
     {
         await _starting.WaitAsync(ct).ConfigureAwait(false);
         try
@@ -73,18 +96,19 @@ internal sealed class CodexEngine : IExternalAgentEngine
                 _server = await CodexAppServer.StartAsync(path, OnNotification, OnRequestAsync, ct).ConfigureAwait(false);
             }
             Interlocked.Increment(ref _users);
-            return new Lease(this, _server);
+            return new Lease(this, _server, probe);
         }
         finally { _starting.Release(); }
     }
 
-    private sealed class Lease(CodexEngine engine, CodexAppServer server) : IDisposable
+    private sealed class Lease(CodexEngine engine, CodexAppServer server, bool probe) : IDisposable
     {
         public CodexAppServer Server => server;
 
         public void Dispose()
         {
-            if (Interlocked.Decrement(ref engine._users) == 0) engine._idle.Change(IdleLimit, Timeout.InfiniteTimeSpan);
+            if (Interlocked.Decrement(ref engine._users) == 0)
+                engine.ScheduleIdle(engine._background ? TimeSpan.Zero : probe ? TimeSpan.FromSeconds(20) : IdleLimit);
         }
     }
 
@@ -102,15 +126,22 @@ internal sealed class CodexEngine : IExternalAgentEngine
 
     public async ValueTask DisposeAsync()
     {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
         await _idle.DisposeAsync().ConfigureAwait(false);
-        if (_server is { } server) await server.DisposeAsync().ConfigureAwait(false);
+        await _starting.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            if (_server is { } server) await server.DisposeAsync().ConfigureAwait(false);
+            _server = null;
+        }
+        finally { _starting.Release(); }
     }
 
     public async Task<(ExternalAgentStatus Status, IReadOnlyList<ProviderModel> Models)> ProbeAsync(CancellationToken ct)
     {
         if (ExternalAgentLocator.Find(ExternalAgentKind.Codex) is not { } path)
             return (new(ExternalAgentAvailability.NotInstalled), []);
-        using var lease = await RentAsync(ct).ConfigureAwait(false);
+        using var lease = await RentAsync(ct, probe: true).ConfigureAwait(false);
         var account = await lease.Server.CallAsync("account/read", [], ct).ConfigureAwait(false);
         var signedOut = account.Obj("account") is null && account.True("requiresOpenaiAuth");
         var status = new ExternalAgentStatus(

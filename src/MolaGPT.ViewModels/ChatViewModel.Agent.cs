@@ -11,9 +11,13 @@ public sealed partial class ChatViewModel
     /// <summary>The conversation on screen runs on Claude Code or Codex.</summary>
     public event Action<string>? AgentSettingsChanged;
 
+    internal event Action? AgentCapabilitiesChanged;
+
+    internal void NotifyAgentSettingsChanged(string id) => AgentSettingsChanged?.Invoke(id);
+
     public bool IsExternalAgent => ActiveProvider?.Kind == ProviderKind.ExternalAgent;
 
-    public bool CanBranch => CanEditHistory || (IsExternalAgent && !IsStreaming && !IsConversationLoading
+    public bool CanBranch => CanEditHistory || (ActiveProvider is ExternalAgentProvider { Features.ForkFromMessage: true } && !IsStreaming && !IsConversationLoading
         && RoleContext.Agent?.SessionId is not null);
 
     /// <summary>What a reply is signed with: the agent, and its model once that is known.</summary>
@@ -100,6 +104,7 @@ public sealed partial class ChatViewModel
             var message = new MessageViewModel(item.Role, item.Text, DateTimeOffset.FromUnixTimeMilliseconds(at));
             if (item.Role == ChatMessage.RoleAssistant)
             {
+                message.AgentMessageId = item.AgentMessageId;
                 message.ModelLabel = agent.DisplayName;
                 message.ProviderLabel = agent.DisplayName;
                 foreach (var tool in item.Tools) message.ApplyToolDelta(tool);

@@ -198,8 +198,9 @@ public sealed partial class RemoteControlHost
         await _onUi(() =>
         {
             CheckAccess(args);
-            if (_chat.ReadStoredConversation(id)?.Provider is not ExternalAgentProvider)
+            if (_chat.ReadStoredConversation(id)?.Provider is not ExternalAgentProvider agent)
                 throw new RemoteError("not_found", "对话不存在或 Agent 不可用");
+            if (!agent.Features.PlanMode) throw new RemoteError("unsupported", "此引擎不支持计划模式。");
             if (_composer.IsConversationBusy(id))
                 throw new RemoteError("busy", "正在回答，请稍后再调整");
             _chat.ApplyAgentState(id, new(PlanMode: plan));
@@ -378,8 +379,8 @@ public sealed partial class RemoteControlHost
         if (recorded.Count == 0 && !reload) return;
         var row = _conversations.Get(conversationId);
         if (!ExternalAgents.IsExternal(row?.ProviderId)) return;
-        var batch = (row!.ProviderId == ExternalAgents.CodexProviderId ? "codex:" : "claude:")
-            + RoleJson.Deserialize<ConversationRoleContext>(row.RoleContextJson).Agent?.SessionId;
+        var batch = ExternalAgents.All.First(a => a.Id == row!.ProviderId).Key + ":"
+            + RoleJson.Deserialize<ConversationRoleContext>(row!.RoleContextJson).Agent?.SessionId;
         lock (_gate)
         {
             // A quiet renewal can read just the last message. Keep native-only children

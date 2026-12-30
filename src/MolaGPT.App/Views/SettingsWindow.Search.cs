@@ -36,7 +36,7 @@ public partial class SettingsWindow
         ["PAGE_Memory"] = "记忆 本地记忆 个人资料 称呼 职业 所在地 语言 历史对话 整理",
         ["PAGE_PostProcessing"] = "文本替换 替换 正则 regex 后处理",
         ["PAGE_Providers"] = "模型服务 API Key 密钥 key 接口 地址 BaseURL OpenAI Anthropic Claude Gemini DeepSeek 阿里云 百炼 DashScope OpenRouter Kimi BYOK 自定义模型 价格 协议 Chat Completions Responses 快速填充 内置搜索 工具",
-        ["PAGE_ExternalAgents"] = "外部 Agent Claude Code Codex CLI 终端 命令行 编程 登录 安装 检测 版本",
+        ["PAGE_ExternalAgents"] = "外部 Agent Claude Code Codex DeepSeek Harness Antigravity dsh agy CLI 终端 命令行 编程 登录 安装 检测 版本",
         ["PAGE_Search"] = "联网 搜索 网页 MolaGPT Web Search 内置 账号 额度 Tavily Exa DuckDuckGo DeepSeek 网页读取 读取方式",
         ["PAGE_ImageGeneration"] = "图像生成 画图 绘图 生图 文生图 DALL·E gpt-image",
         ["PAGE_Vision"] = "视觉 识图 看图 图片 多模态",

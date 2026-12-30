@@ -256,10 +256,8 @@ internal static class AppServices
 
         // ---- external agents -------------------------------------------------
         services.AddSingleton(sp => new AgentApprovalService(sp.GetRequiredService<UserQuestionService>()));
-        services.AddSingleton(sp => new ExternalAgentProvider(
-            ExternalAgentKind.ClaudeCode, sp.GetRequiredService<AgentApprovalService>()));
-        services.AddSingleton(sp => new ExternalAgentProvider(
-            ExternalAgentKind.Codex, sp.GetRequiredService<AgentApprovalService>()));
+        foreach (var agent in ExternalAgents.All)
+            services.AddSingleton(sp => new ExternalAgentProvider(agent.Kind, sp.GetRequiredService<AgentApprovalService>()));
         services.AddSingleton(sp => new ExternalAgentsViewModel(
             sp.GetServices<ExternalAgentProvider>(), action => Avalonia.Threading.Dispatcher.UIThread.Post(action)));
 
@@ -538,7 +536,14 @@ internal static class AppServices
             sp.GetRequiredService<SettingsRepository>(),
             sp.GetRequiredService<ProviderRegistry>(),
             sp.GetRequiredService<MolaGptProxyProvider>(),
-            sp.GetRequiredService<ApprovalModeState>())
+            sp.GetRequiredService<ApprovalModeState>(),
+            uiDispatch: action =>
+            {
+                if (Avalonia.Application.Current is null || Avalonia.Threading.Dispatcher.UIThread.CheckAccess())
+                    action();
+                else
+                    Avalonia.Threading.Dispatcher.UIThread.Post(action);
+            })
         {
             NetworkProxy = sp.GetRequiredService<NetworkProxyViewModel>()
         });
@@ -559,7 +564,8 @@ internal static class AppServices
         services.AddSingleton(sp => new SkillsViewModel(
             sp.GetRequiredService<SkillManager>(),
             sp.GetRequiredService<SettingsRepository>(),
-            sp.GetRequiredService<SettingsViewModel>()));
+            sp.GetRequiredService<SettingsViewModel>(),
+            loadOnConstruct: false));
         services.AddSingleton<AgentMcpServer>();
         services.AddSingleton(sp => new ComposerViewModel(
             sp.GetRequiredService<ChatViewModel>(),
@@ -631,8 +637,7 @@ internal static class AppServices
             sp.GetRequiredService<MessageRepository>(),
             sp.GetRequiredService<ConversationListViewModel>(),
             sp.GetRequiredService<NotificationCenter>(),
-            sp.GetRequiredService<IActivityTracker>(),
-            message => DiagnosticLog.Write("images", message)));
+            sp.GetRequiredService<IActivityTracker>()));
         services.AddSingleton<StorageService>();
         services.AddSingleton(sp => new ComputerUseStatusViewModel(
             sp.GetRequiredService<ComputerUseRuntimeManager>(),
@@ -677,11 +682,15 @@ internal static class AppServices
             sp.GetRequiredKeyedService<HttpClient>(HttpClientNames.MolaGpt),
             sp.GetRequiredService<MolaGptAuthService>()));
 
-        var provider = services.BuildServiceProvider(new ServiceProviderOptions
-        {
-            ValidateOnBuild = true,
-            ValidateScopes = true
-        });
+        var provider = services.BuildServiceProvider(
+#if DEBUG
+            new ServiceProviderOptions
+            {
+                ValidateOnBuild = true,
+                ValidateScopes = true
+            }
+#endif
+        );
 
         // Attachment intake needs an imaging stack; give it the Skia one.
         AttachmentIntake.ImageNormalizer = SkiaImageNormalizer.Process;

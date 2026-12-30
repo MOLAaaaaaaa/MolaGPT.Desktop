@@ -54,7 +54,7 @@ internal sealed class SelectionAssistantService : IDisposable
     private SelectionText? _selection;
     /// <summary>The selection the answer window was opened for: where 「替换原文」 writes.</summary>
     private SelectionText? _resultSelection;
-    private IDisposable? _toolbarLease;
+    private IDisposable? _toolbarCleanup;
     private IDisposable? _resultLease;
     private IDisposable? _resumeTimer;
     private bool _disposed;
@@ -225,7 +225,7 @@ internal sealed class SelectionAssistantService : IDisposable
                 if (!Current()) continue;
                 var options = _options;
                 if (!request.Explicit && options.Fullscreen && IsFullscreen(request.Window)) continue;
-                using var captureLease = _activity.Acquire("selection-capture");
+                using var captureLease = request.Explicit ? _activity.Acquire("selection-capture") : null;
                 try
                 {
                     GetWindowThreadProcessId(request.Window, out var pid);
@@ -234,6 +234,8 @@ internal sealed class SelectionAssistantService : IDisposable
                     if (options.GameMode && options.Games.Contains(app)) continue;
                     // Explicit hotkeys may read excluded applications, but never automatically.
                     if (!request.Explicit && options.Excluded.Contains(app)) continue;
+                    // Non-text gestures in system lists are usually row selection or drag-and-drop.
+                    if (!request.Explicit && !request.OverText && app is "Taskmgr" or "explorer") continue;
                     var started = Environment.TickCount64;
                     // Mouse-up precedes selection updates in some providers. Hotkeys must release modifiers before copy.
                     Thread.Sleep(45);
@@ -344,7 +346,8 @@ internal sealed class SelectionAssistantService : IDisposable
     private void PresentToolbar(SelectionToolbarWindow toolbar, SelectionText selection)
     {
         PlaceToolbar(toolbar, selection);
-        _toolbarLease ??= _activity.Acquire("selection-toolbar");
+        _toolbarCleanup?.Dispose();
+        _toolbarCleanup = null;
         toolbar.Show();
         _toolbarVisible = true;
         _hook?.SetToolbarVisible(true);
@@ -703,6 +706,7 @@ internal sealed class SelectionAssistantService : IDisposable
         _settings.PropertyChanged -= SettingsChanged;
         _resumeTimer?.Dispose();
         Stop();
+        _toolbarCleanup?.Dispose();
         _toolbar?.Close();
     }
 
@@ -711,7 +715,14 @@ internal sealed class SelectionAssistantService : IDisposable
         _toolbar?.Hide();
         _toolbarVisible = false;
         _hook?.SetToolbarVisible(false);
-        Interlocked.Exchange(ref _toolbarLease, null)?.Dispose();
+        if (_toolbar is null || _toolbarCleanup is not null || _disposed) return;
+        _toolbarCleanup = DispatcherTimer.RunOnce(() =>
+        {
+            _toolbarCleanup = null;
+            if (_toolbarVisible || _toolbar is null) return;
+            _toolbar.Close();
+            _toolbar = null;
+        }, TimeSpan.FromMinutes(2));
     }
 
     private void AcquireResultLease()

@@ -23,10 +23,15 @@ public sealed class WorkEnginePicker : WrapPanel
     private static readonly Bitmap Codex = Load("Agents/codex.png");
     private static readonly Bitmap Claude = Load("Agents/claude.png");
 
+    private static readonly Bitmap DeepSeek = Load("Agents/deepseek.png");
+    private static readonly Bitmap Antigravity = Load("Agents/antigravity.png");
+
     internal static Bitmap Icon(string? id) => id switch
     {
         ExternalAgents.CodexProviderId => Codex,
         ExternalAgents.ClaudeCodeProviderId => Claude,
+        ExternalAgents.DeepSeekProviderId => DeepSeek,
+        ExternalAgents.AntigravityProviderId => Antigravity,
         _ => Mola
     };
 
@@ -37,7 +42,7 @@ public sealed class WorkEnginePicker : WrapPanel
         Width = 15, Height = 15, Source = Icon(id), VerticalAlignment = VerticalAlignment.Center
     };
 
-    private static readonly string?[] Engines = [null, ExternalAgents.CodexProviderId, ExternalAgents.ClaudeCodeProviderId];
+    private static readonly string?[] Engines = [null, .. ExternalAgents.All.Select(a => a.Id)];
 
     public event Action<string?>? EngineRequested;
 
@@ -59,6 +64,9 @@ public sealed class WorkEnginePicker : WrapPanel
         foreach (var id in Engines)
         {
             var agent = id is null ? null : providers.GetById(id) as ExternalAgentProvider;
+            if (id != null && (agent is null || agent.Status.Availability == ExternalAgentAvailability.NotInstalled
+                || agent.Status.Availability == ExternalAgentAvailability.Unknown
+                    && agent.Models.All(m => m.Id == ExternalAgents.DefaultModelId))) continue;
             var name = ExternalAgents.NameOfProvider(id) ?? "MolaGPT";
             var selected = id == current;
             var status = agent is not null && agent.Status.Availability != ExternalAgentAvailability.Ready
@@ -74,10 +82,7 @@ public sealed class WorkEnginePicker : WrapPanel
                 Classes = { "toolchip", "engine" }, Content = content,
                 Opacity = status is null ? 1 : 0.58
             };
-            if (selected) button.Classes.Add(agent?.Agent switch
-            {
-                ExternalAgentKind.Codex => "codex", ExternalAgentKind.ClaudeCode => "claude", _ => "mola"
-            });
+            if (selected) button.Classes.Add(agent == null ? "mola" : ExternalAgents.Info(agent.Agent).Key);
             AutomationProperties.SetName(button, selected ? name + "，已选择" : name);
             ToolTip.SetTip(button, status is null ? name : $"{name} · {status}");
             button.Click += (_, _) => EngineRequested?.Invoke(id);

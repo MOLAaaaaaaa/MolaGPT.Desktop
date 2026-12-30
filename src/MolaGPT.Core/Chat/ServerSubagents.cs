@@ -19,7 +19,7 @@ public static partial class ServerSubagents
         var children = new List<(string Id, string? ToolId)>();
         foreach (var (key, value) in batches)
         {
-            if (!key.StartsWith("codex:", StringComparison.Ordinal) && !key.StartsWith("claude:", StringComparison.Ordinal)) continue;
+            if (!Agents.External.ExternalAgents.IsBatch(key)) continue;
             if (value is not JsonArray list) continue;
             foreach (var agent in list.OfType<JsonObject>())
                 if (Text(agent, "id") is { Length: > 0 } id)

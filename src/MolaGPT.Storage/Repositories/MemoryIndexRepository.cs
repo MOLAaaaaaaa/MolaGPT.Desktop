@@ -325,7 +325,7 @@ public sealed class MemoryIndexRepository
             new
             {
                 notBefore, limit, proxy = MolaGptProviderIds.Proxy, excluded,
-                agents = new[] { ExternalAgents.ClaudeCodeProviderId, ExternalAgents.CodexProviderId }
+                agents = ExternalAgents.All.Select(agent => agent.Id).ToArray()
             }).ToList();
     }
 

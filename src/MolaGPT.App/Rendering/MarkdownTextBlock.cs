@@ -29,6 +29,8 @@ public sealed class MarkdownTextBlock : Avalonia.Controls.SelectableTextBlock
 {
     // Autolinks are on because a bare URL in an answer is a link the user will
     // try to click, and CommonMark only treats "<https://…>" as one.
+    private static readonly System.Buffers.SearchValues<char> MarkdownSyntax =
+        System.Buffers.SearchValues.Create("\r\n\t\0\\\u0060*_~#[]()<>!$&|:@.+-=");
     private static readonly MarkdownPipeline s_pipeline = CreatePipeline();
 
     private static MarkdownPipeline CreatePipeline()
@@ -464,6 +466,13 @@ public sealed class MarkdownTextBlock : Avalonia.Controls.SelectableTextBlock
 
         try
         {
+            // A single plain line still needs our normal CJK font selection and trailing fade.
+            if (!char.IsWhiteSpace(source[0]) && !char.IsWhiteSpace(source[^1])
+                && !source.AsSpan().ContainsAny(MarkdownSyntax))
+            {
+                AppendPlain(target, source, FontStyle.Normal, FontWeight, false, null, null);
+                return;
+            }
             var protectedSource = InlineMath.Protect(source, out _protectedMath);
             var document = Markdig.Markdown.Parse(protectedSource, s_pipeline);
             var wrote = AppendBlocks(target, document, first: true);
@@ -472,8 +481,9 @@ public sealed class MarkdownTextBlock : Avalonia.Controls.SelectableTextBlock
             // stray syntax) must still show something rather than vanish.
             if (!wrote) Add(target, new Run(source), source.Length);
         }
-        catch
+        catch (Exception ex)
         {
+            MolaGPT.Desktop.Services.DiagnosticLog.WriteFailure("rendering", "markdown fallback", ex);
             // Never let a malformed fragment blank a row mid-stream.
             target.Clear();
             _links.Clear();

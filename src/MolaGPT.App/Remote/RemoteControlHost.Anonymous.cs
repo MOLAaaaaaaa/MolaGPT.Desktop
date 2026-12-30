@@ -104,6 +104,7 @@ public sealed partial class RemoteControlHost
                 ExpiresAt = DateTimeOffset.FromUnixTimeSeconds(reply["expiresAt"]!.GetValue<long>()),
             };
         }
+        UpdateAnonymousIdleDeadline();
         _anonTicketWake.Release();
         AnonymousPairingChanged?.Invoke();
     }
@@ -116,8 +117,23 @@ public sealed partial class RemoteControlHost
         _ = CloseServerRoomAsync();
     }
 
+    // Do not leave a socket behind after a pairing window expires or the last phone is removed.
+    private void UpdateAnonymousIdleDeadline()
+    {
+        lock (_gate)
+        {
+            if (_anonLink.ConnectionAbort is not { } connection) return;
+            var delay = _phones.AnonymousAny() ? Timeout.InfiniteTimeSpan
+                : _anonRoom is { Expired: false } room ? room.ExpiresAt - DateTimeOffset.UtcNow + ConfirmTimeout
+                : TimeSpan.FromSeconds(2); // Allow the final control frame to drain.
+            try { connection.CancelAfter(delay); }
+            catch (ObjectDisposedException) { } // The socket just closed.
+        }
+    }
+
     private async Task CloseServerRoomAsync()
     {
+        UpdateAnonymousIdleDeadline();
         try { if (_anonApi is not null) await _anonApi.CloseRoomAsync(CancellationToken.None).ConfigureAwait(false); }
         catch (Exception) { /* the local window is closed either way */ }
     }
@@ -155,6 +171,7 @@ public sealed partial class RemoteControlHost
         // Persisted before the server knows about it: a crash in between leaves
         // an unusable pending pairing, never an unrecorded working one.
         _phones.AddAnonymous(pairIdText, handshake.PhoneName, handshake.Keys!.Master, PairedPhoneStore.PendingActivate);
+        UpdateAnonymousIdleDeadline();
         try
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
@@ -191,6 +208,7 @@ public sealed partial class RemoteControlHost
             // The window closed while the grant call was in flight; the grant is
             // queued for removal and the phone gets nothing.
             _phones.SetAnonymousState(pairIdText, PairedPhoneStore.PendingRevoke);
+            UpdateAnonymousIdleDeadline();
             _ = FlushAnonRevokesAsync();
             return;
         }
@@ -231,6 +249,7 @@ public sealed partial class RemoteControlHost
         if (peer is not null) ShedPeer(peer);
         DropUploads(upload => upload.PairId == pairIdText);
         _phones.SetAnonymousState(pairIdText, PairedPhoneStore.PendingRevoke);
+        UpdateAnonymousIdleDeadline();
         // Session tool grants may have come from this phone; dropping them all is
         // the safe direction (the desk re-approves what it still wants).
         _grantStore?.ClearSessionGrants();

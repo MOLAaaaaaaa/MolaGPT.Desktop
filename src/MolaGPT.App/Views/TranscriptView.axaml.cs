@@ -128,7 +128,7 @@ public partial class TranscriptView : UserControl
 
 
     internal void SetDrawerHandlesVisible(bool visible) =>
-        PART_Scroll.Padding = new Thickness(40, 56, visible ? 56 : 40, 24);
+        PART_Scroll.Padding = new Thickness(40, 18, visible ? 56 : 40, 24);
 
     /// <summary>Space above the jump-to-latest button, over the reserve.</summary>
     private const double JumpLatestLift = 36;
@@ -1120,10 +1120,16 @@ public partial class TranscriptView : UserControl
         if (sender is Control { Tag: string code }) await CopyAsync(code);
     }
 
+    private void OnToggleAssignment(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Control { DataContext: TaskNoticeRow row })
+            row.Message.AssignmentCollapsed = !row.Message.AssignmentCollapsed;
+    }
+
     private async void OnCopyMessage(object? sender, RoutedEventArgs e)
     {
         if (sender is Control { DataContext: TranscriptRow row })
-            await CopyAsync(row.Message.Content);
+            await CopyAsync(row.Message.TaskNotification?.AgentMessage ?? row.Message.Content);
     }
 
     /// <summary>右键菜单：复制动作条后面那行性能数据。</summary>

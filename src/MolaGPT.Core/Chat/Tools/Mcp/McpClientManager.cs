@@ -66,6 +66,9 @@ public sealed class McpClientManager : IAsyncDisposable
         public string Fingerprint { get; } = fingerprint;
         public object Gate { get; } = new();
         public Task<Session>? Client;
+        public int Users;
+        public Timer? Idle;
+        public long LastUse;
         public DateTimeOffset FailedAt;
 
         /// <summary>Cleared when the server announces that its tools changed.</summary>
@@ -144,6 +147,7 @@ public sealed class McpClientManager : IAsyncDisposable
         CancellationToken ct)
     {
         var connection = ConnectionFor(server);
+        lock (connection.Gate) connection.Users++;
         try
         {
             var session = await ClientFor(server, connection).WaitAsync(ct).ConfigureAwait(false);
@@ -167,6 +171,7 @@ public sealed class McpClientManager : IAsyncDisposable
             Drop(server.Id, connection);
             return FormatFailure(server, tool, Describe(ex));
         }
+        finally { Release(server, connection); }
     }
 
     /// <summary>Connect with <paramref name="server"/> as entered, list its tools
@@ -246,9 +251,10 @@ public sealed class McpClientManager : IAsyncDisposable
 
     private async Task<McpServerTools> ListToolsAsync(McpServerOptions server, Connection connection)
     {
-        var session = await ClientFor(server, connection).ConfigureAwait(false);
+        lock (connection.Gate) connection.Users++;
         try
         {
+            var session = await ClientFor(server, connection).ConfigureAwait(false);
             return await ReadToolsAsync(session.Client, _lifetime.Token).ConfigureAwait(false);
         }
         catch (McpProtocolException)
@@ -257,9 +263,45 @@ public sealed class McpClientManager : IAsyncDisposable
         }
         catch
         {
-            Drop(server.Id, connection);
+            if (connection.Client is { IsCompletedSuccessfully: true }) Drop(server.Id, connection);
             throw;
         }
+        finally { Release(server, connection); }
+    }
+
+    private static readonly TimeSpan StdioIdleLimit = TimeSpan.FromMinutes(5);
+
+    private void Release(McpServerOptions server, Connection connection)
+    {
+        lock (connection.Gate)
+        {
+            if (--connection.Users != 0 || !server.IsStdio || connection.Client is null || _disposed != 0) return;
+            connection.LastUse = Environment.TickCount64;
+            connection.Idle ??= new Timer(_ => RetireIdle(connection, background: false));
+            connection.Idle.Change(StdioIdleLimit, Timeout.InfiniteTimeSpan);
+        }
+    }
+
+    public void TrimIdle()
+    {
+        foreach (var connection in _connections.Values) RetireIdle(connection, background: true);
+    }
+
+    // Keep the configuration-bound tool list. Only an actual call reconnects the stdio process.
+    private static void RetireIdle(Connection connection, bool background)
+    {
+        Session session;
+        lock (connection.Gate)
+        {
+            if (connection.Idle is null || connection.Users != 0 || connection.Client is not { IsCompletedSuccessfully: true } client)
+                return;
+            if (!background && Environment.TickCount64 - connection.LastUse < StdioIdleLimit.TotalMilliseconds) return;
+            session = client.Result;
+            connection.Client = null;
+            connection.Idle.Dispose();
+            connection.Idle = null;
+        }
+        _ = session.DisposeAsync();
     }
 
     private static async Task<McpServerTools> ReadToolsAsync(McpClient client, CancellationToken ct)
@@ -304,7 +346,13 @@ public sealed class McpClientManager : IAsyncDisposable
     private async Task DisposeAsync(Connection connection)
     {
         Task<Session>? opening;
-        lock (connection.Gate) opening = connection.Client;
+        lock (connection.Gate)
+        {
+            opening = connection.Client;
+            connection.Idle?.Dispose();
+            connection.Idle = null;
+            connection.Client = null;
+        }
         if (opening is null) return;
         Session session;
         try

@@ -1,12 +1,11 @@
+using DiagnosticLog = MolaGPT.Desktop.Services.DiagnosticLog;
 using CommunityToolkit.Mvvm.ComponentModel;
 using MolaGPT.Core.Chat.Tools;
 
 namespace MolaGPT.ViewModels;
 
 /// <summary>
-/// The approval mode for this run of the app. Deliberately not persisted: full
-/// access is granted for a task, and a grant that outlives a restart is one
-/// nobody remembers giving. Every launch starts at automatic review.
+/// The active mode for this run. Changing it leaves the startup preference intact.
 ///
 /// Written on the UI thread, read from tool threads on every call.
 /// </summary>
@@ -23,6 +22,7 @@ public sealed class ApprovalModeState : ObservableObject, IApprovalModeSource
         {
             if (Mode == value) return;
             Volatile.Write(ref _mode, (int)value);
+            DiagnosticLog.Write("approval", $"mode={value}");
             OnPropertyChanged();
         }
     }

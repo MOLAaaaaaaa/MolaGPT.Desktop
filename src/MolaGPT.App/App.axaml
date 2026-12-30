@@ -1,5 +1,6 @@
 <Application xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="clr-namespace:MolaGPT.ViewModels;assembly=MolaGPT.ViewModels"
              x:Class="MolaGPT.App.App"
              RequestedThemeVariant="Default">
 
@@ -8,6 +9,18 @@
       <ResourceDictionary.MergedDictionaries>
         <ResourceInclude Source="avares://MolaGPT.Desktop/Theme/Tokens.axaml" />
       </ResourceDictionary.MergedDictionaries>
+      <DataTemplate x:Key="ProviderModelOptionTemplate" x:DataType="vm:TitleProviderModelOption">
+        <Grid ColumnDefinitions="*,Auto">
+          <TextBlock Text="{Binding Label}" TextTrimming="CharacterEllipsis"
+                     VerticalAlignment="Center" ToolTip.Tip="{Binding Label}" />
+          <Border Grid.Column="1" Margin="8,0,0,0" Padding="6,1" VerticalAlignment="Center"
+                  CornerRadius="{DynamicResource Radius.Xs}" Background="{DynamicResource Brush.Bg.Tertiary}"
+                  IsVisible="{Binding ModeLabel, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
+            <TextBlock Text="{Binding ModeLabel}" FontSize="{DynamicResource Font.Size.XSmall}"
+                       Foreground="{DynamicResource Brush.Text.Secondary}" />
+          </Border>
+        </Grid>
+      </DataTemplate>
     </ResourceDictionary>
   </Application.Resources>
 

@@ -63,6 +63,11 @@ internal sealed class AccountSessionCoordinator : IDisposable
             _composer.StopAccountTurns();
             _registry.Unregister(MolaGptProviderIds.Proxy);
             _localTools.Deactivate();
+            if (_chat.IsStartupChatPending)
+            {
+                _chat.ActiveProvider = null;
+                _chat.TryAutoPickActive();
+            }
         }
         if (session.IsLoggedIn)
         {

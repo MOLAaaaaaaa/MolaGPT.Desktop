@@ -1,6 +1,7 @@
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using MolaGPT.Core.Chat.Tasks;
+using MolaGPT.Core.Chat.Agents.External;
 using MolaGPT.Core.Chat.Tools;
 
 namespace MolaGPT.Core.Chat.Agents;
@@ -19,7 +20,7 @@ public sealed class AgentDispatch(bool child, bool plan, ToolPermissionMode? cei
 
     /// <summary>What the CLIs show before any tool is loaded. Newer Codex models see only this, so it opens with what the tools do.</summary>
     public string ServerInstructions =>
-        (child ? "可读取相关工作对话，并向主对话发消息。" : "可把任务派给 MolaGPT、Codex 或 Claude Code，查看结果并互发消息。")
+        (child ? "可读取相关工作对话，并向主对话发消息。" : "可把任务派给可用的工作引擎，查看结果并互发消息。")
         + (skills is { Length: > 0 } ? "分工或交叉评审前先用 skill_lookup 读取对应技能。" : "") + Instructions;
 
     public ToolPermissionMode? Ceiling { get; } = ceiling;
@@ -46,8 +47,8 @@ public sealed class AgentDispatch(bool child, bool plan, ToolPermissionMode? cei
         Define("list_agents", "列出引擎及不可用原因、可用模型、推理强度和同目录的活动对话。未获远程授权不代表未安装。", new { }, [], true),
         Define("delegate_task", "委派给新工作对话。默认共享目录，并行修改须分开文件。worktree 从 HEAD 开始，不含未提交改动，主对话负责检查与整合。"
             + "notify 默认 each，all_completed 需 group_id，整组结束后合并回报，manual 仅主动查询。自动回报时完成独立工作后结束本轮等通知，不轮询。收到通知后按任务验收并汇总一次。",
-            new { agent = new { type = "string", @enum = new[] { "molagpt", "codex", "claude" },
-                    description = "直接指定最终执行引擎。Claude Code 用 claude，Codex 用 codex，MolaGPT 自己执行才用 molagpt。子对话不能转派。" },
+            new { agent = new { type = "string", @enum = new[] { "molagpt" }.Concat(ExternalAgents.All.Select(a => a.Key)).ToArray(),
+                    description = "直接指定最终执行引擎。调用 list_agents 获取引擎标识。子对话不能转派。" },
                 task = new { type = "string", description = "接收方不会自动继承当前对话。写清目标、必要背景、用户限制、可改和不可改的范围、交付标准及验证方法。" },
                 model = Text, effort = Text, title = Text, group_id = Text,
                 notify = new { type = "string", @enum = new[] { "each", "all_completed", "manual" }, description = "默认 each 自动回报。report 参数只用于 send_message。" },

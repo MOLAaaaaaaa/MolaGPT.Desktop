@@ -9,6 +9,8 @@ namespace MolaGPT.App;
 
 internal static class Program
 {
+    internal static long StartedAt { get; private set; }
+
     [STAThread]
     public static int Main(string[] args)
     {
@@ -17,6 +19,7 @@ internal static class Program
         if (args.Length > 0 && args[0] == CrashReporterApplication.HostArgument)
             return CrashReporterApplication.RunHosted(args[1..], new CrashReportPresenter());
 
+        StartedAt = Environment.TickCount64;
         if (!SingleInstanceHost.TryAcquire(args))
         {
             DiagnosticLog.Flush();
@@ -27,6 +30,7 @@ internal static class Program
             Logger.Sink = new AvaloniaErrorLogSink();
             DiagnosticLog.Write("app", $"starting version={typeof(Program).Assembly.GetName().Version}");
             CrashReportBootstrap.Initialize();
+            App.StartBackgroundPrewarm();
 #if DEBUG
             CrashReportBootstrap.RunCrashTest();
 #endif
@@ -47,6 +51,7 @@ internal static class Program
     internal static AppBuilder ConfigurePlatform(AppBuilder builder) =>
         builder
             .UsePlatformDetect()
+            .With(new SkiaOptions { MaxGpuResourceSizeBytes = 24 * 1024 * 1024 })
             // The DXGI path follows the display refresh rate and keeps the DWM
             // redirection bitmap used by native window transitions. Popups stay
             // in the parent overlay because this swap chain has no popup alpha.

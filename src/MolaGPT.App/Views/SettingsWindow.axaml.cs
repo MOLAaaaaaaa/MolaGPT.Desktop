@@ -783,6 +783,23 @@ public partial class SettingsWindow : MolaContentWindow
 
     private void BuildPermissionChoices()
     {
+        var startup = PagePart<ComboBox>(PAGE_Approval, "PART_StartupApprovalMode");
+        var modes = new[] { ToolPermissionMode.Approval, ToolPermissionMode.AutoReview, ToolPermissionMode.FullAccess };
+        startup.ItemsSource = new[] { "按需审批", "自动审批", "完全权限" };
+        startup.SelectedIndex = Array.IndexOf(modes, _settings.StartupApprovalMode);
+        startup.SelectionChanged += async (_, _) =>
+        {
+            if (startup.SelectedIndex < 0) return;
+            var mode = modes[startup.SelectedIndex];
+            if (mode == _settings.StartupApprovalMode) return;
+            if (mode == ToolPermissionMode.FullAccess && !await FullAccessConfirmWindow.AskAsync(this, startupDefault: true))
+            {
+                startup.SelectedIndex = Array.IndexOf(modes, _settings.StartupApprovalMode);
+                return;
+            }
+            _settings.StartupApprovalMode = mode;
+        };
+
         var order = new[] { ToolPermissionMode.Approval, ToolPermissionMode.FullAccess };
         var labels = new[] { "跟随审批模式", "完全权限" };
 

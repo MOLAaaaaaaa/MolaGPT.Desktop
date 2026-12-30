@@ -179,6 +179,12 @@ public sealed partial class PersonaListViewModel : ObservableObject
     public void EnsureBuiltinsSeeded()
     {
         if (_repo is null) return;
+        if (Personas.Count > 0
+            && Find(BuiltinDefaultId) is { } existingDefault
+            && !ShouldUpdateDefaultPrompt(existingDefault.SystemPrompt))
+        {
+            return;
+        }
 
         var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         // Avatar glyphs come from PersonaIconCatalog so the catalog stays the

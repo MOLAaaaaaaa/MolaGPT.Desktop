@@ -22,8 +22,7 @@ internal sealed class ImageWorkbenchTasks(
     MessageRepository messages,
     ConversationListViewModel sidebar,
     NotificationCenter notifications,
-    IActivityTracker activity,
-    Action<string>? log = null)
+    IActivityTracker activity)
 {
     private readonly Dictionary<string, ActiveRun> _active = new(StringComparer.Ordinal);
     private readonly Dictionary<string, List<ImageWorkbenchRun>> _unsaved = new(StringComparer.Ordinal);
@@ -88,6 +87,7 @@ internal sealed class ImageWorkbenchTasks(
         var answerCompleted = false;
         try
         {
+            DiagnosticLog.Write("images", $"start run={id} edit={source.HasValue} count={count}");
             var images = source is { } edit
                 ? await tool.EditAsync(options, result.Prompt, edit.Bytes, edit.MimeType, count, cts.Token)
                 : await tool.GenerateAsync(options, result.Prompt, count, cts.Token);
@@ -96,6 +96,7 @@ internal sealed class ImageWorkbenchTasks(
 
             var cancelled = cts.IsCancellationRequested;
             var empty = result.Images.Count == 0;
+            DiagnosticLog.Write("images", $"finish run={id} cancelled={cancelled} returned={images.Count} saved={result.Images.Count}");
             kind = cancelled || empty ? NotifyKind.Warning : NotifyKind.Success;
             headline = cancelled ? "已取消" : empty ? "未返回图片" : "生成完成";
             detail = cancelled
@@ -106,6 +107,7 @@ internal sealed class ImageWorkbenchTasks(
         }
         catch (OperationCanceledException) when (cts.IsCancellationRequested)
         {
+            DiagnosticLog.Write("images", $"cancelled run={id}");
             kind = NotifyKind.Warning;
             headline = "已取消";
             result = result with { ErrorMessage = "已取消" };
@@ -113,6 +115,7 @@ internal sealed class ImageWorkbenchTasks(
         }
         catch (Exception ex)
         {
+            DiagnosticLog.WriteFailure("images", $"generate run={id} edit={source.HasValue}", ex);
             kind = NotifyKind.Error;
             headline = "生成失败";
             detail = ex.Message;
@@ -231,7 +234,7 @@ internal sealed class ImageWorkbenchTasks(
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            log?.Invoke("附件保存失败：" + ex.Message);
+            DiagnosticLog.WriteFailure("images", "save attachment", ex);
         }
         using var stream = new MemoryStream(bytes, writable: false);
         return result with { ImageSize = ReadImageSize(stream) };
@@ -249,7 +252,7 @@ internal sealed class ImageWorkbenchTasks(
         }
         catch (Exception ex)
         {
-            log?.Invoke("图像任务记录保存失败：" + ex.Message);
+            DiagnosticLog.WriteFailure("images", "save task", ex);
             error = ex.Message;
             return false;
         }

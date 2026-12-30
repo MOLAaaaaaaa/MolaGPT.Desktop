@@ -123,8 +123,9 @@
 
     <DataTemplate DataType="p:TableBlock">
       <Border Classes="tablepanel">
-        <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
-          <r:MarkdownTableView Block="{Binding}" Classes="tableview" />
+        <ScrollViewer HorizontalScrollBarVisibility="{Binding Alignments.Count, Converter={x:Static r:MarkdownTableView.HorizontalScroll}}"
+                      VerticalScrollBarVisibility="Disabled">
+          <r:MarkdownTableView Block="{Binding}" FitColumns="True" Classes="tableview" />
         </ScrollViewer>
       </Border>
     </DataTemplate>
@@ -586,22 +587,49 @@
       </Border>
     </DataTemplate>
 
-    <!-- A background task ended and the model was told. An event between turns,
-         so a line in the assistant column rather than a bubble with the user's
-         avatar — the user did not write it. -->
+    <!-- Only assignments from the parent expand into a full message. -->
     <DataTemplate DataType="r:TaskNoticeRow">
-      <Border Classes="assistantcol" Margin="0,10,0,0">
+      <Panel Margin="0,10,0,0">
         <Border Classes="tasknotice" Classes.failed="{Binding Message.TaskNotification.IsFailure}"
-                HorizontalAlignment="Left">
-          <StackPanel Classes="inlinerow" Orientation="Horizontal" Spacing="6">
+                IsVisible="{Binding !Message.TaskNotification.IsAssignment}" HorizontalAlignment="Left">
+          <Grid ColumnDefinitions="Auto,*" ColumnSpacing="6">
             <TextBlock Classes="icon" Text="{Binding Message.TaskNotification.Glyph}" FontSize="12"
                        VerticalAlignment="Center" />
-            <TextBlock Text="{Binding Message.TaskNotification.Text}" FontSize="12" VerticalAlignment="Center"
+            <TextBlock Grid.Column="1" Text="{Binding Message.TaskNotification.Text}" FontSize="12" VerticalAlignment="Center"
                        Foreground="{DynamicResource Brush.Text.Secondary}"
                        TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" MaxWidth="560" />
+          </Grid>
+        </Border>
+        <Border IsVisible="{Binding Message.TaskNotification.IsAssignment}"
+                Background="{DynamicResource Brush.Primary.Tint}" BorderBrush="{DynamicResource Brush.Primary}"
+                BorderThickness="3,0,0,0" CornerRadius="2,8,8,2" Padding="15,10,16,12" Margin="0,0,0,16">
+          <StackPanel Spacing="12">
+            <Grid ColumnDefinitions="Auto,*,Auto,Auto,Auto" ColumnSpacing="8">
+              <Image Width="22" Height="22" RenderOptions.BitmapInterpolationMode="HighQuality"
+                     Source="{Binding Message.TaskNotification.SenderProviderId, Converter={x:Static views:WorkEnginePicker.IconConverter}}" />
+              <TextBlock Grid.Column="1" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                         ToolTip.Tip="{Binding Message.TaskNotification.Label}">
+                <Run Text="{Binding Message.TaskNotification.Sender}" FontWeight="SemiBold" FontSize="14" />
+                <Run Text="  委派任务 · " FontSize="12" Foreground="{DynamicResource Brush.Text.Muted}" />
+                <Run Text="{Binding Time}" FontSize="12" Foreground="{DynamicResource Brush.Text.Muted}" />
+              </TextBlock>
+              <TextBlock Grid.Column="2" Classes="assignmentstatus" Classes.done="{Binding Message.TaskNotification.IsCompleted}"
+                         Classes.failed="{Binding Message.TaskNotification.IsFailure}" VerticalAlignment="Center"
+                         FontSize="12" Text="{Binding Message.TaskNotification.StatusText}" />
+              <Button Grid.Column="3" Classes="inlineaction" Click="OnCopyMessage" ToolTip.Tip="复制完整任务">
+                <TextBlock Classes="icon" Text="&#xE8C8;" FontSize="13" />
+              </Button>
+              <Button Grid.Column="4" Classes="inlineaction" Click="OnToggleAssignment" ToolTip.Tip="展开或收起任务">
+                <Panel>
+                  <TextBlock Classes="icon" Text="&#xE70E;" FontSize="11" IsVisible="{Binding !Message.AssignmentCollapsed}" />
+                  <TextBlock Classes="icon" Text="&#xE70D;" FontSize="11" IsVisible="{Binding Message.AssignmentCollapsed}" />
+                </Panel>
+              </Button>
+            </Grid>
+            <ItemsControl ItemsSource="{Binding Message.AssignmentBlocks}" IsVisible="{Binding !Message.AssignmentCollapsed}" />
           </StackPanel>
         </Border>
-      </Border>
+      </Panel>
     </DataTemplate>
 
     <DataTemplate DataType="r:SubagentRow">
@@ -862,12 +890,14 @@
   <Panel>
     <!-- The transcript needs virtualization but no selection model. -->
     <ScrollViewer Name="PART_Scroll"
-                  Padding="40,56,40,24"
+                  Padding="40,18,40,24"
                   Margin="0,0,0,160"
                   BringIntoViewOnFocusChange="False"
                   HorizontalScrollBarVisibility="Disabled"
                   VerticalScrollBarVisibility="Auto">
-      <r:TranscriptItemsControl Name="PART_Rows" MaxWidth="{DynamicResource Size.Chat.MaxWidth}" Background="Transparent">
+      <r:TranscriptItemsControl Name="PART_Rows" Background="Transparent"
+                                Classes.parent="{CompiledBinding HasDispatches, DataType={x:Type vm:ChatViewModel}}"
+                                Classes.child="{CompiledBinding IsChildConversation, DataType={x:Type vm:ChatViewModel}}">
         <ItemsControl.ItemsPanel>
           <ItemsPanelTemplate>
             <r:StableVirtualizingStackPanel />
@@ -900,7 +930,7 @@
     <views:TurnRail Name="PART_TurnRail"
                     Width="20"
                     HorizontalAlignment="Left" VerticalAlignment="Center"
-                    Margin="10,56,0,176"
+                    Margin="10,18,0,176"
                     IsVisible="False"
                     TickBrush="{DynamicResource Brush.Text.Muted}"
                     ActiveBrush="{DynamicResource Brush.Text.Secondary}"
@@ -934,7 +964,7 @@
     <Border Name="PART_LoadingSkeleton" IsVisible="False" IsHitTestVisible="False"
             Margin="{Binding #PART_Scroll.Margin}" Padding="{Binding #PART_Scroll.Padding}"
             ClipToBounds="True" AutomationProperties.Name="正在打开对话">
-      <StackPanel MaxWidth="{DynamicResource Size.Chat.MaxWidth}" VerticalAlignment="Top" Spacing="24"
+      <StackPanel MaxWidth="{Binding #PART_Rows.MaxWidth}" VerticalAlignment="Top" Spacing="24"
                   r:Shimmer.IsActive="True">
         <Border Classes="skeleton" Width="220" Height="36" HorizontalAlignment="Right"
                 CornerRadius="{DynamicResource Radius.Md}" />
@@ -949,6 +979,16 @@
 
   <!-- ================================ styles ================================ -->
   <UserControl.Styles>
+    <Style Selector="ItemsControl#PART_Rows">
+      <Setter Property="MaxWidth" Value="{DynamicResource Size.Chat.MaxWidth}" />
+      <Style Selector="^.parent"><Setter Property="MaxWidth" Value="{DynamicResource Size.Chat.ParentMaxWidth}" /></Style>
+      <Style Selector="^.child"><Setter Property="MaxWidth" Value="{DynamicResource Size.Chat.ChildMaxWidth}" /></Style>
+    </Style>
+    <Style Selector="TextBlock.assignmentstatus">
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Muted}" />
+      <Style Selector="^.done"><Setter Property="Foreground" Value="{DynamicResource Brush.Success}" /></Style>
+      <Style Selector="^.failed"><Setter Property="Foreground" Value="{DynamicResource Brush.Error}" /></Style>
+    </Style>
     <Style Selector="Border.deliveryicon">
       <Setter Property="Background" Value="{DynamicResource Brush.Info}" />
       <Style Selector="^.sheet"><Setter Property="Background" Value="{DynamicResource Brush.Success}" /></Style>

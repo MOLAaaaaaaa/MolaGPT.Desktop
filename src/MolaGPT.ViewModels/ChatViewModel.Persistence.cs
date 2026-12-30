@@ -139,7 +139,7 @@ public sealed partial class ChatViewModel
             StreamRunIsRegen: vm.StreamRunIsRegen,
             StreamRunIsContinue: vm.StreamRunIsContinue,
             StreamRunModelId: vm.StreamRunModelId,
-            StreamRunModelLabel: vm.StreamRunModelLabel);
+            StreamRunModelLabel: vm.StreamRunModelLabel, AgentMessageId: vm.AgentMessageId);
     }
 
     private static string BuildMessageMeta(MessagePersistenceSnapshot snapshot)
@@ -187,6 +187,7 @@ public sealed partial class ChatViewModel
         if (!string.IsNullOrWhiteSpace(snapshot.CompactionReason))
             meta["compaction_reason"] = snapshot.CompactionReason;
 
+        if (snapshot.AgentMessageId != null) meta["agent_message_id"] = snapshot.AgentMessageId;
         if (current.Subagents is not null) meta["subagents"] = current.Subagents.DeepClone();
         if (current.Sources is { Count: > 0 })
             meta["sources"] = BuildSourcesJson(current.Sources);
@@ -309,5 +310,5 @@ public sealed partial class ChatViewModel
         bool StreamRunIsRegen = false,
         bool StreamRunIsContinue = false,
         string? StreamRunModelId = null,
-        string? StreamRunModelLabel = null);
+        string? StreamRunModelLabel = null, string? AgentMessageId = null);
 }

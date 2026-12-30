@@ -180,6 +180,9 @@ public sealed class MarkdownTableView : TemplatedControl
     // In a narrow report keep two columns visible and wrap wider tables cell by cell.
     public bool FitColumns { get; init; }
 
+    public static readonly Avalonia.Data.Converters.FuncValueConverter<int, ScrollBarVisibility> HorizontalScroll =
+        new(count => count <= 2 ? ScrollBarVisibility.Disabled : ScrollBarVisibility.Auto);
+
     private void Rebuild()
     {
         _host.Children.Clear();

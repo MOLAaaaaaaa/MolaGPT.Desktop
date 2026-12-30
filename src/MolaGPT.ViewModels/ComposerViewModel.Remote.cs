@@ -1,3 +1,4 @@
+using DiagnosticLog = MolaGPT.Desktop.Services.DiagnosticLog;
 using MolaGPT.Core.Chat;
 using MolaGPT.Core.Chat.Agents;
 using MolaGPT.Core.Chat.Agents.External;
@@ -6,6 +7,7 @@ using MolaGPT.Core.Chat.Attachments;
 using MolaGPT.Core.Chat.Tasks;
 using MolaGPT.Core.Chat.Tools;
 using MolaGPT.Core.Models;
+using MolaGPT.Storage;
 using MolaGPT.ViewModels.Services;
 
 namespace MolaGPT.ViewModels;
@@ -46,20 +48,16 @@ public sealed partial class ComposerViewModel
     private StoredConversation? _subject;
 
     // Desktop-local opt-ins. No remote operation can change these flags.
-    private volatile bool _remoteCodex;
-    private volatile bool _remoteClaude;
-    public void SetRemoteAgentAccess(bool codex, bool claude)
-    {
-        _remoteCodex = codex;
-        _remoteClaude = claude;
-    }
+    private volatile HashSet<string> _remoteAgents = [];
+    public void SetRemoteAgentAccess(IEnumerable<string> allowed) =>
+        _remoteAgents = allowed.ToHashSet(StringComparer.Ordinal);
 
-    public bool RemoteProviderAllowed(string? id) => id switch
-    {
-        ExternalAgents.CodexProviderId => _remoteCodex,
-        ExternalAgents.ClaudeCodeProviderId => _remoteClaude,
-        _ => true
-    };
+    public bool RemoteProviderAllowed(string? id) =>
+        !ExternalAgents.IsExternal(id) || _remoteAgents.Contains(id!);
+
+    public bool RemoteConversationAllowed(ConversationRow row) =>
+        RemoteProviderAllowed(row.ProviderId) && (row.ParentId is null ||
+            _chat.ConversationRepo?.Get(row.ParentId) is { DeletedAt: null } parent && RemoteProviderAllowed(parent.ProviderId));
 
     private IChatProvider? SubjectProvider => _subject is { } s ? s.Provider : _chat.ActiveProvider;
     private ProviderModel? SubjectModel => _subject is { } s ? s.Model : _chat.ActiveModel;
@@ -257,10 +255,10 @@ public sealed partial class ComposerViewModel
         if (thinking is { } wanted) context.EnableThinking = wanted;
         if (!string.IsNullOrEmpty(effort) && ReasoningFor(draft.Provider, draft.Model, context, draft.Persona).Levels.Contains(effort))
             StoreEffort(draft.Provider, context, effort);
-        if (draft.Provider is ExternalAgentProvider)
+        if (draft.Provider is ExternalAgentProvider agent)
         {
-            (context.Agent ??= new()).ApprovalMode = agentApproval ?? default;
-            context.Agent.PlanMode = plan;
+            (context.Agent ??= new()).ApprovalMode = agent.Normalize(agentApproval ?? default);
+            context.Agent.PlanMode = agent.Features.PlanMode && plan;
         }
 
         _chat.CreateStoredConversation(draft, ConversationTitleText.GenerateTitle(text));
@@ -413,7 +411,7 @@ public sealed partial class ComposerViewModel
     {
         var stored = IdleAgent(id);
         var row = _chat.ReadStoredMessages(id).FirstOrDefault(m => m.Id == messageId);
-        if (row?.Role != ChatMessage.RoleAssistant || stored.RoleContext.Agent?.SessionId is null)
+        if (stored.Provider is not ExternalAgentProvider { Features.ForkFromMessage: true } || row?.Role != ChatMessage.RoleAssistant || stored.RoleContext.Agent?.SessionId is null)
             throw new RemoteSendRefusedException("unsupported", "无法从这条消息建立分支");
         var branch = await _chat.BranchFromAsync(id, _chat.RemoteMessage(id, row), CancellationToken.None);
         if (branch is not null) _chat.NotifyRemoteBranch(branch);
@@ -424,6 +422,9 @@ public sealed partial class ComposerViewModel
     {
         var stored = IdleAgent(id);
         var history = _chat.ReadStoredMessages(id);
+        if (stored.Provider is ExternalAgentProvider { Features.RetryAfterFirst: false }
+            && history.Count(m => m.Role == ChatMessage.RoleUser) != 1)
+            throw new RemoteSendRefusedException("unsupported", "此引擎仅支持重试第一轮回答。");
         if (history.LastOrDefault() is not { Role: ChatMessage.RoleAssistant } answer || answer.Id != messageId
             || history.LastOrDefault(m => m.Role == ChatMessage.RoleUser) is not { } prompt)
             throw new RemoteSendRefusedException("unsupported", "只能重试最后一条回答");
@@ -494,7 +495,7 @@ public sealed partial class ComposerViewModel
         }
         catch (Exception ex)
         {
-            System.Diagnostics.Trace.TraceError("Claude background reply: {0}", ex.Message);
+            DiagnosticLog.WriteFailure("external", "agent background reply", ex);
         }
         finally
         {
@@ -721,6 +722,8 @@ public sealed partial class ComposerViewModel
                       ?? true;
         var rules = ForSubject(stored, attached, SubjectAttachmentRules);
         var ceiling = DispatchCeiling(stored.Row);
+        var external = provider as ExternalAgentProvider;
+        var features = external?.Features;
         return new RemoteConversationSettings(
             provider, model,
             NetworkAvailable: model.SupportsToolCalling,
@@ -731,10 +734,14 @@ public sealed partial class ComposerViewModel
             Effort: levels.Contains(r.Effort) ? r.Effort : levels.FirstOrDefault(),
             AcceptsImages: rules.Images,
             AcceptsOpaqueFiles: rules.OpaqueFiles,
-            AgentApproval: provider is ExternalAgentProvider ? AgentDispatch.Limit(context.Agent?.ApprovalMode ?? default, ceiling) : null,
+            AgentApproval: external?.Normalize(AgentDispatch.Limit(context.Agent?.ApprovalMode ?? default, ceiling)),
             Ceiling: ceiling,
-            Plan: context.Agent?.PlanMode == true,
-            CanBranch: context.Agent?.SessionId is not null);
+            Plan: features?.PlanMode == true && context.Agent?.PlanMode == true,
+            PlanAvailable: features?.PlanMode == true,
+            AutoAvailable: features?.AutoReview == true,
+            CanRetry: features?.RetryAfterFirst != false || string.IsNullOrEmpty(stored.Row.Id)
+                || _chat.MessageRepo?.HasSecondUserMessage(stored.Row.Id) != true,
+            CanBranch: features?.ForkFromMessage == true && context.Agent?.SessionId is not null);
     }
 
     /// <summary>Models a phone may use in <paramref name="conversationId"/>, or in a
@@ -752,7 +759,7 @@ public sealed partial class ComposerViewModel
     {
         if (_chat.ReadStoredConversation(conversationId) is not { Provider: ExternalAgentProvider agent } stored)
             throw new RemoteSendRefusedException("not_found", "对话不存在或 Agent 不可用");
-        mode = AgentDispatch.Limit(mode, DispatchCeiling(stored.Row));
+        mode = agent.Normalize(AgentDispatch.Limit(mode, DispatchCeiling(stored.Row)));
         SetAgentApprovalMode(conversationId, agent, mode);
         return mode;
     }
@@ -838,4 +845,5 @@ public sealed record RemoteConversationSettings(
     string? Effort,
     bool AcceptsImages,
     bool AcceptsOpaqueFiles,
-    ToolPermissionMode? AgentApproval = null, bool Plan = false, bool CanBranch = false, ToolPermissionMode? Ceiling = null);
+    ToolPermissionMode? AgentApproval = null, bool Plan = false, bool CanBranch = false, ToolPermissionMode? Ceiling = null,
+    bool PlanAvailable = true, bool AutoAvailable = true, bool CanRetry = true);

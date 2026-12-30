@@ -166,7 +166,7 @@ public sealed class WorkbenchThumbnail : Image
         catch (OperationCanceledException) { }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
         {
-            DiagnosticLog.Write("images", "载入作品缩略图失败：" + ex.Message);
+            DiagnosticLog.WriteFailure("images", "load thumbnail", ex);
         }
         finally
         {

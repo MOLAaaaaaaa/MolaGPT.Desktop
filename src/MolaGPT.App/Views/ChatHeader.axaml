@@ -5,7 +5,8 @@
              x:Class="MolaGPT.App.Views.ChatHeader"
              x:DataType="vm:MainViewModel">
 
-  <Border Margin="26,0" Padding="0,12">
+  <Border Padding="20,0" Height="60" BorderBrush="{DynamicResource Brush.Border.Subtle}"
+          Classes="headerbar" Classes.start="{Binding Composer.IsStartPage}">
     <Grid ColumnDefinitions="Auto,*,Auto">
       <!-- Left: sidebar shortcuts, shown only while the sidebar is collapsed -->
       <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
@@ -36,38 +37,40 @@
              the bottom of the window, so it had to flip to fit. -->
       </StackPanel>
 
-      <Border Grid.Column="1" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="6,0,12,0"
-              Height="36" CornerRadius="{DynamicResource Radius.Sm}" Background="{DynamicResource Brush.Bg.Control}"
-              BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1">
-        <Border.IsVisible>
+      <Grid Grid.Column="1" ColumnDefinitions="Auto,*,Auto" HorizontalAlignment="Left"
+            VerticalAlignment="Center" Margin="0,0,8,0">
+        <Grid.IsVisible>
           <MultiBinding Converter="{x:Static BoolConverters.And}">
             <Binding Path="!Composer.IsStartPage" />
             <Binding Path="!IsImageWorkbenchVisible" />
           </MultiBinding>
-        </Border.IsVisible>
-        <DockPanel>
-          <Button Name="PART_ModelSelector" DockPanel.Dock="Left" Classes="headericon"
-                  RenderTransform="{x:Null}"
-                  Width="NaN" Height="NaN" Padding="10,5" VerticalAlignment="Stretch"
-                  ToolTip.Tip="选择模型" IsEnabled="{Binding !Chat.IsConversationLoading}">
-            <Grid ColumnDefinitions="Auto,*,Auto">
-              <TextBlock Classes="icon" Text="&#xE99A;" Margin="0,0,7,0" VerticalAlignment="Center" />
-              <TextBlock Grid.Column="1" Text="{Binding Chat.ActiveModel.DisplayName, TargetNullValue=未选择, FallbackValue=未选择}"
-                         Foreground="{DynamicResource Brush.Text.Primary}"
-                         MaxWidth="200" FontSize="12" VerticalAlignment="Center" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
-              <TextBlock Grid.Column="2" Classes="icon" Text="&#xE70D;" FontSize="8"
-                         Margin="6,0,0,0" Opacity="0.6" VerticalAlignment="Center" />
-            </Grid>
+        </Grid.IsVisible>
+        <Button Classes="headericon" Width="32" Height="32" Margin="0,0,8,0"
+                IsVisible="{Binding Chat.IsChildConversation}" Command="{Binding OpenParentCommand}"
+                ToolTip.Tip="{Binding Chat.ParentConversationTitle, StringFormat='返回主对话 · {0}', TargetNullValue=返回主对话}"
+                AutomationProperties.Name="返回主对话">
+          <TextBlock Classes="icon" FontSize="14" Text="&#xE72B;" />
+        </Button>
+        <TextBlock Grid.Column="1" Text="{Binding Chat.ConversationTitle}" FontWeight="SemiBold" FontSize="15"
+                   VerticalAlignment="Center" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"
+                   ToolTip.Tip="{Binding Chat.ConversationTitle}" Margin="4,0,12,0"
+                   IsVisible="{Binding Chat.ConversationId, Converter={x:Static ObjectConverters.IsNotNull}}" />
+        <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" Spacing="6">
+          <Border Height="16" Width="1" Background="{DynamicResource Brush.Border}"
+                  IsVisible="{Binding Chat.ConversationId, Converter={x:Static ObjectConverters.IsNotNull}}" />
+          <Button Name="PART_ModelSelector" Classes="ghost" Height="34" Padding="7,0"
+                  ToolTip.Tip="{Binding Chat.ActiveModel.DisplayName, TargetNullValue=选择模型}"
+                  AutomationProperties.Name="选择模型" IsEnabled="{Binding !Chat.IsConversationLoading}">
+            <StackPanel Orientation="Horizontal" Spacing="7" VerticalAlignment="Center">
+              <Image Width="17" Height="17" RenderOptions.BitmapInterpolationMode="HighQuality"
+                     Source="{Binding Chat.ActiveProvider.Id, Converter={x:Static views:WorkEnginePicker.IconConverter}}" />
+              <TextBlock Classes="compactlabel" Text="{Binding Chat.ActiveModel.DisplayName, TargetNullValue=未选择, FallbackValue=未选择}"
+                         MaxWidth="200" FontSize="13" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+              <TextBlock Classes="icon muted" Text="&#xE70D;" FontSize="9" VerticalAlignment="Center" />
+            </StackPanel>
           </Button>
-          <Border BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1,0,0,0"
-                  Padding="10,0,12,0" VerticalAlignment="Center"
-                  IsVisible="{Binding Chat.ConversationId, Converter={x:Static ObjectConverters.IsNotNull}}">
-            <TextBlock Text="{Binding Chat.ConversationTitle}" MaxWidth="260" FontSize="12"
-                       Foreground="{DynamicResource Brush.Text.Primary}" ToolTip.Tip="{Binding Chat.ConversationTitle}"
-                       TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
-          </Border>
-        </DockPanel>
-      </Border>
+        </StackPanel>
+      </Grid>
 
       <Button Grid.Column="1"
               Name="PART_WorkbenchSelector"
@@ -135,9 +138,9 @@
           <StackPanel Classes="inlinerow compact" Orientation="Horizontal">
             <TextBlock Classes="icon" Text="&#xE777;" FontSize="12" Margin="0,0,6,0"
                        Foreground="{DynamicResource Brush.Primary.Text}" />
-            <TextBlock Text="{Binding UpdateChipLabel}" FontSize="12" FontWeight="SemiBold"
+            <TextBlock Classes="compactlabel" Text="{Binding UpdateChipLabel}" FontSize="12" FontWeight="SemiBold"
                        Foreground="{DynamicResource Brush.Primary.Text}" />
-            <TextBlock Text="{Binding UpdateChipDetail}" FontSize="12" Margin="5,0,0,0"
+            <TextBlock Classes="compactlabel" Text="{Binding UpdateChipDetail}" FontSize="12" Margin="5,0,0,0"
                        Foreground="{DynamicResource Brush.Primary.Text}" Opacity="0.82" />
           </StackPanel>
         </Button>
@@ -168,22 +171,39 @@
             </StackPanel>
           </Button>
 
-          <Button Name="PART_SystemPrompt" Classes="headericon" Width="76" Padding="10,5"
-                  Background="{DynamicResource Brush.Bg.Control}"
-                  BorderBrush="{DynamicResource Brush.Border}"
-                  BorderThickness="1"
-                  IsVisible="{Binding IsSystemPromptButtonVisible}"
-                  IsEnabled="{Binding Chat.CanEditHistory}"
-                  ToolTip.Tip="对话设置"
-                  Command="{Binding OpenSystemPromptCommand}">
-            <Grid ColumnDefinitions="Auto,Auto">
+          <StackPanel Orientation="Horizontal" Spacing="6" Margin="4,0,10,0" Height="28"
+                      ToolTip.Tip="{Binding Chat.WorkDirectory}" IsVisible="{Binding Composer.SharedChildFolder}">
+            <TextBlock Classes="icon muted" Text="&#xE8B7;" FontSize="12" VerticalAlignment="Center" />
+            <TextBlock Text="共享目录" Classes="muted compactlabel" FontSize="12" VerticalAlignment="Center" />
+          </StackPanel>
+          <Button Classes="ghost" Padding="6,0" Margin="0,0,4,0" Height="28" VerticalContentAlignment="Center"
+                  ToolTip.Tip="{Binding Chat.WorkDirectory}" IsVisible="{Binding Composer.HasOwnWorktree}">
+            <StackPanel Orientation="Horizontal" Spacing="6">
+              <TextBlock Classes="icon" Text="&#xE8B7;" FontSize="12" VerticalAlignment="Center" />
+              <TextBlock Text="独立工作树" Classes="compactlabel" FontSize="12" VerticalAlignment="Center" />
+              <TextBlock Classes="icon" Text="&#xE712;" FontSize="12" VerticalAlignment="Center" />
+            </StackPanel>
+            <Button.Flyout>
+              <MenuFlyout><MenuItem Header="删除工作树…" Click="OnRemoveWorktree" IsEnabled="{Binding !Composer.IsSending}" /></MenuFlyout>
+            </Button.Flyout>
+          </Button>
+          <Button Classes="ghost" Padding="8,0" Height="32" Margin="0,0,4,0"
+                  IsVisible="{Binding Chat.HasDispatches}" Command="{Binding ToggleArtifactPanelCommand}"
+                  CommandParameter="agents" Foreground="{DynamicResource Brush.Primary.Text}"
+                  ToolTip.Tip="{Binding Chat.CollaborationTitle}" AutomationProperties.Name="协作任务">
+            <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+              <TextBlock Classes="icon" Text="&#xE716;" FontSize="15" VerticalAlignment="Center" />
+              <TextBlock Classes="compactlabel" Text="{Binding Chat.CollaborationTitle}" FontSize="13" VerticalAlignment="Center" />
+            </StackPanel>
+          </Button>
+          <Button Name="PART_SystemPrompt" Classes="headericon" Width="32" Height="32"
+                  IsVisible="{Binding IsSystemPromptButtonVisible}" IsEnabled="{Binding Chat.CanEditHistory}"
+                  ToolTip.Tip="对话设置" AutomationProperties.Name="对话设置" Command="{Binding OpenSystemPromptCommand}">
+            <Panel>
               <TextBlock Classes="icon" Text="&#xE713;" VerticalAlignment="Center" />
-              <TextBlock Grid.Column="1" Text="{Binding Chat.InteractionModeLabel}" Margin="7,0,0,0" VerticalAlignment="Center" FontSize="12" />
-              <Ellipse Name="PART_SystemPromptDot" Width="7" Height="7"
-                       Fill="{DynamicResource Brush.Primary}"
-                       HorizontalAlignment="Right" VerticalAlignment="Top"
-                       Margin="0,-2,-2,0" IsVisible="False" />
-            </Grid>
+              <Ellipse Name="PART_SystemPromptDot" Width="7" Height="7" Fill="{DynamicResource Brush.Primary}"
+                       HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,-2,-2,0" IsVisible="False" />
+            </Panel>
           </Button>
         </StackPanel>
 
@@ -229,8 +249,12 @@
     <Style Selector="Border.modelpanel">
       <Setter Property="Padding" Value="12" />
     </Style>
-    <!-- Opaque even on hover: the global headericon hover is a translucent
-         overlay, which reads scrolling text through it. -->
+    <Style Selector="Border.headerbar:not(.start)">
+      <Setter Property="BorderThickness" Value="0,0,0,1" />
+    </Style>
+    <Style Selector="views|ChatHeader.compact TextBlock.compactlabel">
+      <Setter Property="IsVisible" Value="False" />
+    </Style>
     <Style Selector="Button#PART_SystemPrompt:pointerover /template/ Border#PART_Root,
                      Button#PART_ExpandSidebar:pointerover /template/ Border#PART_Root,
                      Button#PART_NewConversation:pointerover /template/ Border#PART_Root">

@@ -65,28 +65,28 @@ public sealed partial class ComposerViewModel
     }
 
     /// <summary>The agent proposes a plan first and changes nothing until it is approved.</summary>
+    public bool PlanAvailable => ActiveAgent?.Features.PlanMode == true;
     public bool IsPlanMode
     {
-        get => AgentState?.PlanMode == true;
+        get => PlanAvailable && AgentState?.PlanMode == true;
         set
         {
-            if (_chat.IsExternalAgent && value != IsPlanMode)
+            if (PlanAvailable && value != IsPlanMode)
                 _chat.ApplyAgentState(_chat.ConversationId, new(PlanMode: value));
         }
     }
 
-    public string ApprovalModeManualHint => _chat.IsExternalAgent
-        ? "运行命令、修改文件前需确认" : "写入文件、访问工作目录外路径及浏览器操作需确认";
+    public string ApprovalModeManualHint => ActiveAgent?.ManualHint ?? "写入文件、访问工作目录外路径及浏览器操作需确认";
     public string ApprovalModeAutoHint => ActiveAgent is { } agent
         ? $"由 {agent.DisplayName} 自动审查操作，存在风险时转为人工确认" : "将自主审批命令安全性，如发现不安全之处将会暂停操作";
-    public string ApprovalModeFullHint => _chat.IsExternalAgent
-        ? "所有操作直接执行，不再确认" : "常规操作将直接执行，高风险操作仍需确认";
+    public string ApprovalModeFullHint => ActiveAgent?.FullHint ?? "常规操作将直接执行，高风险操作仍需确认";
 
     /// <summary>Also brings the mode into a turn that is running.</summary>
     internal void SetAgentApprovalMode(string? conversationId, ExternalAgentProvider agent, ToolPermissionMode mode)
     {
         if (conversationId is not null && _chat.ConversationRepo?.Get(conversationId) is { } row)
             mode = Core.Chat.Agents.AgentDispatch.Limit(mode, DispatchCeiling(row));
+        mode = agent.Normalize(mode);
         _chat.ApplyAgentState(conversationId, new(ApprovalMode: mode));
         if (conversationId is not null) _ = agent.ApplyModeAsync(conversationId, mode);
     }
@@ -121,7 +121,7 @@ public sealed partial class ComposerViewModel
 
     private async void LoadAgentSessions()
     {
-        (string, string)? wanted = ActiveAgent is { } agent && _chat.ConversationId is null && _chat.ActiveProject is { } project
+        (string, string)? wanted = ActiveAgent is { Features.TerminalSessions: true } agent && _chat.ConversationId is null && _chat.ActiveProject is { } project
             ? (agent.Id, project.Id) : null;
         if (wanted == _agentSessionsFor) return;
         _agentSessionsFor = wanted;
@@ -145,6 +145,7 @@ public sealed partial class ComposerViewModel
         LoadAgentSessions();
         OnPropertyChanged(nameof(AgentModels));
         OnPropertyChanged(nameof(AgentModel));
+        OnPropertyChanged(nameof(PlanAvailable));
         OnPropertyChanged(nameof(IsPlanMode));
         OnPropertyChanged(nameof(ComposerHint));
         OnPropertyChanged(nameof(ComposerPlaceholder));

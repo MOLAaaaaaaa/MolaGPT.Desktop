@@ -56,9 +56,7 @@ public sealed partial class SettingsViewModel
             // model missing right now may only be late.
             if (selected is null)
             {
-                selected = new TitleProviderModelOption(
-                    _startupProviderId, _startupModelId,
-                    $"{_startupProviderId} / {_startupModelId}（不可用）");
+                selected = TitleProviderModelOption.Unavailable(_startupProviderId, _startupModelId);
                 StartupModels.Add(selected);
             }
             SelectedStartupModel = selected;

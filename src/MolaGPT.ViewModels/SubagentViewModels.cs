@@ -38,8 +38,8 @@ public sealed partial class SubagentViewModel : ObservableObject, IDisposable
     public bool CanStop => _stop is not null && IsRunning && (!IsServer || _server?["background"]?.GetValue<bool>() == true);
     public string Id => _serverId ?? _agent!.Id;
     public string Label => _server is { } agent ? ServerSubagents.Text(agent, "label") : _agent!.Label;
-    public string? ExternalChildId => (_serverId?.StartsWith("server:codex:", StringComparison.Ordinal) == true
-        || _serverId?.StartsWith("server:claude:", StringComparison.Ordinal) == true) && _server is not null
+    public string? ExternalChildId => _serverId?.StartsWith("server:", StringComparison.Ordinal) == true
+        && MolaGPT.Core.Chat.Agents.External.ExternalAgents.IsBatch(_serverId[7..]) && _server is not null
         ? ServerSubagents.Text(_server, "id") : null;
     public string Model => _server is { } agent ? ServerSubagents.Text(agent, "model") : _agent!.ModelId;
     [ObservableProperty] private bool _loadingHistory;

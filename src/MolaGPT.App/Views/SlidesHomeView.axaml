@@ -4,7 +4,7 @@
              Background="Transparent">
 
   <ScrollViewer Name="PART_Scroll"
-                Padding="40,68,40,24"
+                Padding="40,8,40,24"
                 Margin="0,0,0,160"
                 HorizontalScrollBarVisibility="Disabled"
                 VerticalScrollBarVisibility="Auto">

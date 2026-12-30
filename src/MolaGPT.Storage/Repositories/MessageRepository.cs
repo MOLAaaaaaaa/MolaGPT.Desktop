@@ -33,6 +33,16 @@ public sealed class MessageRepository
             new { id });
     }
 
+    // ACP sessions cannot edit history. Checking a retry button shouldn't
+    // deserialize every saved tool result in a long conversation.
+    public bool HasSecondUserMessage(string conversationId)
+    {
+        using var conn = _db.Open();
+        return conn.ExecuteScalar<bool>(
+            "SELECT EXISTS(SELECT 1 FROM messages WHERE conversation_id = @conversationId AND role = 'user' LIMIT 1 OFFSET 1)",
+            new { conversationId });
+    }
+
     public IReadOnlyList<MessageRow> List(string conversationId)
     {
         using var conn = _db.Open();

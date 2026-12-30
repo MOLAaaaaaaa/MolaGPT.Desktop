@@ -36,8 +36,8 @@ public sealed class PiRuntime : IAsyncDisposable
     private static readonly TimeSpan IdleTimeout = TimeSpan.FromMinutes(10);
     private static readonly TimeSpan BackgroundIdleTimeout = TimeSpan.FromMinutes(2);
 
-    private readonly PiWorkLlmShim _shim;
-    private readonly PiWorkToolBridge _bridge;
+    private readonly Lazy<PiWorkLlmShim> _shim;
+    private readonly Lazy<PiWorkToolBridge> _bridge;
     private readonly IActivityTracker _activity;
     private readonly Action<string>? _log;
     private readonly int _maxSidecars;
@@ -81,16 +81,16 @@ public sealed class PiRuntime : IAsyncDisposable
         var turnSlots = _maxSidecars - subagentSlots;
         _turnSlots = new SemaphoreSlim(turnSlots, turnSlots);
         _subagentSlots = subagentSlots == 0 ? null : new SemaphoreSlim(subagentSlots, subagentSlots);
-        _shim = new PiWorkLlmShim(log, _maxSidecars);
-        _bridge = new PiWorkToolBridge(log);
+        _shim = new(() => new PiWorkLlmShim(log, _maxSidecars));
+        _bridge = new(() => new PiWorkToolBridge(log));
         _idleSweep = new Timer(_ => SweepIdle());
     }
 
     /// <summary>Loopback base URL the sidecar's LLM client talks to.</summary>
-    public string ShimBaseUrl => _shim.BaseUrl;
+    public string ShimBaseUrl => _shim.Value.BaseUrl;
 
     /// <summary>Loopback base URL the sidecar's tool callbacks talk to.</summary>
-    public string BridgeUrl => _bridge.Url;
+    public string BridgeUrl => _bridge.Value.Url;
 
     /// <summary>
     /// Whether sidecars may summarize their own history once the context fills up.
@@ -189,8 +189,8 @@ public sealed class PiRuntime : IAsyncDisposable
             var sessionPath = ResolveSessionPath(spec.SessionRoot, conversationKey);
             try
             {
-                _shim.SetTarget(entry.Token, target);
-                _bridge.SetBinding(entry.Token, binding);
+                _shim.Value.SetTarget(entry.Token, target);
+                _bridge.Value.SetBinding(entry.Token, binding);
 
                 // Always switch, even when this process served the same conversation
                 // last time: a turn that was cancelled mid-flight, or a transcript
@@ -438,7 +438,7 @@ public sealed class PiRuntime : IAsyncDisposable
             {
                 Token = token,
                 SpecKey = spec.Key,
-                Session = new PiSidecarSession(spec.ToLaunchOptions(_shim.BaseUrl, token, _bridge.Url), _log),
+                Session = new PiSidecarSession(spec.ToLaunchOptions(_shim.Value.BaseUrl, token, _bridge.Value.Url), _log),
                 InUse = true,
             };
             _entries.Add(entry);
@@ -449,8 +449,8 @@ public sealed class PiRuntime : IAsyncDisposable
 
     private void Release(Entry entry, SemaphoreSlim classSlots)
     {
-        _shim.SetTarget(entry.Token, null);
-        _bridge.SetBinding(entry.Token, null);
+        _shim.Value.SetTarget(entry.Token, null);
+        _bridge.Value.SetBinding(entry.Token, null);
         Entry? victim = null;
         lock (_gate)
         {
@@ -527,8 +527,8 @@ public sealed class PiRuntime : IAsyncDisposable
     /// hold up the turn that displaced it.</summary>
     private Task RetireDetachedAsync(Entry entry)
     {
-        _shim.SetTarget(entry.Token, null);
-        _bridge.SetBinding(entry.Token, null);
+        _shim.Value.SetTarget(entry.Token, null);
+        _bridge.Value.SetBinding(entry.Token, null);
         return Task.Run(async () =>
         {
             try { await entry.Session.DisposeAsync().ConfigureAwait(false); }
@@ -562,8 +562,8 @@ public sealed class PiRuntime : IAsyncDisposable
             catch { /* best effort */ }
         }
 
-        _bridge.Dispose();
-        _shim.Dispose();
+        if (_bridge.IsValueCreated) _bridge.Value.Dispose();
+        if (_shim.IsValueCreated) _shim.Value.Dispose();
         _slots.Dispose();
         _turnSlots.Dispose();
         _subagentSlots?.Dispose();

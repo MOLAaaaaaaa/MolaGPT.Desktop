@@ -27,8 +27,8 @@ internal readonly record struct EfficiencyApplyResult(
 
 /// <summary>
 /// Thin Win32 wrapper around <c>SetProcessInformation</c> / <c>GetProcessInformation</c>
-/// for <c>ProcessPowerThrottling</c>. Phase 2 manages <c>EXECUTION_SPEED (0x1)</c>
-/// exclusively on the current process and never changes process priority class.
+/// for EcoQoS and deep-idle memory priority on the current process.
+/// The process priority class is never changed.
 /// </summary>
 internal static class WindowsProcessEfficiency
 {
@@ -122,6 +122,21 @@ internal static class WindowsProcessEfficiency
         mode = default;
         return false;
     }
+
+    internal static bool SetLowMemoryPriority(bool low)
+    {
+        const int processMemoryPriority = 0;
+        uint priority = low ? 2u : 5u; // MEMORY_PRIORITY_LOW / NORMAL
+        return SetProcessInformation(GetCurrentProcess(), processMemoryPriority, ref priority, sizeof(uint));
+    }
+
+    internal static bool TrimWorkingSet() => SetProcessWorkingSetSizeEx(GetCurrentProcess(), -1, -1, 0);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool SetProcessWorkingSetSizeEx(nint process, nint minimum, nint maximum, uint flags);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool SetProcessInformation(nint process, int informationClass, ref uint value, int size);
 
     [DllImport("kernel32.dll")]
     private static extern IntPtr GetCurrentProcess();

@@ -30,9 +30,14 @@ public partial class FullAccessConfirmWindow : MolaContentWindow
         Opened += (_, _) => PART_Cancel.Focus();
     }
 
-    public static async Task<bool> AskAsync(Window owner)
+    public static async Task<bool> AskAsync(Window owner, bool startupDefault = false)
     {
         var dialog = new FullAccessConfirmWindow();
+        if (startupDefault)
+        {
+            dialog.PART_Risk.Text = "存在数据丢失、泄露及提示注入风险。此后每次启动都会自动开启完全权限，直到你更改默认设置。";
+            dialog.PART_Confirm.Content = "设为默认";
+        }
         await dialog.ShowDialog(owner);
         return dialog._confirmed;
     }

@@ -19,11 +19,22 @@ internal sealed class SlidesPageRenderer(SlidesFontPack fonts)
 {
     private const int MaxRasterDimension = 8192;
     private const int ImageCacheChars = 16 * 1024 * 1024;
-    private readonly ConcurrentDictionary<(string Family, bool Bold), SKTypeface> _faces = new();
+    private ConcurrentDictionary<(string Family, bool Bold), SKTypeface> _faces = new();
     private readonly Dictionary<string, string> _imageUris = new(StringComparer.Ordinal);
     private int _imageChars;
 
     public SlidesFontPack Fonts => fonts;
+
+    public void TrimForBackground()
+    {
+        // Draws already in flight still own their typefaces until the picture is complete.
+        Interlocked.Exchange(ref _faces, new());
+        lock (_imageUris)
+        {
+            _imageUris.Clear();
+            _imageChars = 0;
+        }
+    }
 
     public Task EnsureFontsAsync(string svg, CancellationToken ct) => fonts.EnsureAsync(FindFamilies(XDocument.Parse(svg)), ct);
 
@@ -50,12 +61,15 @@ internal sealed class SlidesPageRenderer(SlidesFontPack fonts)
     private Bitmap Draw(XDocument xml, HashSet<string> families, IReadOnlyDictionary<string, (string Path, string Mime)> images,
         int pixels, bool transparent)
     {
+        var faces = Volatile.Read(ref _faces);
         foreach (var family in families)
             foreach (var bold in new[] { false, true })
-                _faces.GetOrAdd((family, bold), key =>
-                    SKTypeface.FromData(SKData.CreateCopy(File.ReadAllBytes(fonts.PathFor(key.Family, key.Bold)
-                        ?? throw new FileNotFoundException("演示文稿字体缺失", key.Family))))
-                    ?? throw new InvalidDataException("演示文稿字体无法读取"));
+                faces.GetOrAdd((family, bold), key =>
+                {
+                    using var data = SKData.CreateCopy(File.ReadAllBytes(fonts.PathFor(key.Family, key.Bold)
+                        ?? throw new FileNotFoundException("演示文稿字体缺失", key.Family)));
+                    return SKTypeface.FromData(data) ?? throw new InvalidDataException("演示文稿字体无法读取");
+                });
 
         foreach (var attribute in xml.Descendants().Attributes().Where(a => a.Name.LocalName == "href").ToArray())
         {
@@ -84,7 +98,7 @@ internal sealed class SlidesPageRenderer(SlidesFontPack fonts)
         }
 
         var settings = new SKSvgSettings();
-        var provider = new Typefaces(_faces);
+        var provider = new Typefaces(faces);
         settings.TypefaceProviders!.Insert(0, provider);
         var model = new SkiaModel(settings);
         var fragment = Svg.SvgDocument.FromSvg<Svg.SvgDocument>(xml.ToString(SaveOptions.DisableFormatting));

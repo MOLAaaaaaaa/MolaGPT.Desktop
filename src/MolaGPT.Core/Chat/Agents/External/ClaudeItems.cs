@@ -17,7 +17,7 @@ internal static class ClaudeItems
         return tool is null ? null : new(id, tool, "running", Label: label, ArgumentsJson: arguments, Detail: detail);
     }
 
-    private static (string? Tool, string? Label, string? Arguments, string? Detail) Describe(string name, JsonElement input, string? folder)
+    internal static (string? Tool, string? Label, string? Arguments, string? Detail) Describe(string name, JsonElement input, string? folder)
     {
         switch (name)
         {

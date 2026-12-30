@@ -2,6 +2,7 @@ using System.Text;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
+using Avalonia.Controls.Templates;
 using Avalonia.Input;
 using Avalonia.Input.Platform;
 using Avalonia.Interactivity;
@@ -12,6 +13,7 @@ using Avalonia.Threading;
 using Avalonia.VisualTree;
 using MolaGPT.Core.Models;
 using MolaGPT.Presentation;
+using MolaGPT.ViewModels;
 
 namespace MolaGPT.App.Selection;
 
@@ -317,6 +319,7 @@ public partial class SelectionResultWindow : Window
     private static string FormatEffortLabel(string? effort) => effort switch
     {
         "none" => "无",
+        "off" => "关闭",
         "minimal" => "极低",
         "low" => "低",
         "medium" => "中",
@@ -810,6 +813,7 @@ public partial class SelectionResultWindow : Window
     {
         if (_request is not null) return;
         var menu = new ContextMenu();
+        var template = (IDataTemplate)this.FindResource(ActualThemeVariant, "ProviderModelOptionTemplate")!;
         foreach (var choice in _models)
         {
             var isCurrent = _selectedModel is not null
@@ -818,7 +822,8 @@ public partial class SelectionResultWindow : Window
             var header = $"{choice.ProviderName} / {choice.DisplayName}";
             var item = new MenuItem
             {
-                Header = isCurrent ? $"✓ {header}" : header,
+                Header = new TitleProviderModelOption(choice.ProviderId, choice.ModelId, isCurrent ? $"✓ {header}" : header),
+                HeaderTemplate = template,
                 FontWeight = isCurrent ? FontWeight.SemiBold : FontWeight.Normal
             };
             item.Click += (_, _) => ApplySelectedModel(choice, notify: true);

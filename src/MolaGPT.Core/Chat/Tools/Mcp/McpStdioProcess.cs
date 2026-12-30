@@ -1,3 +1,4 @@
+using DiagnosticLog = MolaGPT.Desktop.Services.DiagnosticLog;
 using System.Diagnostics;
 using System.Globalization;
 using System.Text;
@@ -117,6 +118,7 @@ internal sealed class McpStdioProcess : IAsyncDisposable
         if (OperatingSystem.IsWindows()) job?.TryAssign(process, log);
 
         var started = new McpStdioProcess(process, job);
+        log?.Invoke($"started pid={process.Id}");
         _ = Task.Run(() => started.ReadStderrAsync(server.Name, log));
         return started;
     }
@@ -223,6 +225,7 @@ internal sealed class McpStdioProcess : IAsyncDisposable
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
 
+        var stopping = !HasExited;
         // Closing stdin is the MCP way to ask a stdio server to stop.
         try { _process.StandardInput.Close(); }
         catch (Exception ex) when (ex is IOException or ObjectDisposedException or InvalidOperationException) { /* already gone */ }
@@ -269,6 +272,7 @@ internal sealed class McpStdioProcess : IAsyncDisposable
             // Best-effort wait after kill.
         }
 
+        DiagnosticLog.WriteProcessEnd("mcp", _process, stopping);
         _process.Dispose();
     }
 }

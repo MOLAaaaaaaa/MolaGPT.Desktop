@@ -55,7 +55,17 @@ public sealed partial class RemoteControlHost : IRemoteApprovalChannel, IAsyncDi
 {
     private const int Protocol = 1;
     private const int ListLimit = 50;
-    private static readonly TimeSpan PingInterval = TimeSpan.FromSeconds(30);
+    // agent_desktops.php expires presence after 75 seconds, independently of the WebSocket.
+    private TimeSpan PingInterval
+    {
+        get
+        {
+            lock (_gate)
+                return _accountLink.State == RemoteControlState.Online && _remoteTurns.Count == 0
+                    && !_busy.ContainsValue(true) && _peerQueues.Count == 0
+                    ? TimeSpan.FromSeconds(50) : TimeSpan.FromSeconds(30);
+        }
+    }
     private static readonly TimeSpan ListDebounce = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan ClockSkew = TimeSpan.FromMinutes(10);
     private static readonly TimeSpan ReplayWindow = TimeSpan.FromMinutes(20);
@@ -252,6 +262,7 @@ public sealed partial class RemoteControlHost : IRemoteApprovalChannel, IAsyncDi
         }
         if (_userQuestions is not null) _userQuestions.Changed += OnUserQuestionChanged;
         _chat.AgentSettingsChanged += PushAgentSettings;
+        _providers.Changed += OnProvidersChanged;
         _composer.PendingInputsChanged += PushPendingInputs;
         _composer.DispatchChanged += OnDispatchChanged;
         if (_agentApprovals is not null) _agentApprovals.Changed += OnAgentApprovalsChanged;
@@ -318,6 +329,7 @@ public sealed partial class RemoteControlHost : IRemoteApprovalChannel, IAsyncDi
             _approvalRelay.Attach(this);
         }
         SetLinkState(link, RemoteControlState.Connecting);
+        if (!link.Anonymous) ScheduleList(TimeSpan.Zero);
     }
 
     public async Task StopAccountAsync()
@@ -401,6 +413,7 @@ public sealed partial class RemoteControlHost : IRemoteApprovalChannel, IAsyncDi
             tasks.Changed -= _onAgentTaskChanged;
         if (_userQuestions is not null) _userQuestions.Changed -= OnUserQuestionChanged;
         _chat.AgentSettingsChanged -= PushAgentSettings;
+        _providers.Changed -= OnProvidersChanged;
         _composer.PendingInputsChanged -= PushPendingInputs;
         _composer.DispatchChanged -= OnDispatchChanged;
         if (_agentApprovals is not null) _agentApprovals.Changed -= OnAgentApprovalsChanged;
@@ -519,14 +532,16 @@ public sealed partial class RemoteControlHost : IRemoteApprovalChannel, IAsyncDi
                 }
                 using var connection = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 lock (_gate) link.ConnectionAbort = connection;
+                if (link.Anonymous) UpdateAnonymousIdleDeadline();
                 using var socket = new ClientWebSocket();
                 if (_proxy is not null) socket.Options.Proxy = _proxy;
                 socket.Options.SetRequestHeader("User-Agent", UserAgentProvider.FixedUa);
                 socket.Options.SetRequestHeader("Authorization", "Bearer " + ticket);
-                socket.Options.KeepAliveInterval = TimeSpan.FromSeconds(20);
+                // The relay pings every 20 seconds. Client pings are only a backstop.
+                socket.Options.KeepAliveInterval = TimeSpan.FromSeconds(45);
                 socket.Options.KeepAliveTimeout = TimeSpan.FromSeconds(20);
                 var uri = new UriBuilder(_base + "/agent-realtime") { Scheme = new Uri(_base).Scheme == "https" ? "wss" : "ws" };
-                await socket.ConnectAsync(uri.Uri, ct).ConfigureAwait(false);
+                await socket.ConnectAsync(uri.Uri, connection.Token).ConfigureAwait(false);
                 attempt = 0;
                 var outbox = Channel.CreateUnbounded<(string Peer, byte[] Frame)>(new UnboundedChannelOptions { SingleReader = true });
                 lock (_gate)
@@ -541,11 +556,18 @@ public sealed partial class RemoteControlHost : IRemoteApprovalChannel, IAsyncDi
                 ScheduleList(TimeSpan.Zero);
                 Log(link.Anonymous ? "anon connected" : "connected");
                 var writer = WriteLoopAsync(link, socket, outbox.Reader, connection.Token);
-                renewed = await ReadLoopAsync(link, socket, ct).ConfigureAwait(false);
-                connection.Cancel();
-                try { await writer.ConfigureAwait(false); } catch (OperationCanceledException) { }
+                try { renewed = await ReadLoopAsync(link, socket, connection.Token).ConfigureAwait(false); }
+                finally
+                {
+                    connection.Cancel();
+                    try { await writer.ConfigureAwait(false); } catch (OperationCanceledException) { }
+                }
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
+            catch (OperationCanceledException) when (link.Anonymous && AnonymousRoomCode is null && !_phones.AnonymousAny())
+            {
+                renewed = true; // The next ticket waits for pairing.
+            }
             catch (Exception ex)
             {
                 Log($"socket: {ex.GetType().Name}: {ex.Message}");
@@ -555,6 +577,7 @@ public sealed partial class RemoteControlHost : IRemoteApprovalChannel, IAsyncDi
                 bool lastPeerGone;
                 lock (_gate)
                 {
+                    link.ConnectionAbort = null;
                     link.Outbox?.Writer.TryComplete();
                     link.Outbox = null;
                     // Peers are per connection; phones open their conversations again.
@@ -581,6 +604,11 @@ public sealed partial class RemoteControlHost : IRemoteApprovalChannel, IAsyncDi
     {
         if (link.Anonymous)
         {
+            while (!_phones.AnonymousAny() && AnonymousRoomCode is null)
+            {
+                SetLinkState(link, RemoteControlState.Off);
+                await _anonTicketWake.WaitAsync(ct).ConfigureAwait(false);
+            }
             try { return await _anonApi!.FetchTicketAsync(ct).ConfigureAwait(false); }
             catch (AnonApiException ex) when (ex.Code is "idle" or "closed")
             {
@@ -740,11 +768,11 @@ public sealed partial class RemoteControlHost : IRemoteApprovalChannel, IAsyncDi
 
     private int _accessRevision;
 
-    internal void SetAgentAccess(bool codex, bool claude)
+    internal void SetAgentAccess(IEnumerable<string> allowed)
     {
         lock (_gate)
         {
-            _composer.SetRemoteAgentAccess(codex, claude);
+            _composer.SetRemoteAgentAccess(allowed);
             Interlocked.Increment(ref _accessRevision);
             _agentProjects.Clear();
             // Invalidate parent snapshots as well: they may contain child approvals and tasks.
@@ -758,7 +786,7 @@ public sealed partial class RemoteControlHost : IRemoteApprovalChannel, IAsyncDi
     }
 
     private bool AllowedConversation(string id) =>
-        _composer.RemoteProviderAllowed(_conversations.Get(id)?.ProviderId);
+        _conversations.Get(id) is not { } row || _composer.RemoteConversationAllowed(row);
 
     private static RemoteError AccessDenied() =>
         new("agent_disabled", "第三方 Agent 远程访问未授权，请在电脑端「设置 → 远程控制」中开启。");
@@ -1082,7 +1110,7 @@ public sealed partial class RemoteControlHost : IRemoteApprovalChannel, IAsyncDi
             var stored = _chat.ReadStoredConversation(conversationId);
             var row = stored?.Row ?? _conversations.Get(conversationId);
             if (row is not { DeletedAt: null }) throw new RemoteError("not_found", "对话不存在");
-            if (!_composer.RemoteProviderAllowed(row.ProviderId)) throw AccessDenied();
+            if (!_composer.RemoteConversationAllowed(row)) throw AccessDenied();
             var readOnly = stored is null ? "对话模型不可用"
                 : stored.Provider is not IAgentRunProvider ? "此对话不支持远程操作"
                 : stored.IsAtmosphereMode ? "角色扮演对话仅支持在电脑端继续"
@@ -1093,7 +1121,7 @@ public sealed partial class RemoteControlHost : IRemoteApprovalChannel, IAsyncDi
             info = new ConversationInfo(new JsonObject
             {
                 ["id"] = conversationId,
-                ["parentId"] = row.ParentId is { } parent && AllowedConversation(parent) ? parent : null,
+                ["parentId"] = row.ParentId,
                 ["title"] = TitleOf(row),
                 ["modelLabel"] = ChatViewModel.MessageModelLabel(stored?.Provider, settings?.Model ?? stored?.Model) ?? row.ModelId,
                 ["providerLabel"] = settings?.Provider.DisplayName ?? stored?.Provider.DisplayName,
@@ -1402,13 +1430,13 @@ public sealed partial class RemoteControlHost : IRemoteApprovalChannel, IAsyncDi
         // Send project identities only on the paired channel, never workspace paths.
         if (historyProvider is not null)
         {
-            var rows = await Task.Run(() => _conversations.ListRecentForProviders([historyProvider], 200)).ConfigureAwait(false);
-            var alerts = _conversations.DispatchAlerts();
+            var rows = await Task.Run(() => _conversations.ListRecentForProviders([historyProvider], 200, _composer.RemoteProviderAllowed)).ConfigureAwait(false);
+            var alerts = _conversations.DispatchAlerts(allowed: DispatchProviderAllowed);
             reply!["agentHistory"] = new JsonArray(rows.Select(row => (JsonNode)new JsonObject
             {
                 ["id"] = row.Id,
                 ["title"] = TitleOf(row),
-                ["parentId"] = row.ParentId is { } parent && AllowedConversation(parent) ? parent : null,
+                ["parentId"] = row.ParentId,
                 ["childState"] = alerts.GetValueOrDefault(row.Id),
                 ["projectId"] = row.ProjectId,
                 ["updatedAtMs"] = row.UpdatedAt
@@ -1855,7 +1883,7 @@ public sealed partial class RemoteControlHost : IRemoteApprovalChannel, IAsyncDi
         }).ConfigureAwait(false);
         var disabled = new JsonArray();
         if (conversationId is null)
-            foreach (var id in new[] { ExternalAgents.CodexProviderId, ExternalAgents.ClaudeCodeProviderId })
+            foreach (var id in ExternalAgents.All.Select(agent => agent.Id))
                 if (!_composer.RemoteProviderAllowed(id)) disabled.Add(ExternalAgents.NameOfProvider(id));
         return new JsonObject { ["groups"] = groups, ["disabledAgents"] = disabled };
     }
@@ -1903,6 +1931,18 @@ public sealed partial class RemoteControlHost : IRemoteApprovalChannel, IAsyncDi
         lock (_gate) return _subscriptions.Values.SelectMany(mine => mine.Keys).Distinct(StringComparer.Ordinal).ToList();
     }
 
+    private void OnProvidersChanged(object? sender, EventArgs e)
+    {
+        if (WatchedConversations().Count == 0) return;
+        _ = PushSettingsToAllAsync();
+    }
+
+    private async Task PushSettingsToAllAsync()
+    {
+        try { await _onUi(() => { PushSettingsToAll(); return Task.CompletedTask; }).ConfigureAwait(false); }
+        catch (Exception ex) { Log($"settings: {ex.Message}"); }
+    }
+
     private void PushSettingsToAll()
     {
         foreach (var conversationId in WatchedConversations())
@@ -1940,7 +1980,7 @@ public sealed partial class RemoteControlHost : IRemoteApprovalChannel, IAsyncDi
                 if (settings.AgentApproval is not null)
                 {
                     mode = _composer.SetAgentApprovalFromRemote(id, mode);
-                    approval = AgentApprovalJson(mode, ceiling);
+                    approval = AgentApprovalJson(mode, settings);
                     return Task.CompletedTask;
                 }
                 if (ceiling is null || Bool(args, "limited") != true)
@@ -1966,12 +2006,14 @@ public sealed partial class RemoteControlHost : IRemoteApprovalChannel, IAsyncDi
     /// <summary>The mode of one conversation. Its agent brings its own reviewer.
     /// Clients that know <c>scope</c> show it regardless; the others would switch
     /// the whole desktop's mode from here, so to them it reads as hidden.</summary>
-    private static JsonObject AgentApprovalJson(ToolPermissionMode mode, ToolPermissionMode? ceiling) => new()
+    private static JsonObject AgentApprovalJson(ToolPermissionMode mode, RemoteConversationSettings settings) => new()
     {
         ["visible"] = false,
         ["mode"] = ModeName(mode),
-        ["autoSelectable"] = ceiling != ToolPermissionMode.Approval,
-        ["fullSelectable"] = ceiling is null or ToolPermissionMode.FullAccess,
+        ["autoSelectable"] = settings.AutoAvailable && settings.Ceiling != ToolPermissionMode.Approval,
+        ["fullSelectable"] = settings.Ceiling is null or ToolPermissionMode.FullAccess,
+        ["manualHint"] = (settings.Provider as ExternalAgentProvider)?.ManualHint,
+        ["fullHint"] = (settings.Provider as ExternalAgentProvider)?.FullHint,
         ["scope"] = "conversation"
     };
 
@@ -1998,6 +2040,8 @@ public sealed partial class RemoteControlHost : IRemoteApprovalChannel, IAsyncDi
         ["family"] = Family(settings.Provider),
         ["agentControls"] = settings.AgentApproval is not null,
         ["plan"] = settings.Plan,
+        ["planAvailable"] = settings.PlanAvailable,
+        ["canRetry"] = settings.CanRetry,
         ["canBranch"] = settings.CanBranch,
         ["network"] = new JsonObject { ["available"] = settings.NetworkAvailable, ["on"] = settings.NetworkOn },
         ["thinking"] = new JsonObject
@@ -2013,7 +2057,7 @@ public sealed partial class RemoteControlHost : IRemoteApprovalChannel, IAsyncDi
             ["files"] = settings.AcceptsOpaqueFiles
         },
         // Local tools, and so approvals, only run for models that call tools.
-        ["approval"] = settings.AgentApproval is { } mode ? AgentApprovalJson(mode, settings.Ceiling)
+        ["approval"] = settings.AgentApproval is { } mode ? AgentApprovalJson(mode, settings)
             : ApprovalJson(settings.Model.SupportsToolCalling, settings.Ceiling)
     };
 
@@ -2250,15 +2294,17 @@ public sealed partial class RemoteControlHost : IRemoteApprovalChannel, IAsyncDi
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
             catch (Exception ex)
             {
+                lastContact = DateTimeOffset.UtcNow;
                 Log($"directory: {ex.Message}");
                 _accountLink.LastPublished = null;
                 ScheduleList(TimeSpan.FromSeconds(10));
             }
 
-            var wait = TimeSpan.FromSeconds(5);
             var dueAt = Interlocked.Read(ref _listDueAtMs);
-            if (dueAt != 0)
-                wait = TimeSpan.FromMilliseconds(Math.Clamp(dueAt - DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), 0, 5000));
+            var deadline = AccountRunning ? (lastContact + PingInterval).ToUnixTimeMilliseconds() : long.MaxValue;
+            if (dueAt != 0) deadline = Math.Min(deadline, dueAt);
+            var wait = deadline == long.MaxValue ? Timeout.InfiniteTimeSpan
+                : TimeSpan.FromMilliseconds(Math.Clamp(deadline - DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), 0, int.MaxValue));
             try { await _listSignal.WaitAsync(wait, ct).ConfigureAwait(false); }
             catch (OperationCanceledException) { break; }
         }
@@ -2273,23 +2319,23 @@ public sealed partial class RemoteControlHost : IRemoteApprovalChannel, IAsyncDi
         if (!account && !anonymous) return;
         TaskCompletionSource? directoryReady;
         lock (_gate) directoryReady = _anonRoom?.DirectoryReady;
-        var providerIds = _providers.Providers.Where(p => p is IAgentRunProvider && _composer.RemoteProviderAllowed(p.Id)).Select(p => p.Id).ToArray();
-        var (rows, alerts) = await Task.Run(() => (_conversations.ListRecentForProviders(providerIds, ListLimit),
-            _conversations.DispatchAlerts()), ct).ConfigureAwait(false);
+        var revision = Volatile.Read(ref _accessRevision);
+        var providerIds = _providers.Providers.Where(p => p is IAgentRunProvider).Select(p => p.Id).ToArray();
+        var (rows, alerts) = await Task.Run(() => (_conversations.ListRecentForProviders(providerIds, ListLimit, _composer.RemoteProviderAllowed),
+            _conversations.DispatchAlerts(allowed: DispatchProviderAllowed)), ct).ConfigureAwait(false);
         var conversations = new JsonArray();
         var listed = new HashSet<string>(StringComparer.Ordinal);
         await _onUi(() =>
         {
             foreach (var row in rows)
             {
-                if (!_composer.RemoteProviderAllowed(row.ProviderId) ||
-                    _providers.GetById(row.ProviderId ?? string.Empty) is not (IAgentRunProvider and var provider)) continue;
+                if (_providers.GetById(row.ProviderId ?? string.Empty) is not (IAgentRunProvider and var provider)) continue;
                 var pendingQuestion = _userQuestions?.GetPending(row.Id);
                 var busy = _composer.IsConversationBusy(row.Id) || pendingQuestion is not null;
                 conversations.Add(new JsonObject
                 {
                     ["id"] = row.Id,
-                    ["parentId"] = row.ParentId is { } parent && AllowedConversation(parent) ? parent : null,
+                    ["parentId"] = row.ParentId,
                     ["dispatchAlert"] = alerts.GetValueOrDefault(row.Id),
                     ["title"] = TitleOf(row),
                     ["modelLabel"] = ChatViewModel.MessageModelLabel(provider, _providers.FindModel(provider.Id, row.ModelId ?? string.Empty)?.Model) ?? row.ModelId,
@@ -2308,6 +2354,8 @@ public sealed partial class RemoteControlHost : IRemoteApprovalChannel, IAsyncDi
             }
             return Task.CompletedTask;
         }).ConfigureAwait(false);
+        // SetAgentAccess schedules another publish. Discard a page built under old grants.
+        if (revision != Volatile.Read(ref _accessRevision)) return;
         lock (_gate) _listed = listed;
         MarkStateSyncNeeded();
 

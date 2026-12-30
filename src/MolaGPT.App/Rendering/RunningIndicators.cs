@@ -6,11 +6,12 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Media.Immutable;
 using Avalonia.VisualTree;
+using Avalonia.Threading;
 
 namespace MolaGPT.App.Rendering;
 
 /// <summary>
-/// Drives a looping "still running" motion on the render clock, and only while
+/// Drives a looping "still running" motion on a bounded UI timer, and only while
 /// its owner is attached and effectively visible — a spinner in a hidden panel
 /// or a recycled transcript row asks for no frames. Phase comes from one shared
 /// clock, so indicators on screen together move in step and a stall resumes at
@@ -25,19 +26,17 @@ internal sealed class FrameLoop
 
     private readonly Visual _owner;
     private readonly Action<double> _tick;
-    private readonly Action<TimeSpan> _frame;
+    private readonly DispatcherTimer _timer = new(DispatcherPriority.Render);
     private readonly List<Visual> _ancestors = [];
     private TopLevel? _topLevel;
     private Rect? _viewport;
-    private double _lastFrame;
     private bool _active;
-    private bool _queued;
 
     public FrameLoop(Visual owner, Action<double> tick)
     {
         _owner = owner;
         _tick = tick;
-        _frame = OnFrame;
+        _timer.Tick += (_, _) => Update();
         owner.AttachedToVisualTree += (_, _) => WatchVisibility();
         owner.DetachedFromVisualTree += (_, _) => UnwatchVisibility();
     }
@@ -54,19 +53,20 @@ internal sealed class FrameLoop
             _ancestors.Add(visual);
             visual.PropertyChanged += OnVisibilityChanged;
         }
-        Update();
+        UpdateVisibility();
     }
 
     private void OnVisibilityChanged(object? sender, AvaloniaPropertyChangedEventArgs e)
     {
         if (e.Property == Visual.IsVisibleProperty || e.Property == Window.WindowStateProperty
-            || sender == _owner && e.Property == Visual.BoundsProperty) Update();
+            || e.Property == WindowBase.IsActiveProperty
+            || sender == _owner && e.Property == Visual.BoundsProperty) UpdateVisibility();
     }
 
     private void OnViewportChanged(object? sender, EffectiveViewportChangedEventArgs e)
     {
         _viewport = e.EffectiveViewport;
-        Update();
+        UpdateVisibility();
     }
 
     private void UnwatchVisibility()
@@ -76,6 +76,7 @@ internal sealed class FrameLoop
         if (_owner is Layoutable control) control.EffectiveViewportChanged -= OnViewportChanged;
         _viewport = null;
         _topLevel = null;
+        _timer.Stop();
     }
 
     public bool IsActive
@@ -94,35 +95,24 @@ internal sealed class FrameLoop
         && _topLevel is not Window { WindowState: WindowState.Minimized }
         && (_viewport is not { } area || area.Intersects(new Rect(_owner.Bounds.Size)));
 
+    private void UpdateVisibility()
+    {
+        if (!ShouldRun)
+        {
+            _timer.Stop();
+            return;
+        }
+        var interval = TimeSpan.FromMilliseconds(_topLevel is Window { IsActive: false } ? 100 : 30);
+        if (_timer.Interval != interval) _timer.Interval = interval;
+        if (_timer.IsEnabled) return;
+        _timer.Start();
+        Update();
+    }
+
     private void Update()
     {
-        if (_queued || !ShouldRun) return;
-        _lastFrame = Now;
-        _tick(_lastFrame);
-        Request();
-    }
-
-    // A queued callback cannot be withdrawn; it simply finds the loop stopped.
-    private void Request()
-    {
-        if (_queued || _topLevel is not { } topLevel) return;
-        _queued = true;
-        topLevel.RequestAnimationFrame(_frame);
-    }
-
-    private void OnFrame(TimeSpan _)
-    {
-        _queued = false;
-        if (!ShouldRun) return;
-        // The low-latency swap chain can request 200 frames/s. Small
-        // indicators only need a fraction of those redraws at high refresh.
-        var now = Now;
-        if (now - _lastFrame >= 1d / 80)
-        {
-            _lastFrame = now;
-            _tick(now);
-        }
-        Request();
+        if (ShouldRun) _tick(Now);
+        else _timer.Stop();
     }
 }
 
@@ -179,6 +169,9 @@ public sealed class RingSpinner : Control
         AvaloniaProperty.Register<RingSpinner, double>(nameof(Thickness), 2d);
 
     private double _angle;
+    private Pen? _trackPen, _arcPen;
+    private StreamGeometry? _arc;
+    private double _radius;
 
     static RingSpinner()
     {
@@ -220,18 +213,24 @@ public sealed class RingSpinner : Control
 
         var centre = new Point(Bounds.Width / 2d, Bounds.Height / 2d);
         if (TrackBrush is { } track)
-            context.DrawEllipse(null, new Pen(track, thickness), centre, radius, radius);
-        if (ArcBrush is not { } arc) return;
-
-        var geometry = new StreamGeometry();
-        using (var ctx = geometry.Open())
         {
-            ctx.BeginFigure(PointAt(centre, radius, _angle - 45d), isFilled: false);
-            ctx.ArcTo(PointAt(centre, radius, _angle + 45d), new Size(radius, radius),
+            if (_trackPen?.Brush != track || _trackPen.Thickness != thickness) _trackPen = new Pen(track, thickness);
+            context.DrawEllipse(null, _trackPen, centre, radius, radius);
+        }
+        if (ArcBrush is not { } arc) return;
+        if (_arcPen?.Brush != arc || _arcPen.Thickness != thickness) _arcPen = new Pen(arc, thickness);
+        if (_arc is null || _radius != radius)
+        {
+            _radius = radius;
+            _arc = new StreamGeometry();
+            using var ctx = _arc.Open();
+            ctx.BeginFigure(PointAt(default, radius, -45d), isFilled: false);
+            ctx.ArcTo(PointAt(default, radius, 45d), new Size(radius, radius),
                 rotationAngle: 0, isLargeArc: false, sweepDirection: SweepDirection.Clockwise);
             ctx.EndFigure(false);
         }
-        context.DrawGeometry(null, new Pen(arc, thickness), geometry);
+        using (context.PushTransform(Matrix.CreateRotation(_angle * Math.PI / 180d) * Matrix.CreateTranslation(centre.X, centre.Y)))
+            context.DrawGeometry(null, _arcPen, _arc);
     }
 
     // Degrees clockwise from twelve o'clock.

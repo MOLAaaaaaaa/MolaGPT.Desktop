@@ -114,13 +114,8 @@
                     HorizontalAlignment="Stretch" VerticalAlignment="Center"
                     ItemsSource="{Binding StartupModels}"
                     SelectedItem="{Binding SelectedStartupModel, Mode=TwoWay}"
-                    AutomationProperties.Name="默认模型">
-            <ComboBox.ItemTemplate>
-              <DataTemplate x:DataType="vm:TitleProviderModelOption">
-                <TextBlock Text="{Binding Label}" TextTrimming="CharacterEllipsis" />
-              </DataTemplate>
-            </ComboBox.ItemTemplate>
-          </ComboBox>
+                    AutomationProperties.Name="默认模型"
+                    ItemTemplate="{StaticResource ProviderModelOptionTemplate}" />
         </Grid>
       </Border>
 
@@ -347,13 +342,8 @@
                 <ComboBox Grid.Column="1" Classes="settingsinput"
                           HorizontalAlignment="Stretch"
                           ItemsSource="{Binding SubagentProviderModels}"
-                          SelectedItem="{Binding SelectedSubagentProviderModel, Mode=TwoWay}">
-                  <ComboBox.ItemTemplate>
-                    <DataTemplate x:DataType="vm:TitleProviderModelOption">
-                      <TextBlock Text="{Binding Label}" />
-                    </DataTemplate>
-                  </ComboBox.ItemTemplate>
-                </ComboBox>
+                          SelectedItem="{Binding SelectedSubagentProviderModel, Mode=TwoWay}"
+                          ItemTemplate="{StaticResource ProviderModelOptionTemplate}" />
               </Grid>
               <Border Classes="divider" />
               <Grid Classes="settingrow" ColumnDefinitions="*,Auto">
@@ -659,9 +649,10 @@
                 </StackPanel>
                 <TextBlock Classes="hint" Text="选择划词助手各功能默认使用的模型。" />
               </StackPanel>
-              <ComboBox Grid.Column="1" Classes="settingsinput" HorizontalAlignment="Stretch" VerticalAlignment="Center" ItemsSource="{Binding SelectionModels}" SelectedItem="{Binding SelectedSelectionModel, Mode=TwoWay}" PlaceholderText="选择模型" AutomationProperties.Name="划词模型">
-                <ComboBox.ItemTemplate><DataTemplate x:DataType="vm:TitleProviderModelOption"><TextBlock Text="{Binding Label}" TextTrimming="CharacterEllipsis" /></DataTemplate></ComboBox.ItemTemplate>
-              </ComboBox>
+              <ComboBox Grid.Column="1" Classes="settingsinput" HorizontalAlignment="Stretch" VerticalAlignment="Center"
+                        ItemsSource="{Binding SelectionModels}" SelectedItem="{Binding SelectedSelectionModel, Mode=TwoWay}"
+                        PlaceholderText="选择模型" AutomationProperties.Name="划词模型"
+                        ItemTemplate="{StaticResource ProviderModelOptionTemplate}" />
             </Grid>
             <TextBlock Classes="hint" Margin="16,0,16,12" IsVisible="{Binding SelectionModelMissing}" Text="选择模型后可使用翻译、解释和提问。" />
             <Border Classes="divider" />
@@ -821,7 +812,7 @@
         <StackPanel Classes="sectionheader">
           <TextBlock Classes="rowtitle" Text="第三方 Agent" />
           <TextBlock Classes="hint" TextWrapping="Wrap"
-                     Text="启用远程控制对话后，可分别授权已配对设备使用本机的 Codex 和 Claude Code。" />
+                     Text="启用远程控制对话后，可分别授权已配对设备使用本机的外部 Agent。" />
         </StackPanel>
         <ItemsControl ItemsSource="{Binding Agents}" IsVisible="{Binding IsEnabled}">
           <ItemsControl.ItemTemplate>
@@ -851,7 +842,7 @@
         <Grid ColumnDefinitions="*,Auto">
           <StackPanel>
             <TextBlock Classes="pagetitle" Text="外部 Agent" />
-            <TextBlock Classes="pagesubtitle" Text="在对话中使用本机的 Claude Code 与 Codex。" />
+            <TextBlock Classes="pagesubtitle" Text="在 Work 中使用已安装的本机 Agent。" />
           </StackPanel>
           <Button Grid.Column="1" Classes="outline" Padding="14,8" VerticalAlignment="Top"
                   Command="{Binding RefreshCommand}" Content="重新检测" />
@@ -3109,6 +3100,15 @@
         <TextBlock Classes="section" Text="审批模式" Margin="2,4,2,8" />
         <Border Classes="settingscard">
           <StackPanel>
+            <Grid Classes="settingrow" ColumnDefinitions="*,180">
+              <StackPanel VerticalAlignment="Center">
+                <TextBlock Classes="rowtitle" Text="启动时的审批模式" />
+                <TextBlock Classes="hint" Text="下次启动后生效。" />
+              </StackPanel>
+              <ComboBox Grid.Column="1" Name="PART_StartupApprovalMode" Classes="settingsinput"
+                        AutomationProperties.Name="启动时的审批模式" />
+            </Grid>
+            <Border Classes="divider" />
             <Grid Classes="settingrow" ColumnDefinitions="160,*">
               <StackPanel Grid.Column="0" Margin="0,0,20,0" VerticalAlignment="Center">
                 <StackPanel Orientation="Horizontal" Spacing="7">
@@ -3122,20 +3122,12 @@
                         PlaceholderText="选择审批模型"
                         AutomationProperties.Name="审批模型"
                         ItemsSource="{Binding ReviewProviderModels}"
-                        SelectedItem="{Binding SelectedReviewProviderModel, Mode=TwoWay}">
-                <ComboBox.ItemTemplate>
-                  <DataTemplate x:DataType="vm:TitleProviderModelOption">
-                    <TextBlock Text="{Binding Label}" TextTrimming="CharacterEllipsis"
-                               ToolTip.Tip="{Binding Label}" />
-                  </DataTemplate>
-                </ComboBox.ItemTemplate>
-              </ComboBox>
+                        SelectedItem="{Binding SelectedReviewProviderModel, Mode=TwoWay}"
+                        ItemTemplate="{StaticResource ProviderModelOptionTemplate}" />
             </Grid>
             <TextBlock Classes="hint approvalwarning"
                        IsVisible="{Binding IsReviewModelMissing}"
                        Text="未设置审批模型时，自动审批将转为人工确认。" />
-            <TextBlock Classes="hint cardhint"
-                       Text="审批模式在输入框左下角切换，每次启动默认为自动审批。" />
           </StackPanel>
         </Border>
 

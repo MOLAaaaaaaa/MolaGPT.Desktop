@@ -17,7 +17,7 @@ namespace MolaGPT.ViewModels;
 
 public sealed record ExternalThread(ExternalAgentProvider Provider, string SessionId, string Folder)
 {
-    public string Batch => (Provider.Agent == ExternalAgentKind.Codex ? "codex:" : "claude:") + SessionId;
+    public string Batch => ExternalAgents.Info(Provider.Agent).Key + ":" + SessionId;
 }
 
 /// <summary>A running background task of the conversation on screen.</summary>
@@ -76,7 +76,8 @@ public sealed partial class ChatViewModel
     public bool ShowSubagentCount => SubagentCount > 0;
     public int SubagentCount => Subagents.Count + _collaborators;
     public bool HasMultipleSubagents => Subagents.Count > 1;
-    public bool HasSubagents => Subagents.Count > 0 || HasDispatches;
+    public bool HasNativeSubagents => Subagents.Count > 0;
+    public bool HasSubagents => HasNativeSubagents || HasDispatches;
     [ObservableProperty] private bool _hasRunningSubagents;
 
     /// <summary>Every task change in every conversation, on the UI thread.</summary>
@@ -116,6 +117,7 @@ public sealed partial class ChatViewModel
             OnPropertyChanged(nameof(ShowSubagentCount));
             OnPropertyChanged(nameof(HasMultipleSubagents));
             OnPropertyChanged(nameof(HasSubagents));
+            OnPropertyChanged(nameof(HasNativeSubagents));
         };
     }
 
@@ -365,7 +367,23 @@ public sealed partial class ChatViewModel
             card.Dispatch = task;
         }
         foreach (var message in Messages) NameTaskNotice(message);
+        RefreshAssignments();
         RefreshServerSubagents();
+    }
+
+    internal void RefreshAssignments()
+    {
+        if (ParentConversationId is not { } parent || ConversationId is not { } child || _conversationRepo is null) return;
+        // A steered task can share the same start message. Only its original assignment owns that row.
+        var assignments = _conversationRepo.DispatchMessages(child)
+            .Where(t => t.Parent == parent && t.Start is not null).ToLookup(t => t.Start);
+        foreach (var message in Messages)
+        {
+            if (message.MessageId is not { } id || message.TaskNotification is not { Count: 1, AgentMessage.Length: > 0 }) continue;
+            foreach (var task in assignments[id])
+                if (message.Content.Contains($"<message-id>{task.Id}</message-id>", StringComparison.Ordinal))
+                    message.SetAssignmentStatus(task.Status);
+        }
     }
 
     private void NameTaskNotice(MessageViewModel message)
@@ -377,7 +395,7 @@ public sealed partial class ChatViewModel
     public void RefreshServerSubagents()
     {
         var current = new Dictionary<string, JsonObject>(StringComparer.Ordinal);
-        var externalBatch = (ActiveProvider is ExternalAgentProvider { Agent: ExternalAgentKind.Codex } ? "codex:" : "claude:")
+        var externalBatch = (ActiveProvider is ExternalAgentProvider provider ? ExternalAgents.Info(provider.Agent).Key + ":" : null)
             + RoleContext.Agent?.SessionId;
         foreach (var child in _externalChildren)
             current["server:" + externalBatch + ":" + ServerSubagents.Text(child, "id")] = child;
@@ -387,7 +405,7 @@ public sealed partial class ChatViewModel
             if (snapshot is { } batches)
                 foreach (var batch in batches)
                 {
-                    if ((batch.Key.StartsWith("codex:", StringComparison.Ordinal) || batch.Key.StartsWith("claude:", StringComparison.Ordinal)) && batch.Key != externalBatch) continue;
+                    if (ExternalAgents.IsBatch(batch.Key) && batch.Key != externalBatch) continue;
                     foreach (var agent in batch.Value!.AsArray().OfType<JsonObject>())
                     {
                         var key = "server:" + batch.Key + ":" + ServerSubagents.Text(agent, "id");
@@ -738,6 +756,7 @@ public sealed partial class ChatViewModel
         var provider = sourceId == ConversationId ? ActiveProvider : _providers.GetById(source.ProviderId ?? string.Empty);
         if (provider is ExternalAgentProvider external)
         {
+            if (!external.Features.ForkFromMessage) throw new InvalidOperationException("此引擎不支持从回答创建分支。");
             if (message.RetryAttempts is { Count: > 1 } attempts && message.RetryCurrentIndex != attempts.Count - 1)
                 throw new InvalidOperationException("请切回最新回答版本后再建立分支。");
             var context = RoleJson.Deserialize<ConversationRoleContext>(contextJson);
@@ -745,7 +764,7 @@ public sealed partial class ChatViewModel
             var prompts = kept.Where(m => m.Role == ChatMessage.RoleUser).Select(m => m.Content).ToArray();
             var folder = source.WorkDir ?? (sourceId == ConversationId ? ActiveProject : Projects?.Find(source.ProjectId))?.Path
                 ?? PythonExecutionTool.GetSessionDirectory(sourceId);
-            (forkId, context.Agent.PendingFork) = await external.ForkAsync(folder, sessionId, context.Agent.PendingFork, prompts, retry: false, ct);
+            (forkId, context.Agent.PendingFork) = await external.ForkAsync(folder, sessionId, context.Agent.PendingFork, prompts, retry: false, ct, message.AgentMessageId);
             context.Agent.SessionId = forkId;
             context.Agent.ApprovalMode = default;
             contextJson = RoleJson.Serialize(context);

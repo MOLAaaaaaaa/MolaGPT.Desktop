@@ -116,12 +116,19 @@ public partial class AboutWindow : MolaContentWindow
         new("CSharpMath", "LaTeX 数学公式渲染（含字体）", "MIT / GUST / OFL-1.1"),
         new("TextMateSharp", "代码语法分析与高亮", "MIT"),
         new("SkiaSharp", "图像解码与处理", "MIT"),
+        new("Svg.Skia", "SVG 矢量图形渲染", "MIT"),
         new("CommunityToolkit.Mvvm", "MVVM 框架", "MIT"),
+        new("Pi Agent", "本地 Work Agent 运行引擎", "MIT"),
+        new("ModelContextProtocol", "MCP 协议与跨引擎工具服务", "Apache-2.0"),
+        new("Jint", "JavaScript 解释器（幻灯片排版引擎）", "BSD-2-Clause"),
+        new("Mermaid", "流程图与图表渲染", "MIT"),
+        new("Lobe Icons", "外部 Agent 图标", "MIT"),
         new("Dapper", "轻量级 ORM", "Apache-2.0"),
         new("PdfPig", "PDF 附件文字提取", "Apache-2.0"),
         new("Microsoft.Data.Sqlite / SQLitePCLRaw", "SQLite 数据库驱动与原生库", "MIT / Apache-2.0 / Public Domain"),
         new("Microsoft.Extensions", "依赖注入、HTTP 与日志基础设施", "MIT"),
-        new("Geist / Font Awesome Free", "界面字体与图标", "OFL-1.1 / CC-BY-4.0")
+        new("Microsoft.Toolkit.Uwp.Notifications", "Windows 系统通知", "MIT"),
+        new("Geist / Noto Sans SC / Font Awesome Free", "界面字体与图标", "OFL-1.1 / CC-BY-4.0")
     ];
 
     private const string LicenseNotice = """
@@ -131,7 +138,8 @@ MolaGPT Desktop 使用了以下开源组件，并依据其许可证要求保留�
 MIT License
 ================================================================
 适用组件：Avalonia UI、AvaloniaMath（代码部分）、CSharpMath（代码部分）、TextMateSharp、SkiaSharp、
-CommunityToolkit.Mvvm、Microsoft.Data.Sqlite、Microsoft.Extensions.*。
+Svg.Skia、CommunityToolkit.Mvvm、Pi Agent、Mermaid、Lobe Icons（Copyright (c) 2023 LobeHub）、
+Microsoft.Data.Sqlite、Microsoft.Extensions.*、Microsoft.Toolkit.Uwp.Notifications。
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -154,7 +162,7 @@ SOFTWARE.
 ================================================================
 BSD 2-Clause License
 ================================================================
-适用组件：Markdig。
+适用组件：Markdig、Jint。
 
 Redistribution and use in source and binary forms, with or without
 modification, are permitted provided that the following conditions are met:
@@ -179,7 +187,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ================================================================
 Apache License 2.0
 ================================================================
-适用组件：Dapper、SQLitePCLRaw、PdfPig。
+适用组件：ModelContextProtocol、Dapper、SQLitePCLRaw、PdfPig。
 
 Licensed under the Apache License, Version 2.0 (the "License"); you may not use
 these files except in compliance with the License. You may obtain a copy of the
@@ -199,7 +207,7 @@ SQLite is in the public domain. 详情见：https://sqlite.org/copyright.html
 GUST Font License / SIL Open Font License 1.1 / Creative Commons Attribution 4.0
 ================================================================
 CSharpMath 使用的 Latin Modern Math 字体依据 GUST Font License 发布；
-CSharpMath 的 Cyrillic Modern、AMS 字体、AvaloniaMath 内置字体与 Geist
+CSharpMath 的 Cyrillic Modern、AMS 字体、AvaloniaMath 内置字体、Geist 与 Noto Sans SC
 依据 SIL OFL 1.1 发布；Font Awesome Free 图标字形依据 CC BY 4.0 发布。
 完整条款见：
 https://www.gust.org.pl/projects/e-foundry/licenses/GUST-FONT-LICENSE.txt/view

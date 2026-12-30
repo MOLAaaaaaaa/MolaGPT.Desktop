@@ -47,10 +47,10 @@ public sealed class MolaGptProxyProvider : IChatProvider
 
     public const string LocalToolsModelsPath = "api/auth/desktop_local_models.php";
     public const string LocalToolsChatPath = "api/auth/desktop_chat_completions.php";
-    public const string LocalToolsDisplayName = "MolaGPT 本地工具";
+    public const string SourceName = "MolaGPT";
 
     public string Id => MolaGptProviderIds.Proxy;
-    public string DisplayName => "MolaGPT 账号";
+    public string DisplayName => SourceName;
     public ProviderKind Kind => ProviderKind.MolaGptProxy;
     public IReadOnlyList<ProviderModel> Models => _models;
 
@@ -131,11 +131,11 @@ public sealed class MolaGptProxyProvider : IChatProvider
         if (string.IsNullOrEmpty(jwt)) return Array.Empty<ProviderModel>();
 
         var baseUri = new Uri(NetworkSecurity.RequireHttpsBaseUrl(BaseUrl, "MolaGPT 云服务"));
-        var url = NetworkSecurity.RequireHttps(new Uri(baseUri, LocalToolsModelsPath), "MolaGPT 本地工具模型列表");
+        var url = NetworkSecurity.RequireHttps(new Uri(baseUri, LocalToolsModelsPath), "MolaGPT Work 模型列表");
         using var req = new HttpRequestMessage(HttpMethod.Get, url);
         req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", jwt);
         using var resp = await _http.SendAsync(req, ct).ConfigureAwait(false);
-        await ChatApiErrorHelper.EnsureSuccessAsync(resp, "MolaGPT 本地工具模型列表", ct, accountRequest: true).ConfigureAwait(false);
+        await ChatApiErrorHelper.EnsureSuccessAsync(resp, "MolaGPT Work 模型列表", ct, accountRequest: true).ConfigureAwait(false);
 
         var root = await resp.Content.ReadFromJsonAsync<JsonObject>(cancellationToken: ct).ConfigureAwait(false);
         if (generation != _auth.SessionGeneration)
@@ -922,9 +922,9 @@ public sealed class MolaGptProxyProvider : IChatProvider
 
     public static Uri RequireLocalToolsChatEndpoint(Uri uri)
     {
-        NetworkSecurity.RequireMolaGptAccountOrigin(uri, "MolaGPT 本地工具服务");
+        NetworkSecurity.RequireMolaGptAccountOrigin(uri, "MolaGPT Work 服务");
         if (!string.Equals(uri.AbsolutePath, AccountApiBasePath + LocalToolsChatPath, StringComparison.Ordinal))
-            throw new InvalidOperationException("MolaGPT 本地工具服务地址与官方请求路径不符。");
+            throw new InvalidOperationException("MolaGPT Work 服务地址与官方请求路径不符。");
         return uri;
     }
 

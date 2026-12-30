@@ -66,6 +66,8 @@ internal static class CodeHighlighter
         public IStateStack?[] States = states;
     }
 
+    private static int _releaseGrammars;
+    private static int _grammarsLoaded;
     private static readonly Lazy<Channel<Job?>> Jobs = new(() =>
     {
         var jobs = Channel.CreateUnbounded<Job?>(new UnboundedChannelOptions { SingleReader = true });
@@ -85,13 +87,25 @@ internal static class CodeHighlighter
 
     /// <summary>
     /// 退到后台时丢掉记忆的高亮结果。行上的 run 不受影响，切回来滚动到代码块时
-    /// 按需重新 tokenize。Palettes/Grammars 保留：重建它们要读语法文件，反而贵。
+    /// 按需重新 tokenize。长时间闲置后才丢弃需要读文件重建的语法和主题。
     /// </summary>
-    internal static void TrimForBackground()
+    internal static bool TrimForBackground(bool deep = false)
     {
-        if (!Jobs.IsValueCreated) return;
+        if (!Jobs.IsValueCreated) return false;
         Cache.Clear();
+        if (!deep)
+        {
+            Jobs.Value.Writer.TryWrite(null);
+            return true;
+        }
+        if (Interlocked.Exchange(ref _grammarsLoaded, 0) == 0)
+        {
+            Jobs.Value.Writer.TryWrite(null);
+            return false;
+        }
+        Interlocked.Exchange(ref _releaseGrammars, 1);
         Jobs.Value.Writer.TryWrite(null);
+        return true;
     }
 
     /// <summary>Whether this language is one we colour at all.</summary>
@@ -144,6 +158,12 @@ internal static class CodeHighlighter
             if (job is null)
             {
                 Memos.Clear();
+                if (Interlocked.Exchange(ref _releaseGrammars, 0) != 0)
+                {
+                    Grammars.Clear();
+                    Palettes.Clear();
+                    BrushCache.Clear();
+                }
                 continue;
             }
 
@@ -179,6 +199,7 @@ internal static class CodeHighlighter
             var registry = new Registry(options);
             palette = new Palette(registry, registry.GetTheme());
             Palettes[dark] = palette;
+            Volatile.Write(ref _grammarsLoaded, 1);
         }
 
         if (!Grammars.TryGetValue((dark, language), out var grammar))

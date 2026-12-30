@@ -62,9 +62,7 @@ public sealed partial class SettingsViewModel
             // model that is merely not loaded yet must not lose its selection.
             if (selected is null && !string.IsNullOrWhiteSpace(_reviewModelId))
             {
-                selected = new TitleProviderModelOption(
-                    _reviewProviderId, _reviewModelId,
-                    $"{_reviewProviderId} / {_reviewModelId}（不可用）");
+                selected = TitleProviderModelOption.Unavailable(_reviewProviderId, _reviewModelId);
                 ReviewProviderModels.Add(selected);
             }
             SelectedReviewProviderModel = selected;

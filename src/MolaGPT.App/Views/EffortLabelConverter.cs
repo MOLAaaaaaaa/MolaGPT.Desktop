@@ -11,6 +11,7 @@ public sealed class EffortLabelConverter : IValueConverter
         value?.ToString() switch
         {
             "none" => "无",
+            "off" => "关闭",
             "minimal" => "极低",
             "low" => "低",
             "medium" => "中",

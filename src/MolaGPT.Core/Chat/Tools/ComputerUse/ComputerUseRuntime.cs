@@ -71,6 +71,9 @@ public sealed class ComputerUseRuntime : IAsyncDisposable
     // Protects _session creation/replacement.
     private readonly SemaphoreSlim _lifecycleGate = new(1, 1);
     private ManagedSession? _session;
+    private readonly Timer _idle;
+    private long _lastUse;
+    private static readonly TimeSpan IdleLimit = TimeSpan.FromMinutes(5);
     private string? _activeConversationId;
     private readonly ConcurrentDictionary<string, CancellationTokenSource> _conversationCancels = new(StringComparer.Ordinal);
     private int _disposed;
@@ -80,6 +83,7 @@ public sealed class ComputerUseRuntime : IAsyncDisposable
         ComputerUseImageReencoder? reencodeImage = null,
         Action<string>? log = null)
     {
+        _idle = new Timer(_ => _ = TrimIdleAsync());
         _guard = guard;
         _reencodeImage = reencodeImage;
         _log = log;
@@ -154,7 +158,44 @@ public sealed class ComputerUseRuntime : IAsyncDisposable
         return plan with { ReviewedFrame = frame, Point = (px, py), Preview = preview };
     }
 
-    public int? CurrentDriverPid => _session?.Process.HasExited == false ? _session.Process.ProcessId : null;
+    public int? CurrentDriverPid => _session is { Process.HasExited: false } session ? session.Process.ProcessId : null;
+
+    public async Task TrimIdleAsync(bool background = false)
+    {
+        if (Volatile.Read(ref _disposed) != 0 || !_desktopGate.Wait(0)) return;
+        try
+        {
+            if (_session is not { } session) return;
+            var remaining = IdleLimit - Stopwatch.GetElapsedTime(_lastUse);
+            if (!background && remaining > TimeSpan.Zero)
+            {
+                ScheduleIdle(remaining + TimeSpan.FromMilliseconds(1));
+                return;
+            }
+            await ResetSessionAsync(session, FastAbortGrace).ConfigureAwait(false);
+        }
+        finally { _desktopGate.Release(); }
+    }
+
+    private void ScheduleIdle(TimeSpan delay)
+    {
+        if (Volatile.Read(ref _disposed) != 0) return;
+        try { _idle.Change(delay, Timeout.InfiniteTimeSpan); }
+        catch (ObjectDisposedException) { }
+    }
+
+    private void ReleaseDesktop()
+    {
+        try
+        {
+            if (_session is not null && Volatile.Read(ref _disposed) == 0)
+            {
+                _lastUse = Stopwatch.GetTimestamp();
+                ScheduleIdle(IdleLimit);
+            }
+        }
+        finally { _desktopGate.Release(); }
+    }
 
     /// <summary>
     /// Non-interactive installation/health probe: checks <c>--version</c>, opens
@@ -188,6 +229,7 @@ public sealed class ComputerUseRuntime : IAsyncDisposable
             probeSession = await StartSessionAsync(driverExecutablePath, isolatedHomeDirectory, timeout.Token)
                 .ConfigureAwait(false);
             var tools = await ReadAllowlistedToolsAsync(probeSession.Client, timeout.Token).ConfigureAwait(false);
+            CacheSchemas(driverExecutablePath, isolatedHomeDirectory, tools);
             return new ComputerUseProbeResult(true, version, tools.Count);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -207,7 +249,7 @@ public sealed class ComputerUseRuntime : IAsyncDisposable
 
     /// <summary>
     /// Returns the curated OpenAI-format tool definitions (<c>computer_*</c>)
-    /// backed by the running driver's live schemas with host-stripped parameters.
+    /// from the installed driver's cached schemas, with host-stripped parameters.
     /// </summary>
     public async Task<IReadOnlyList<object>> GetToolDefinitionsAsync(
         ComputerUseOptions options,
@@ -222,8 +264,43 @@ public sealed class ComputerUseRuntime : IAsyncDisposable
 
         try
         {
-            var session = await EnsureSessionAsync(options, ct).ConfigureAwait(false);
-            return session.ToolDefinitions;
+            var exe = options.DriverExecutablePath;
+            var home = HomeDirectory(options, exe);
+            await _lifecycleGate.WaitAsync(ct).ConfigureAwait(false);
+            try
+            {
+                if (_session is { } live && live.ExecutablePath == exe && live.IsolatedHome == home)
+                    return live.ToolDefinitions;
+                var cache = SchemaPath(home);
+                if (File.Exists(cache))
+                {
+                    try
+                    {
+                        var stored = JsonSerializer.Deserialize<SchemaCache>(await File.ReadAllBytesAsync(cache, ct).ConfigureAwait(false));
+                        if (stored?.Driver == DriverKey(exe) && stored.Schemas is { } schemas
+                            && ComputerUseOptions.AllowedDriverToolSet.SetEquals(schemas.Keys)
+                            && schemas.Values.All(v => v.ValueKind == JsonValueKind.Object))
+                            return schemas.Select(pair => BuildSanitizedToolDefinition(pair.Key, pair.Value)).Append(WaitDefinition).ToArray();
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+                    {
+                        _log?.Invoke($"[computer-use] 读取工具缓存失败：{ex.Message}");
+                    }
+                }
+
+                // Older installations have no cache yet. Discovery alone never owns a persistent driver.
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                timeout.CancelAfter(ConnectTimeout);
+                var probe = await StartSessionAsync(exe, home, timeout.Token).ConfigureAwait(false);
+                try
+                {
+                    var tools = await ReadAllowlistedToolsAsync(probe.Client, timeout.Token).ConfigureAwait(false);
+                    CacheSchemas(exe, home, tools);
+                    return Definitions(tools);
+                }
+                finally { await probe.ForceDisposeAsync(FastAbortGrace).ConfigureAwait(false); }
+            }
+            finally { _lifecycleGate.Release(); }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -279,7 +356,7 @@ public sealed class ComputerUseRuntime : IAsyncDisposable
         }
         finally
         {
-            _desktopGate.Release();
+            ReleaseDesktop();
         }
     }
 
@@ -378,7 +455,7 @@ public sealed class ComputerUseRuntime : IAsyncDisposable
             }
             await _desktopGate.WaitAsync(linked.Token).ConfigureAwait(false);
             if (turn?.Paused != true) break;
-            _desktopGate.Release();
+            ReleaseDesktop();
         }
         linked.CancelAfter(callTimeout);
         ManagedSession? session = null;
@@ -635,7 +712,7 @@ public sealed class ComputerUseRuntime : IAsyncDisposable
         finally
         {
             _activeConversationId = null;
-            _desktopGate.Release();
+            ReleaseDesktop();
         }
     }
 
@@ -768,9 +845,7 @@ public sealed class ComputerUseRuntime : IAsyncDisposable
     {
         var exe = options.DriverExecutablePath
             ?? throw new InvalidOperationException("未配置 Computer Use 驱动路径。");
-        var home = string.IsNullOrWhiteSpace(options.IsolatedHomeDirectory)
-            ? Path.Combine(Path.GetDirectoryName(exe) ?? Environment.CurrentDirectory, "home")
-            : options.IsolatedHomeDirectory!;
+        var home = HomeDirectory(options, exe);
 
         await _lifecycleGate.WaitAsync(ct).ConfigureAwait(false);
         try
@@ -798,7 +873,7 @@ public sealed class ComputerUseRuntime : IAsyncDisposable
             try
             {
                 var descriptors = await ReadAllowlistedToolsAsync(started.Client, connectCts.Token).ConfigureAwait(false);
-                started.ToolDefinitions = descriptors.Select(BuildSanitizedToolDefinition).Append(WaitDefinition).ToArray();
+                started.ToolDefinitions = Definitions(descriptors);
                 _session = started;
                 return started;
             }
@@ -912,9 +987,40 @@ public sealed class ComputerUseRuntime : IAsyncDisposable
         return tools;
     }
 
-    private static object BuildSanitizedToolDefinition(Tool tool)
+    private sealed record SchemaCache(string Driver, Dictionary<string, JsonElement> Schemas);
+
+    private static string HomeDirectory(ComputerUseOptions options, string exe) =>
+        string.IsNullOrWhiteSpace(options.IsolatedHomeDirectory)
+            ? Path.Combine(Path.GetDirectoryName(exe) ?? Environment.CurrentDirectory, "home")
+            : options.IsolatedHomeDirectory;
+
+    private static string SchemaPath(string home) => Path.Combine(home, "tool-schemas.json");
+
+    private static string DriverKey(string exe)
     {
-        var schemaNode = JsonNode.Parse(tool.InputSchema.GetRawText()) as JsonObject
+        var file = new FileInfo(exe);
+        return $"{file.FullName}|{file.Length}|{file.LastWriteTimeUtc.Ticks}";
+    }
+
+    private void CacheSchemas(string exe, string home, IReadOnlyList<Tool> tools)
+    {
+        try
+        {
+            var cache = new SchemaCache(DriverKey(exe), tools.ToDictionary(tool => tool.Name, tool => tool.InputSchema));
+            File.WriteAllBytes(SchemaPath(home), JsonSerializer.SerializeToUtf8Bytes(cache));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _log?.Invoke($"[computer-use] 保存工具缓存失败：{ex.Message}");
+        }
+    }
+
+    private static object[] Definitions(IReadOnlyList<Tool> tools) =>
+        tools.Select(tool => BuildSanitizedToolDefinition(tool.Name, tool.InputSchema)).Append(WaitDefinition).ToArray();
+
+    private static object BuildSanitizedToolDefinition(string name, JsonElement schema)
+    {
+        var schemaNode = JsonNode.Parse(schema.GetRawText()) as JsonObject
             ?? new JsonObject { ["type"] = "object", ["properties"] = new JsonObject() };
 
         if (schemaNode["properties"] is JsonObject props)
@@ -946,18 +1052,18 @@ public sealed class ComputerUseRuntime : IAsyncDisposable
             Describe("capture_id", "Optional single-use ID of the screenshot used for x,y.");
             Describe("delivery_mode", "Use background first. Foreground is allowed after background_unavailable, suspected_noop or an explicit foreground escalation for this window during this turn.");
             Describe("ui_tree_revision", "Revision from get_window_state. A later read showing changes causes stale_revision before input.");
-            Describe("element_token", tool.Name == "type_text"
+            Describe("element_token", name == "type_text"
                 ? "Latest snapshot_id:N. Writes at the selection/caret, may append if unavailable. Re-read before retrying an unverified write."
                 : "Latest get_window_state snapshot_id:N for row [N].");
 
-            if (tool.Name == "launch_app")
+            if (name == "launch_app")
                 props["restore_only"] = new JsonObject { ["type"] = "boolean", ["description"] = "Use with path from list_apps for a running desktop app. Restore an existing hidden or minimized window without starting a process. No arguments." };
-            if (tool.Name == "list_apps")
+            if (name == "list_apps")
             {
                 props["query"] = new JsonObject { ["type"] = "string", ["description"] = "App name, executable or aliases separated by commas. Omit for running apps, * for all." };
                 props["offset"] = new JsonObject { ["type"] = "integer", ["minimum"] = 0, ["description"] = "Use next_offset to continue the same search." };
             }
-            if (tool.Name == "get_window_state")
+            if (name == "get_window_state")
             {
                 Describe("query", "Case-insensitive text filter. Use | for alternatives. Widen only if the target is missing.");
                 Describe("max_elements", "Limit the number of UIA elements visited. Raise if truncated.");
@@ -979,7 +1085,7 @@ public sealed class ComputerUseRuntime : IAsyncDisposable
             }
         }
 
-        var description = BuildConciseDescription(tool.Name);
+        var description = BuildConciseDescription(name);
         using var schemaDoc = JsonDocument.Parse(schemaNode.ToJsonString(ResultJson));
 
         return new
@@ -987,7 +1093,7 @@ public sealed class ComputerUseRuntime : IAsyncDisposable
             type = "function",
             function = new
             {
-                name = ComputerUseOptions.BuildToolName(tool.Name),
+                name = ComputerUseOptions.BuildToolName(name),
                 description,
                 parameters = schemaDoc.RootElement.Clone(),
             }
@@ -1102,7 +1208,7 @@ public sealed class ComputerUseRuntime : IAsyncDisposable
         {
             return null;
         }
-        finally { _desktopGate.Release(); }
+        finally { ReleaseDesktop(); }
     }
 
     private async Task<bool> RecheckPointAsync(ManagedSession session, Dictionary<string, object?> args,
@@ -1605,8 +1711,9 @@ public sealed class ComputerUseRuntime : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        await _idle.DisposeAsync().ConfigureAwait(false);
         await StopAsync().ConfigureAwait(false);
-        _desktopGate.Dispose();
-        _lifecycleGate.Dispose();
+        // A cancelled operation may still be unwinding through a UI callback.
+        // Let it release the managed semaphores without blocking shutdown on the dispatcher.
     }
 }

@@ -1,3 +1,4 @@
+using DiagnosticLog = MolaGPT.Desktop.Services.DiagnosticLog;
 using System.IO;
 using System.Text;
 using System.Text.Json;
@@ -75,7 +76,9 @@ internal sealed class ToolApprovalService : IToolApprovalService, IPythonExecuti
         catch (OperationCanceledException) { return ToolApprovalDecision.Denied; }
         try
         {
-            return await AskOnceAsync(request, outsideWorkspace, forWriting, ct).ConfigureAwait(true);
+            var decision = await AskOnceAsync(request, outsideWorkspace, forWriting, ct).ConfigureAwait(true);
+            DiagnosticLog.Write("approval", $"tool dialog decision={decision}");
+            return decision;
         }
         finally
         {
@@ -128,7 +131,9 @@ internal sealed class ToolApprovalService : IToolApprovalService, IPythonExecuti
         catch (OperationCanceledException) { return PythonExecutionApprovalDecision.Denied; }
         try
         {
-            return await AskPythonAsync(request, ct).ConfigureAwait(true);
+            var decision = await AskPythonAsync(request, ct).ConfigureAwait(true);
+            DiagnosticLog.Write("approval", $"python dialog decision={decision}");
+            return decision;
         }
         finally
         {
@@ -208,8 +213,9 @@ internal sealed class ToolApprovalService : IToolApprovalService, IPythonExecuti
                     : PythonExecutionApprovalDecision.Denied;
             });
         }
-        catch
+        catch (Exception ex)
         {
+            if (ex is not OperationCanceledException) DiagnosticLog.WriteFailure("approval", "python dialog", ex);
             return PythonExecutionApprovalDecision.Denied;
         }
     }
@@ -394,8 +400,9 @@ internal sealed class ToolApprovalService : IToolApprovalService, IPythonExecuti
                 return ct.IsCancellationRequested ? new ToolApprovalOutcome(false) : outcome;
             });
         }
-        catch
+        catch (Exception ex)
         {
+            if (ex is not OperationCanceledException) DiagnosticLog.WriteFailure("approval", "tool dialog", ex);
             return new ToolApprovalOutcome(false);
         }
     }

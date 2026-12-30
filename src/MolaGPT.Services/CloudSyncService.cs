@@ -78,6 +78,9 @@ public sealed class CloudSyncService
     private readonly SemaphoreSlim _syncGate = new(1, 1);
     private CancellationTokenSource? _periodicSyncCts;
     private volatile bool _background;
+    private volatile bool _inactive;
+
+    public void SetWindowInactive(bool inactive) => _inactive = inactive;
     private long _lastSyncAttemptTicks = DateTime.UtcNow.Ticks;
 
     public event EventHandler<CloudSyncStatusChangedEventArgs>? StatusChanged;
@@ -445,6 +448,11 @@ public sealed class CloudSyncService
             while (await timer.WaitForNextTickAsync(ct).ConfigureAwait(false))
             {
                 if (_background) continue;
+                if (_inactive)
+                {
+                    await TrySyncIfStaleAsync(TimeSpan.FromMinutes(5), ct).ConfigureAwait(false);
+                    continue;
+                }
                 await TryPeriodicSyncAsync(ct, publishStatus: true, userInitiated: false).ConfigureAwait(false);
             }
         }

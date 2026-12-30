@@ -134,6 +134,17 @@ internal sealed class ExternalAgentRun(
         lock (_gate) return _deferredSteers.Remove(message) || _followUps.Remove(message);
     }
 
+    public InjectedMessageDelta? TakeDeferredSteer()
+    {
+        lock (_gate)
+        {
+            if (_deferredSteers.Count == 0) return null;
+            var next = _deferredSteers[0];
+            _deferredSteers.RemoveAt(0);
+            return next;
+        }
+    }
+
     /// <summary>The next queued message; with none left the run takes no more.</summary>
     public InjectedMessageDelta? NextOrSettle()
     {
@@ -159,7 +170,7 @@ internal sealed class ExternalAgentRun(
         lock (_gate) granted = _fullAccess.Token;
         // Full access covers what the agent wants to do, not whether its plan is right.
         if (request.Kind == AgentApprovalKind.Plan)
-            return await host.ApproveAsync(request with { AllowPlanAuto = Options.Ceiling != ToolPermissionMode.Approval }, ct)
+            return await host.ApproveAsync(request with { AllowPlanAuto = request.AllowPlanAuto && Options.Ceiling != ToolPermissionMode.Approval }, ct)
                 .ConfigureAwait(false);
         if (granted.IsCancellationRequested || Mode == ToolPermissionMode.FullAccess) return new(AgentApprovalDecision.AllowOnce);
 

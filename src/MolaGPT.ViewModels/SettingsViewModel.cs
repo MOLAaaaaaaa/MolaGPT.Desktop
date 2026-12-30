@@ -86,6 +86,7 @@ public sealed partial class SettingsViewModel : ObservableObject
     private const string PythonToolTimeoutSecondsKey = "python_tool_timeout_seconds";
     private const string PythonToolMaxOutputCharactersKey = "python_tool_max_output_characters";
     private const string PythonToolAllowNetworkKey = "python_tool_allow_network";
+    private const string StartupApprovalModeKey = "startup_approval_mode";
     private const string ImageGenerationPermissionModeKey = "image_generation_permission_mode";
     private const string VisionPermissionModeKey = "vision_permission_mode";
     private const string McpPermissionModeKey = "mcp_permission_mode";
@@ -349,13 +350,15 @@ public sealed partial class SettingsViewModel : ObservableObject
 
     public SettingsViewModel(CredentialStore? credentialStore,
         SettingsRepository? settingsRepo = null, ProviderRegistry? providerRegistry = null,
-        MolaGptProxyProvider? accountProvider = null, ApprovalModeState? approvalMode = null)
+        MolaGptProxyProvider? accountProvider = null, ApprovalModeState? approvalMode = null,
+        Action<Action>? uiDispatch = null)
     {
         _approvalMode = approvalMode;
         if (approvalMode is not null)
             approvalMode.PropertyChanged += (_, _) => OnPropertyChanged(nameof(ApprovalNeedsModel));
         _credentialStore = credentialStore;
         _settingsRepo = settingsRepo;
+        if (approvalMode is not null) approvalMode.Mode = StartupApprovalMode;
         _providerRegistry = providerRegistry;
         _accountProvider = accountProvider;
         if (providerRegistry is not null)
@@ -363,10 +366,11 @@ public sealed partial class SettingsViewModel : ObservableObject
             // Providers register after this view model exists (agent runtime, sign-in),
             // so the review list built by Reload() would stay a startup snapshot, and
             // the composer's approval menu reads it without ever opening settings.
-            var ui = SynchronizationContext.Current;
+            var ui = uiDispatch is null ? SynchronizationContext.Current : null;
             providerRegistry.Changed += (_, _) =>
             {
-                if (ui is null || SynchronizationContext.Current == ui) RefreshRuntimeProviderModels();
+                if (uiDispatch is not null) uiDispatch(RefreshRuntimeProviderModels);
+                else if (ui is null || SynchronizationContext.Current == ui) RefreshRuntimeProviderModels();
                 else ui.Post(_ => RefreshRuntimeProviderModels(), null);
             };
         }
@@ -424,6 +428,17 @@ public sealed partial class SettingsViewModel : ObservableObject
         OnPropertyChanged(nameof(ImageGenerationNeedsSetup));
         OnPropertyChanged(nameof(IsWorkbenchImageGenerationConfigured));
         ProviderConfigurationsChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    public ToolPermissionMode StartupApprovalMode
+    {
+        get => _settingsRepo?.Get(StartupApprovalModeKey) switch
+        {
+            nameof(ToolPermissionMode.Approval) => ToolPermissionMode.Approval,
+            nameof(ToolPermissionMode.FullAccess) => ToolPermissionMode.FullAccess,
+            _ => ApprovalModeState.Default
+        };
+        set => _settingsRepo?.Set(StartupApprovalModeKey, value.ToString());
     }
 
     private void LoadSettings()
@@ -577,9 +592,12 @@ public sealed partial class SettingsViewModel : ObservableObject
             if (int.TryParse(_settingsRepo.Get(PythonToolMaxOutputCharactersKey), out var pythonMaxOutput))
                 PythonToolMaxOutputCharacters = Math.Clamp(pythonMaxOutput, 2000, 100000);
             PythonToolAllowNetwork = bool.TryParse(_settingsRepo.Get(PythonToolAllowNetworkKey), out var pythonAllowNetwork) && pythonAllowNetwork;
-            SetOrRemove("tool_permission_mode", null);
-            SetOrRemove("python_tool_permission_mode", null);
-            SetOrRemove("python_auto_review_enabled", null);
+            if (_settingsRepo.Get("tool_permission_mode") is not null)
+                SetOrRemove("tool_permission_mode", null);
+            if (_settingsRepo.Get("python_tool_permission_mode") is not null)
+                SetOrRemove("python_tool_permission_mode", null);
+            if (_settingsRepo.Get("python_auto_review_enabled") is not null)
+                SetOrRemove("python_auto_review_enabled", null);
             if (Enum.TryParse<ToolPermissionMode>(_settingsRepo.Get(ImageGenerationPermissionModeKey), true, out var imgMode))
                 ImageGenerationPermissionMode = imgMode;
             if (Enum.TryParse<ToolPermissionMode>(_settingsRepo.Get(VisionPermissionModeKey), true, out var visMode))
@@ -1593,9 +1611,7 @@ public sealed partial class SettingsViewModel : ObservableObject
                 && string.Equals(option.ModelId, _subagentModelId, StringComparison.Ordinal));
             if (selected is null)
             {
-                selected = new TitleProviderModelOption(
-                    _subagentProviderId, _subagentModelId,
-                    $"{_subagentProviderId} / {_subagentModelId}（不可用）");
+                selected = TitleProviderModelOption.Unavailable(_subagentProviderId, _subagentModelId);
                 SubagentProviderModels.Add(selected);
             }
             SelectedSubagentProviderModel = selected;
@@ -1748,7 +1764,21 @@ public sealed record VisionProviderModelOption(
 public sealed record TitleProviderModelOption(
     string? ProviderId,
     string? ModelId,
-    string Label);
+    string Label)
+{
+    public string? ModeLabel => ProviderId switch
+    {
+        MolaGptProviderIds.Proxy => "Chat",
+        MolaGptProviderIds.LocalTools => "Work",
+        _ => null
+    };
+
+    internal static TitleProviderModelOption Unavailable(string? providerId, string? modelId)
+    {
+        var source = MolaGptProviderIds.IsMolaGptAccount(providerId) ? MolaGptProxyProvider.SourceName : providerId;
+        return new(providerId, modelId, $"{source} / {modelId}（不可用）");
+    }
+}
 
 public sealed record ImageGenerationProviderModelOption(
     string ProviderId,

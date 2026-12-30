@@ -21,7 +21,7 @@ namespace MolaGPT.App.Views;
 public partial class TranscriptView
 {
     /// <summary>Space between the rail's ends and the header above / composer below.</summary>
-    private const double TurnRailTop = 56;
+    private const double TurnRailTop = 18;
     private const double TurnRailBottomGap = 16;
     private const double TurnRailEdge = 10;
     private const double TurnPreviewGap = 8;

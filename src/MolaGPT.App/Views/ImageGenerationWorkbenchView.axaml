@@ -135,7 +135,7 @@
       </Grid>
     </Grid>
 
-    <Border Grid.Row="1" Name="PART_ComposerShell" Classes="workbenchcomposer" Margin="0,12,0,0"
+    <Border Grid.Row="1" Name="PART_ComposerShell" Classes="composer" Margin="0,12,0,0"
             DragDrop.AllowDrop="True">
       <Grid RowDefinitions="Auto,Auto,Auto,Auto">
         <!-- Context strip: shown only when this run will edit the previous
@@ -178,11 +178,9 @@
                    FontSize="{DynamicResource Font.Size.XSmall}" LineHeight="18"
                    TextWrapping="Wrap" Margin="0,0,0,8" IsVisible="False" />
 
-        <TextBox Grid.Row="2" Name="PART_Prompt"
+        <TextBox Grid.Row="2" Name="PART_Prompt" Classes="composerinput"
                  PlaceholderText="描述你想要的画面…"
                  AcceptsReturn="True" TextWrapping="Wrap"
-                 MinHeight="54" MaxHeight="240" Padding="6,4"
-                 FontSize="{DynamicResource Font.Size.BodyLg}"
                  ScrollViewer.VerticalScrollBarVisibility="Auto"
                  ScrollViewer.HorizontalScrollBarVisibility="Disabled" />
 
@@ -305,12 +303,10 @@
             </Border>
             <Panel>
               <Button Name="PART_Generate" Classes="send" ToolTip.Tip="生成 (Enter)">
-                <TextBlock Classes="icon" Text="&#xE724;"
-                           FontSize="14" Foreground="{DynamicResource Brush.Text.OnPrimary}" />
+                <TextBlock Classes="icon" Text="&#xE724;" FontSize="14" />
               </Button>
               <Button Name="PART_Stop" Classes="send stop" IsVisible="False" ToolTip.Tip="停止">
-                <TextBlock Classes="icon" Text="&#xE71A;"
-                           FontSize="14" Foreground="{DynamicResource Brush.Text.OnPrimary}" />
+                <TextBlock Classes="icon" Text="&#xE71A;" FontSize="14" />
               </Button>
             </Panel>
           </StackPanel>
@@ -477,24 +473,6 @@
   </UserControl.Resources>
 
   <UserControl.Styles>
-    <!-- Border.composer's twin, down to the focus behaviour: the chat composer
-         tints its border while you type, and this one used to stay grey, so the
-         same box looked inert in one mode and live in the other. -->
-    <Style Selector="Border.workbenchcomposer">
-      <Setter Property="Background" Value="{DynamicResource Brush.Bg.Tertiary}" />
-      <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border.Strong}" />
-      <Setter Property="BorderThickness" Value="1.5" />
-      <Setter Property="CornerRadius" Value="{DynamicResource Radius.Xl}" />
-      <Setter Property="Padding" Value="14,10" />
-      <Setter Property="Transitions">
-        <Transitions>
-          <BrushTransition Property="BorderBrush" Duration="0:0:0.14" />
-        </Transitions>
-      </Setter>
-    </Style>
-    <Style Selector="Border.workbenchcomposer:focus-within">
-      <Setter Property="BorderBrush" Value="{DynamicResource Brush.Primary.Border}" />
-    </Style>
     <!-- Same padding as ComposerView's persona / 推理 panels. -->
     <Style Selector="Border.optionpanel">
       <Setter Property="Padding" Value="12,10" />

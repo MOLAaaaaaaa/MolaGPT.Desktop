@@ -40,12 +40,15 @@ internal sealed class AppPowerModeCoordinator : IActivityTracker, IDisposable
     private int _appliedModeVolatile = (int)AppPowerMode.Foreground;
     private int _nativeApplyInFlight;
     private bool _idleEntryLatchedOff;
+    private bool _lowMemoryPriority;
+    private long? _lastWorkingSetTrim;
     private bool _disposed;
     private Timer? _idleTimer;
 
     /// <summary>Raised off-lock when the process settles into <see cref="AppPowerMode.BackgroundIdle"/>.
     /// Carries the idle generation so subscribers can abort work if activity resumed.</summary>
     public event Action<long>? EnteredBackgroundIdle;
+    public event Action<bool>? DeepIdleChanged;
 
     public AppPowerModeCoordinator(
         Action<string>? log = null,
@@ -282,6 +285,28 @@ internal sealed class AppPowerModeCoordinator : IActivityTracker, IDisposable
             _ = Task.Run(() => handler(expectedGeneration));
     }
 
+    public void EnterDeepIdle(long generation, bool forceWorkingSetTrim = false)
+    {
+        if (_disabledByEnv || !OperatingSystem.IsWindows()) return;
+        lock (_nativeGate)
+        {
+            if (_appliedMode != AppPowerMode.BackgroundIdle || !MatchesIdleGeneration(generation)) return;
+            _lowMemoryPriority = WindowsProcessEfficiency.SetLowMemoryPriority(true);
+            DeepIdleChanged?.Invoke(true);
+            if (!_lowMemoryPriority) _log("could not lower memory priority");
+            if (!forceWorkingSetTrim && _lastWorkingSetTrim is { } last && Environment.TickCount64 - last < 20 * 60_000) return;
+            if (WindowsProcessEfficiency.TrimWorkingSet()) _lastWorkingSetTrim = Environment.TickCount64;
+            else _log("could not trim working set");
+        }
+    }
+
+    private void RestoreMemoryPriority()
+    {
+        if (!_lowMemoryPriority) return;
+        if (WindowsProcessEfficiency.SetLowMemoryPriority(false)) _lowMemoryPriority = false;
+        else _log("could not restore memory priority");
+    }
+
     private void ApplyDesiredNative(string reason)
     {
         if (_disabledByEnv) return;
@@ -309,6 +334,11 @@ internal sealed class AppPowerModeCoordinator : IActivityTracker, IDisposable
                 if (latchedOff && target == AppPowerMode.BackgroundIdle)
                     target = visible ? AppPowerMode.Foreground : AppPowerMode.BackgroundBusy;
 
+                if (target != AppPowerMode.BackgroundIdle)
+                {
+                    RestoreMemoryPriority();
+                    if (_appliedMode == AppPowerMode.BackgroundIdle) DeepIdleChanged?.Invoke(false);
+                }
                 if (target == _appliedMode) return;
 
                 var previous = _appliedMode;
@@ -396,6 +426,7 @@ internal sealed class AppPowerModeCoordinator : IActivityTracker, IDisposable
         // its final _appliedMode and reset back to Foreground.
         lock (_nativeGate)
         {
+            RestoreMemoryPriority();
             if (_appliedMode == AppPowerMode.Foreground) return;
             var result = _applyNative(AppPowerMode.Foreground);
             if (result.EffectiveSuccess)

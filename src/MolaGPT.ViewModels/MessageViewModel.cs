@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -86,8 +87,29 @@ public sealed partial class MessageViewModel : ObservableObject, IDisposable
     private static partial Regex StreamedImageMarkupRegex();
 
     [ObservableProperty] private string _role;
-    [ObservableProperty] private string _content;
+    private string? _content;
+    private StringBuilder? _streamContent;
+    private int _tailStart;
+    private bool _plainTail;
+    /// <summary>Changes on structural updates or replacement, never on plain text appends.</summary>
+    public int DisplayRevision { get; private set; }
+
+    public string Content
+    {
+        get => _content ??= _streamContent!.ToString();
+        set
+        {
+            var old = Content;
+            if (value == old) return;
+            OnPropertyChanging();
+            _streamContent = null;
+            _content = value;
+            OnContentChanged(old, value);
+            OnPropertyChanged();
+        }
+    }
     [ObservableProperty] private string? _messageId;
+    internal string? AgentMessageId { get; set; }
     [ObservableProperty] private string? _parentMessageId;
     [ObservableProperty] private string? _thinking;
     [ObservableProperty] private DateTimeOffset _timestamp;
@@ -121,7 +143,10 @@ public sealed partial class MessageViewModel : ObservableObject, IDisposable
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(CanRegenerate))]
     private bool _hasPreviousUser;
-    public bool CanRegenerate => IsLatestAssistant && HasPreviousUser;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanRegenerate))]
+    private bool _retryAvailable = true;
+    public bool CanRegenerate => IsLatestAssistant && HasPreviousUser && RetryAvailable;
     [ObservableProperty] private bool _isPending;
     [ObservableProperty] private bool _isRoutesPending;
     [ObservableProperty] private bool _autoCollapseThinkingOnComplete = true;
@@ -429,6 +454,25 @@ public sealed partial class MessageViewModel : ObservableObject, IDisposable
     public TaskNotice? TaskNotification => _taskNotice;
     public bool IsTaskNotification => _taskNotice is not null;
     private TaskNotice? _taskNotice;
+    [ObservableProperty] private bool _assignmentCollapsed;
+
+    public IReadOnlyList<RenderBlock>? AssignmentBlocks { get; private set; }
+
+    internal void SetAssignmentStatus(string status)
+    {
+        if (_taskNotice is not { AgentMessage: not null } notice || notice.Status == status) return;
+        if (!notice.IsAssignment)
+        {
+            // Format standalone section labels for display only. Copy retains the original prompt.
+            var markdown = notice.AgentMessage;
+            if (!markdown.Contains("```") && !markdown.Contains("~~~"))
+                markdown = Regex.Replace(markdown, @"(?m)^【([^【】\r\n]+)】[ \t]*\r?$", "#### $1");
+            AssignmentBlocks = MessageDocumentParser.Parse(markdown).Blocks;
+            OnPropertyChanged(nameof(AssignmentBlocks));
+        }
+        _taskNotice = notice with { Status = status };
+        OnPropertyChanged(nameof(TaskNotification));
+    }
 
     /// <summary>The report sent to the model leaves out the delegated task's title; the notice line shows it.</summary>
     internal void NameTaskNotice(string title)
@@ -850,6 +894,7 @@ public sealed partial class MessageViewModel : ObservableObject, IDisposable
             _paceClock.Reset();
         }
 
+        if (!IsStreaming) FreezeStreamContent();
         if (IsRevealing) IsRevealing = false;
     }
 
@@ -891,8 +936,27 @@ public sealed partial class MessageViewModel : ObservableObject, IDisposable
     private void EmitPaced(PacedStream kind, string text)
     {
         if (_disposed || text.Length == 0) return;
-        if (kind == PacedStream.Answer) Content += text;
-        else CommitThinking(text);
+        if (kind == PacedStream.Thinking)
+        {
+            CommitThinking(text);
+            return;
+        }
+
+        // Only a plain suffix is independent of earlier tool offsets and citation rewrites.
+        if (!_plainTail || IsPending || Role != "assistant" || text.AsSpan().ContainsAny('<', '>', '`')
+            || DisplayBlocks.Count == 0 || !DisplayBlocks[^1].IsText)
+        {
+            Content += text;
+            return;
+        }
+
+        OnPropertyChanging(nameof(Content));
+        _streamContent ??= new StringBuilder(Content);
+        _streamContent.Append(text);
+        _content = null;
+        DisplayBlocks[^1].SetStreamText(_streamContent, _tailStart);
+        OnPropertyChanged(nameof(VisibleContent));
+        OnPropertyChanged(nameof(Content));
     }
 
     public void AppendThinking(string delta)
@@ -1345,7 +1409,7 @@ public sealed partial class MessageViewModel : ObservableObject, IDisposable
 
     partial void OnThinkingChanged(string? value) => OnPropertyChanged(nameof(HasThinking));
     partial void OnRoleChanged(string value) => OnActionStateChanged();
-    partial void OnContentChanged(string? oldValue, string newValue)
+    private void OnContentChanged(string? oldValue, string newValue)
     {
         _taskNotice = Role == ChatMessage.RoleUser ? TaskNotice.TryParse(newValue) : null;
         OnPropertyChanged(nameof(TaskNotification));
@@ -1372,7 +1436,20 @@ public sealed partial class MessageViewModel : ObservableObject, IDisposable
             if (marker.ErrorText is { } error) tool.Detail = error;
         }
     }
-    partial void OnIsStreamingChanged(bool value) => OnActionStateChanged();
+    private void FreezeStreamContent()
+    {
+        if (_streamContent is null) return;
+        _content = Content;
+        _streamContent = null;
+        if (DisplayBlocks.Count > 0 && DisplayBlocks[^1].IsText)
+            DisplayBlocks[^1].Text = _content[_tailStart..];
+    }
+
+    partial void OnIsStreamingChanged(bool value)
+    {
+        if (!value && !IsRevealing) FreezeStreamContent();
+        OnActionStateChanged();
+    }
     partial void OnIsPendingChanged(bool value) => OnActionStateChanged();
     partial void OnWasStoppedChanged(bool value)
     {
@@ -1426,8 +1503,11 @@ public sealed partial class MessageViewModel : ObservableObject, IDisposable
 
     private void RebuildDisplayBlocks()
     {
+        DisplayRevision++;
+        _plainTail = false;
         var next = new List<MessageDisplayBlockViewModel>();
-        var content = Content ?? string.Empty;
+        var content = Content;
+        _streamContent = null;
         var cursor = 0;
 
         // Accumulator for a run of consecutive same-kind groupable tools. runName
@@ -1504,7 +1584,12 @@ public sealed partial class MessageViewModel : ObservableObject, IDisposable
 
         FlushRun();
         if (cursor < content.Length)
-            next.Add(MessageDisplayBlockViewModel.ForText(ProcessCitationRefs(content[cursor..])));
+        {
+            var tail = content[cursor..];
+            _tailStart = cursor;
+            _plainTail = !tail.Contains('<');
+            next.Add(MessageDisplayBlockViewModel.ForText(ProcessCitationRefs(tail)));
+        }
 
         SyncDisplayBlocks(next);
 
@@ -1813,16 +1898,43 @@ public sealed partial class MessageDisplayBlockViewModel : ObservableObject
         Thinking = thinking;
     }
 
-    [ObservableProperty] private string? _text;
+    private string? _text;
+    private StringBuilder? _stream;
+    private int _start;
+    public string? Text
+    {
+        get => _text ??= _stream?.ToString(_start, _stream.Length - _start);
+        set
+        {
+            if (_stream is null && _text == value) return;
+            _stream = null;
+            _text = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(IsText));
+        }
+    }
+
+    internal void SetStreamText(StringBuilder stream, int start)
+    {
+        _stream = stream;
+        _start = start;
+        _text = null;
+        OnPropertyChanged(nameof(Text));
+    }
+
+    public string? StreamingSuffix(int offset)
+    {
+        if (_stream is null || offset < 0 || offset >= _stream.Length - _start) return null;
+        return _stream.ToString(_start + offset, _stream.Length - _start - offset);
+    }
+
     public ToolCallViewModel? Tool { get; }
     public ToolGroupViewModel? ToolGroup { get; }
     public ThinkingSegmentViewModel? Thinking { get; }
-    public bool IsText => Text is { Length: > 0 };
+    public bool IsText => _stream is not null || _text is { Length: > 0 };
     public bool IsTool => Tool is not null;
     public bool IsToolGroup => ToolGroup is not null;
     public bool IsThinking => Thinking is not null;
-
-    partial void OnTextChanged(string? value) => OnPropertyChanged(nameof(IsText));
 
     public bool TryUpdateFrom(MessageDisplayBlockViewModel next)
     {

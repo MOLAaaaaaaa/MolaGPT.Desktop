@@ -44,15 +44,29 @@ public sealed partial class ConversationRepository
             "WHERE deleted_at IS NULL ORDER BY pinned DESC, updated_at DESC, id").AsList();
     }
 
-    public IReadOnlyList<ConversationRow> ListRecentForProviders(string[] providerIds, int limit)
+    // A delegated conversation requires access to its own provider and its original
+    // parent, even when that parent is outside the page or the selected provider.
+    private static string VisibilityFilter(SqliteConnection conn, Func<string?, bool>? allowed)
+    {
+        if (allowed is null) return "";
+        conn.CreateFunction("conversation_visible", allowed);
+        return """
+             AND conversation_visible(c.provider_id)
+             AND (c.parent_id IS NULL OR EXISTS (
+                 SELECT 1 FROM conversations p WHERE p.id=c.parent_id AND p.deleted_at IS NULL
+                     AND conversation_visible(p.provider_id)))
+            """;
+    }
+
+    public IReadOnlyList<ConversationRow> ListRecentForProviders(string[] providerIds, int limit, Func<string?, bool>? allowed = null)
     {
         if (providerIds.Length == 0 || limit <= 0) return [];
         using var conn = _db.Open();
         return conn.Query<ConversationRow>(
             "SELECT id AS Id, title AS Title, provider_id AS ProviderId, model_id AS ModelId, " +
-            "updated_at AS UpdatedAt, project_id AS ProjectId, parent_id AS ParentId, work_dir AS WorkDir FROM conversations " +
-            "WHERE deleted_at IS NULL AND provider_id IN @providerIds " +
-            "ORDER BY updated_at DESC, pinned DESC LIMIT @limit", new { providerIds, limit }).AsList();
+            "updated_at AS UpdatedAt, project_id AS ProjectId, parent_id AS ParentId, work_dir AS WorkDir FROM conversations c " +
+            "WHERE deleted_at IS NULL AND provider_id IN @providerIds " + VisibilityFilter(conn, allowed) +
+            " ORDER BY updated_at DESC, pinned DESC LIMIT @limit", new { providerIds, limit }).AsList();
     }
 
     public Dictionary<string, string> ListActivePersonaAssignments()
@@ -244,44 +258,54 @@ public sealed partial class ConversationRepository
         CloudChanges? changes = null, MessageRow? recoveredMessage = null)
     {
         ct.ThrowIfCancellationRequested();
-        using var conn = _db.Open();
-        using var tx = conn.BeginTransaction();
-        var current = conn.QuerySingleOrDefault<(string? ProviderId, string? Revision)>(
-            "SELECT COALESCE(provider_id, ''), cloud_revision FROM conversations WHERE id = @id", new { id }, tx);
-        if (current.ProviderId is not null
-            ? !MolaGptProviderIds.IsMolaGptAccount(current.ProviderId) || current.Revision != revision
-            : revision is not null || row is null)
-            return false;
-
-        if (row is not null)
+        bool ApplyCore()
         {
-            if (row.Id != id || !MolaGptProviderIds.IsMolaGptAccount(row.ProviderId))
-                throw new InvalidDataException("云端快照的会话标识不匹配。");
-            Upsert(conn, tx, row);
-        }
-        if (messages is not null)
-        {
-            // A cloud body contains one timeline. Keep local sibling timelines intact.
-            if (conn.ExecuteScalar<int>(
-                    "SELECT COUNT(*) FROM conversation_timelines WHERE conversation_id = @id", new { id }, tx) > 1)
+            using var conn = _db.Open();
+            using var tx = conn.BeginTransaction();
+            var current = conn.QuerySingleOrDefault<(string? ProviderId, string? Revision)>(
+                "SELECT COALESCE(provider_id, ''), cloud_revision FROM conversations WHERE id = @id", new { id }, tx);
+            if (current.ProviderId is not null
+                ? !MolaGptProviderIds.IsMolaGptAccount(current.ProviderId) || current.Revision != revision
+                : revision is not null || row is null)
                 return false;
-            MessageRepository.ReplaceConversationMessages(conn, tx, id, messages);
+
+            if (row is not null)
+            {
+                if (row.Id != id || !MolaGptProviderIds.IsMolaGptAccount(row.ProviderId))
+                    throw new InvalidDataException("云端快照的会话标识不匹配。");
+                Upsert(conn, tx, row);
+            }
+            if (messages is not null)
+            {
+                // A cloud body contains one timeline. Keep local sibling timelines intact.
+                if (conn.ExecuteScalar<int>(
+                        "SELECT COUNT(*) FROM conversation_timelines WHERE conversation_id = @id", new { id }, tx) > 1)
+                    return false;
+                MessageRepository.ReplaceConversationMessages(conn, tx, id, messages);
+            }
+            if (recoveredMessage is not null && (recoveredMessage.ConversationId != id || conn.Execute(
+                    @"UPDATE messages SET content = @Content, meta = @Meta
+                      WHERE id = @Id AND conversation_id = @ConversationId AND role = 'assistant'
+                      AND EXISTS (SELECT 1 FROM conversations WHERE id = @ConversationId AND deleted_at IS NULL)",
+                    recoveredMessage, tx) != 1))
+                return false;
+            if (changes is { } pending)
+                conn.Execute("UPDATE conversations SET cloud_pending = @pending WHERE id = @id AND cloud_pending IS NOT @pending",
+                    new { id, pending = (int)pending }, tx);
+            foreach (var (key, value) in settings)
+                SettingsRepository.WriteValue(conn, tx, key, value);
+            ct.ThrowIfCancellationRequested();
+            tx.Commit();
+            foreach (var (key, value) in settings)
+                _db.UpdateCachedSettingLocked(key, value);
+            return true;
         }
-        if (recoveredMessage is not null && (recoveredMessage.ConversationId != id || conn.Execute(
-                @"UPDATE messages SET content = @Content, meta = @Meta
-                  WHERE id = @Id AND conversation_id = @ConversationId AND role = 'assistant'
-                  AND EXISTS (SELECT 1 FROM conversations WHERE id = @ConversationId AND deleted_at IS NULL)",
-                recoveredMessage, tx) != 1))
-            return false;
-        if (changes is { } pending)
-            conn.Execute("UPDATE conversations SET cloud_pending = @pending WHERE id = @id AND cloud_pending IS NOT @pending",
-                new { id, pending = (int)pending }, tx);
-        foreach (var (key, value) in settings)
-            SettingsRepository.WriteValue(conn, tx, key, value);
-        ct.ThrowIfCancellationRequested();
-        tx.Commit();
-        if (row is not null) ConversationChanged?.Invoke(id);
-        return true;
+
+        var applied = settings.Count > 0
+            ? _db.RunWithSettingsLock(ApplyCore)
+            : ApplyCore();
+        if (applied && row is not null) ConversationChanged?.Invoke(id);
+        return applied;
     }
 
     public void SoftDelete(string id, long timestampMs)
@@ -414,15 +438,21 @@ public sealed partial class ConversationRepository
 
     public void SaveThinkingMetadata(string id, string key, string value)
     {
-        using var conn = _db.Open();
-        using var tx = conn.BeginTransaction();
-        if (conn.Execute("""
-            UPDATE conversations SET cloud_revision = hex(randomblob(16)), cloud_pending = (COALESCE(cloud_pending, 0) & 3) | @thinking
-            WHERE id = @id AND provider_id = @provider AND deleted_at IS NULL
-            """, new { id, thinking = (int)CloudChanges.Thinking, provider = MolaGptProviderIds.Proxy }, tx) == 0) return;
-        SettingsRepository.WriteValue(conn, tx, key, value);
-        tx.Commit();
-        ConversationChanged?.Invoke(id);
+        var saved = _db.RunWithSettingsLock(() =>
+        {
+            using var conn = _db.Open();
+            using var tx = conn.BeginTransaction();
+            if (conn.Execute("""
+                UPDATE conversations SET cloud_revision = hex(randomblob(16)), cloud_pending = (COALESCE(cloud_pending, 0) & 3) | @thinking
+                WHERE id = @id AND provider_id = @provider AND deleted_at IS NULL
+                """, new { id, thinking = (int)CloudChanges.Thinking, provider = MolaGptProviderIds.Proxy }, tx) == 0)
+                return false;
+            SettingsRepository.WriteValue(conn, tx, key, value);
+            tx.Commit();
+            _db.UpdateCachedSettingLocked(key, value);
+            return true;
+        });
+        if (saved) ConversationChanged?.Invoke(id);
     }
 
     public bool TouchActive(string id, long timestampMs)

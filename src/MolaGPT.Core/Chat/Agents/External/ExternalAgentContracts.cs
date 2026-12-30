@@ -7,33 +7,43 @@ namespace MolaGPT.Core.Chat.Agents.External;
 public enum ExternalAgentKind
 {
     ClaudeCode,
-    Codex
+    Codex,
+    DeepSeek,
+    Antigravity
 }
+
+public sealed record ExternalAgentInfo(ExternalAgentKind Kind, string Id, string Name, string Key,
+    string Command, string InstallUrl, string Login);
+
+public sealed record ExternalAgentFeatures(bool PlanMode = true, bool AutoReview = true,
+    bool ForkFromMessage = true, bool TerminalSessions = true, bool RetryAfterFirst = true);
 
 public static class ExternalAgents
 {
     public const string ClaudeCodeProviderId = "external-agent-claude-code";
     public const string CodexProviderId = "external-agent-codex";
-
-    /// <summary>Stands for the model the agent would use by itself, until the agent has
-    /// been looked up and that model is known.</summary>
+    public const string DeepSeekProviderId = "external-agent-deepseek";
+    public const string AntigravityProviderId = "external-agent-antigravity";
     public const string DefaultModelId = "default";
 
-    public static string ProviderIdOf(ExternalAgentKind kind) =>
-        kind == ExternalAgentKind.ClaudeCode ? ClaudeCodeProviderId : CodexProviderId;
+    public static IReadOnlyList<ExternalAgentInfo> All { get; } =
+    [
+        new(ExternalAgentKind.Codex, CodexProviderId, "Codex", "codex", "codex",
+            "https://developers.openai.com/codex/cli", "在终端运行 codex login 完成登录"),
+        new(ExternalAgentKind.ClaudeCode, ClaudeCodeProviderId, "Claude Code", "claude", "claude",
+            "https://code.claude.com/docs/en/setup", "在终端运行 claude 完成登录"),
+        new(ExternalAgentKind.DeepSeek, DeepSeekProviderId, "DeepSeek Harness", "deepseek", "dsh",
+            "https://github.com/deepseek-ai/deepseek-harness", "请在 DeepSeek Harness 登录或配置 API Key"),
+        new(ExternalAgentKind.Antigravity, AntigravityProviderId, "Antigravity", "antigravity", "agy",
+            "https://antigravity.google/docs/getting-started/?tab=cli", "在终端运行 agy login 完成登录")
+    ];
 
-    public static string NameOf(ExternalAgentKind kind) =>
-        kind == ExternalAgentKind.ClaudeCode ? "Claude Code" : "Codex";
-
-    public static bool IsExternal(string? providerId) =>
-        providerId is ClaudeCodeProviderId or CodexProviderId;
-
-    public static string? NameOfProvider(string? providerId) => providerId switch
-    {
-        ClaudeCodeProviderId => NameOf(ExternalAgentKind.ClaudeCode),
-        CodexProviderId => NameOf(ExternalAgentKind.Codex),
-        _ => null
-    };
+    public static ExternalAgentInfo Info(ExternalAgentKind kind) => All.First(a => a.Kind == kind);
+    public static string ProviderIdOf(ExternalAgentKind kind) => Info(kind).Id;
+    public static string NameOf(ExternalAgentKind kind) => Info(kind).Name;
+    public static bool IsExternal(string? providerId) => All.Any(a => a.Id == providerId);
+    public static string? NameOfProvider(string? providerId) => All.FirstOrDefault(a => a.Id == providerId)?.Name;
+    public static bool IsBatch(string key) => All.Any(a => key.StartsWith(a.Key + ":", StringComparison.Ordinal));
 }
 
 // Claude Code materializes a fork only when it receives the first message.
@@ -99,7 +109,8 @@ public sealed record ExternalAgentHistoryMessage(
     string Text,
     string? Thinking,
     IReadOnlyList<ToolCallDelta> Tools,
-    DateTimeOffset? CreatedAt)
+    DateTimeOffset? CreatedAt,
+    string? AgentMessageId = null)
 {
     /// <summary>What such a thread did, its text and tool calls in the order they came.</summary>
     public static IReadOnlyList<AgentActivity> Activities(IEnumerable<ExternalAgentHistoryMessage> messages)

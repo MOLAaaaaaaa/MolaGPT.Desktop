@@ -1,3 +1,4 @@
+using DiagnosticLog = MolaGPT.Desktop.Services.DiagnosticLog;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text.Json;
@@ -17,6 +18,7 @@ internal sealed class ClaudeProcess : IAsyncDisposable
     private readonly ConcurrentDictionary<string, CancellationTokenSource> _requests = new(StringComparer.Ordinal);
     private readonly SemaphoreSlim _writing = new(1, 1);
     private readonly TaskCompletionSource _exited = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private volatile bool _stopping;
     private string _lastError = string.Empty;
 
     private ClaudeProcess(Process process, Action<JsonElement> onMessage, Func<JsonElement, CancellationToken, Task<JsonObject>> onPermission)
@@ -43,6 +45,7 @@ internal sealed class ClaudeProcess : IAsyncDisposable
         ];
         var process = Process.Start(ExternalAgentLocator.StartInfo(executable, workingDirectory, all))
             ?? throw new ExternalAgentException("无法启动 Claude Code。");
+        DiagnosticLog.Write("claude", $"started pid={process.Id}");
         var claude = new ClaudeProcess(process, onMessage, onPermission);
         _ = claude.ReadAsync();
         _ = claude.ReadErrorsAsync();
@@ -82,6 +85,7 @@ internal sealed class ClaudeProcess : IAsyncDisposable
         }
         catch (Exception ex) when (ex is IOException or ObjectDisposedException or InvalidOperationException)
         {
+            DiagnosticLog.WriteFailure("claude", "write protocol", ex);
             throw Gone();
         }
         finally { _writing.Release(); }
@@ -95,9 +99,15 @@ internal sealed class ClaudeProcess : IAsyncDisposable
     {
         try
         {
+            var invalidFrameReported = false;
             await foreach (var line in NdJsonStreamReader.ReadAsync(_process.StandardOutput.BaseStream, CancellationToken.None).ConfigureAwait(false))
             {
-                if (line.ParseError is not null) continue;
+                if (line.ParseError is not null)
+                {
+                    if (!invalidFrameReported) DiagnosticLog.Write("claude", "invalid protocol frame");
+                    invalidFrameReported = true;
+                    continue;
+                }
                 var message = line.Root;
                 switch (message.Str("type"))
                 {
@@ -121,6 +131,7 @@ internal sealed class ClaudeProcess : IAsyncDisposable
         catch (Exception ex)
         {
             // Without a reader the process is of no use, and every call would hang.
+            DiagnosticLog.WriteFailure("claude", "read protocol", ex);
             _lastError = ex.Message;
             _process.Kill(entireProcessTree: true);
         }
@@ -128,6 +139,7 @@ internal sealed class ClaudeProcess : IAsyncDisposable
         {
             // Give the last line on stderr, usually the reason, time to arrive.
             await Task.Delay(100).ConfigureAwait(false);
+            DiagnosticLog.WriteProcessEnd("claude", _process, _stopping);
             _exited.TrySetResult();
             foreach (var call in _calls.Values) call.TrySetException(Gone());
             foreach (var request in _requests.Values) await request.CancelAsync().ConfigureAwait(false);
@@ -157,6 +169,7 @@ internal sealed class ClaudeProcess : IAsyncDisposable
         }
         catch (Exception ex)
         {
+            DiagnosticLog.WriteFailure("claude", "answer request", ex);
             response = new JsonObject { ["subtype"] = "error", ["request_id"] = id, ["error"] = ex.Message };
         }
         if (_requests.TryRemove(id, out _) && IsRunning)
@@ -171,6 +184,7 @@ internal sealed class ClaudeProcess : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
+        _stopping = true;
         try { if (!_process.HasExited) _process.Kill(entireProcessTree: true); }
         catch (InvalidOperationException) { }
         await _exited.Task.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);

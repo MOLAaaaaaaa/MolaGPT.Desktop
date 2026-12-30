@@ -1,3 +1,4 @@
+using DiagnosticLog = MolaGPT.Desktop.Services.DiagnosticLog;
 using System.Diagnostics;
 using System.Security;
 using System.Text.Json;
@@ -83,13 +84,16 @@ public sealed partial class ComposerViewModel
     private bool CanDispatchTo(string source, string? provider) =>
         !_remoteSources.Contains(source) || RemoteProviderAllowed(provider);
 
+    private bool CanAccessConversation(string source, ConversationRow target) =>
+        !_remoteSources.Contains(source) || RemoteConversationAllowed(target);
+
     public void MarkRemoteInput(string id) => _remoteSources.Add(id);
 
     private bool CanRead(ConversationRow source, ConversationRow target) =>
-        CanDispatchTo(source.Id, target.ProviderId) &&
         source.Id != target.Id && target.DeletedAt is null && WorkProvider(target.ProviderId)
         && source.ProjectId == target.ProjectId
-        && (source.ProjectId is not null || target.ParentId == source.Id || source.ParentId == target.Id);
+        && (source.ProjectId is not null || target.ParentId == source.Id || source.ParentId == target.Id)
+        && CanAccessConversation(source.Id, target);
 
     private string Folder(ConversationRow row) => row.WorkDir ?? _chat.Projects?.Find(row.ProjectId)?.Path
         ?? PythonExecutionTool.GetSessionDirectory(row.Id);
@@ -114,7 +118,8 @@ public sealed partial class ComposerViewModel
             ? (_chat.ConversationId == stored.Row.Id ? _chat.RoleContext : stored.RoleContext).Agent?.ApprovalMode ?? default
             : AppApprovalMode;
         mode = AgentDispatch.Limit(mode, DispatchCeiling(stored.Row));
-        return AgentDispatch.Limit(mode, StreamFor(stored.Row.Id)?.Dispatch?.Ceiling);
+        mode = AgentDispatch.Limit(mode, StreamFor(stored.Row.Id)?.Dispatch?.Ceiling);
+        return stored.Provider is ExternalAgentProvider external ? external.Normalize(mode) : mode;
     }
 
     private ChatRequest BindDispatch(ChatRequest request, BackgroundStreamTask turn)
@@ -179,7 +184,7 @@ public sealed partial class ComposerViewModel
                 if (StreamFor(turn.ConversationId) != turn || !turn.AcceptsMessages)
                     throw new InvalidOperationException("本轮已结束。");
                 var source = WorkConversation(turn.ConversationId);
-                if (!CanDispatchTo(turn.ConversationId, source.Provider.Id))
+                if (!CanAccessConversation(turn.ConversationId, source.Row))
                     throw new InvalidOperationException("该 Agent 的远程授权已关闭。");
                 var state = (_chat.ConversationId == source.Row.Id ? _chat.RoleContext : source.RoleContext).Agent;
                 if (state?.PlanMode == true && name is "delegate_task" or "send_message" or "stop_task")
@@ -222,8 +227,7 @@ public sealed partial class ComposerViewModel
 
     private static readonly (string Agent, string Id)[] Engines =
     [
-        ("molagpt", MolaGptProviderIds.LocalTools), ("codex", ExternalAgents.CodexProviderId),
-        ("claude", ExternalAgents.ClaudeCodeProviderId)
+        ("molagpt", MolaGptProviderIds.LocalTools), .. ExternalAgents.All.Select(a => (a.Key, a.Id))
     ];
 
     private string? Unavailable(IChatProvider? provider) => provider switch
@@ -404,7 +408,7 @@ public sealed partial class ComposerViewModel
         CheckCapacity(parent);
         var engine = Required(args, "agent").ToLowerInvariant();
         var providerId = Engines.FirstOrDefault(e => e.Agent == engine).Id
-            ?? throw new InvalidOperationException("请选择 molagpt、codex 或 claude。");
+            ?? throw new InvalidOperationException("请选择可用的工作引擎。");
         var task = Required(args, "task");
         var id = CreateWebCompatibleConversationId();
         if (!CanDispatchTo(parent, providerId))
@@ -459,7 +463,7 @@ public sealed partial class ComposerViewModel
                 }
             }
             else if (isolation != "shared") throw new InvalidOperationException("isolation 只支持 shared 和 worktree。");
-            if (draft.Provider is ExternalAgentProvider) (draft.RoleContext.Agent ??= new()).ApprovalMode = EffectiveMode(source);
+            if (draft.Provider is ExternalAgentProvider targetAgent) (draft.RoleContext.Agent ??= new()).ApprovalMode = targetAgent.Normalize(EffectiveMode(source));
             draft = draft with { Row = draft.Row with { ProjectId = source.Row.ProjectId, ParentId = parent, WorkDir = dir, DispatchCeiling = EffectiveMode(source).ToString() } };
             if (!CanDispatchTo(parent, draft.Provider.Id))
                 throw new InvalidOperationException("该 Agent 的远程授权已关闭。");
@@ -474,6 +478,7 @@ public sealed partial class ComposerViewModel
         }
         catch (Exception failure)
         {
+            if (failure is not OperationCanceledException) DiagnosticLog.WriteFailure("dispatch", "create child", failure);
             if (dir != folder)
             {
                 // Only undo our fresh checkout. Never force away files written after checkout.
@@ -486,6 +491,7 @@ public sealed partial class ComposerViewModel
                 }
                 catch (Exception cleanup)
                 {
+                    DiagnosticLog.WriteFailure("dispatch", "cleanup worktree", cleanup);
                     throw new InvalidOperationException($"{failure.Message} 未能清理工作树 {dir}：{cleanup.Message}", failure);
                 }
             }
@@ -567,7 +573,7 @@ public sealed partial class ComposerViewModel
     {
         var parent = source.Row.Id;
         var id = target.Row.Id;
-        if (!CanDispatchTo(parent, target.Provider.Id))
+        if (!CanAccessConversation(parent, target.Row))
             throw new InvalidOperationException("该 Agent 的远程授权已关闭。");
         var remote = _remoteSources.Contains(parent);
         CheckCapacity(parent, id);
@@ -602,6 +608,7 @@ public sealed partial class ComposerViewModel
                 ? "shared" : "separate";
         _chat.ConversationRepo!.AddDispatch(dispatch, group, workspace, target.Row.ModelId, text, resumedFrom);
         _dispatches.Add(taskId, dispatch);
+        DiagnosticLog.Write("dispatch", $"start task={taskId} queued={queued} workspace={workspace} retry={resumedFrom is not null}");
         try
         {
             if (queued)
@@ -618,6 +625,7 @@ public sealed partial class ComposerViewModel
         }
         catch (Exception ex)
         {
+            DiagnosticLog.WriteFailure("dispatch", $"send task={dispatch.Id}", ex);
             EndDispatch(dispatch, "failed", ex.Message, cancelReport: resumedFrom is null);
             throw;
         }
@@ -646,7 +654,7 @@ public sealed partial class ComposerViewModel
         {
             var source = WorkConversation(task.ParentId);
             var target = WorkConversation(id);
-            if (next.Remote && (!RemoteProviderAllowed(source.Provider.Id) || !RemoteProviderAllowed(target.Provider.Id)))
+            if (next.Remote && (!RemoteConversationAllowed(source.Row) || !RemoteConversationAllowed(target.Row)))
                 throw new InvalidOperationException("该 Agent 的远程授权已关闭。");
             if (!CanRead(source.Row, target.Row) || source.Row.ParentId is { } parent && parent != id)
                 throw new InvalidOperationException("对话不存在或无权访问。");
@@ -661,6 +669,7 @@ public sealed partial class ComposerViewModel
         }
         catch (Exception ex)
         {
+            DiagnosticLog.WriteFailure("dispatch", $"dequeue task={task.Id}", ex);
             EndDispatch(task, "failed", ex.Message);
             ResumeDispatches(id);
             return;
@@ -716,7 +725,8 @@ public sealed partial class ComposerViewModel
 
     private object StopDispatch(StoredConversation source, string id)
     {
-        if (_dispatches.TryGetValue(id, out var task) && !CanDispatchTo(source.Row.Id, _chat.ConversationRepo!.Get(task.ChildId)?.ProviderId))
+        if (_dispatches.TryGetValue(id, out var task) && _remoteSources.Contains(source.Row.Id)
+            && (_chat.ConversationRepo!.Get(task.ChildId) is not { } child || !RemoteConversationAllowed(child)))
             throw new InvalidOperationException("该任务不可用。");
         StopDispatchTask(source.Row.Id, id);
         return new { task_id = id, stopped = true };
@@ -759,7 +769,7 @@ public sealed partial class ComposerViewModel
     private bool StopDispatches(string parent, bool remote = false)
     {
         var active = _dispatches.Values.Where(t => t.ParentId == parent).ToList();
-        if (remote && active.Any(t => !RemoteProviderAllowed(_chat.ConversationRepo!.Get(t.ChildId)?.ProviderId)))
+        if (remote && active.Any(t => _chat.ConversationRepo!.Get(t.ChildId) is not { } child || !RemoteConversationAllowed(child)))
             throw new RemoteSendRefusedException("agent_disabled", "此对话包含未授权的子任务，请在电脑上停止。");
         _wakePending.Remove(parent);
         _wakeScheduled.Remove(parent);
@@ -824,7 +834,7 @@ public sealed partial class ComposerViewModel
                 DispatchUpdated(owner);
             }
         }
-        catch (Exception ex) { Trace.TraceWarning("Late child update failed: {0}", ex.Message); }
+        catch (Exception ex) { DiagnosticLog.WriteFailure("dispatch", "late child update", ex); }
     }
 
     private void FinishDispatchTurn(BackgroundStreamTask turn, bool cancelled, bool success, string? failure)
@@ -837,6 +847,7 @@ public sealed partial class ComposerViewModel
             if (success && !cancelled && !turn.NoticeQueued)
             {
                 _chat.ConversationRepo!.MarkDispatchesDelivered(ids);
+                DiagnosticLog.Write("dispatch", $"delivered tasks={string.Join(',', ids)}");
                 _wakeRetries.Remove(id);
             }
             else if (!cancelled && turn.NoticeQueued) RetryDispatchWake(id, ids);
@@ -844,6 +855,7 @@ public sealed partial class ComposerViewModel
             {
                 _wakeRetries.Remove(id);
                 _chat.ConversationRepo!.SetReportState(ids, "blocked");
+                DiagnosticLog.Write("dispatch", $"blocked tasks={string.Join(',', ids)}");
             }
             DispatchUpdated(id);
         }
@@ -887,12 +899,14 @@ public sealed partial class ComposerViewModel
     private void EndDispatch(DispatchTask task, string status, string? failure = null, bool cancelReport = false, string? resultMessage = null)
     {
         if (!_dispatches.Remove(task.Id)) return;
+        var code = FailureCode(status, failure);
+        DiagnosticLog.Write("dispatch", $"end task={task.Id} status={status} failure={code ?? "none"}");
         if (task.Status == "queued") _dispatchQueue.RemoveAll(q => q.TaskId == task.Id);
         cancelReport |= _stopRequested.Remove(task.Id) || status == "stopped";
         var report = _chat.ConversationRepo!.UpdateDispatch(task with
         {
             Status = status, EndedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
-        }, FailureCode(status, failure), cancelReport, resultMessage: resultMessage);
+        }, code, cancelReport, resultMessage: resultMessage);
         if (!_dispatches.Values.Any(t => t.ChildId == task.ChildId && t.Status != "queued"))
         {
             _lastProgress.Remove(task.ChildId);
@@ -945,7 +959,7 @@ public sealed partial class ComposerViewModel
         return "failed";
     }
 
-    public bool ManageDispatch(string parent, string id, string action, string[]? tidyProviders = null)
+    public bool ManageDispatch(string parent, string id, string action, Func<string?, bool>? tidyAllowed = null)
     {
         if (action == "stop")
         {
@@ -972,7 +986,7 @@ public sealed partial class ComposerViewModel
         }
         if (action == "retry" && _automaticTurns.GetValueOrDefault(parent) >= 20)
             throw new InvalidOperationException("自动运行已达上限，请在主对话发消息继续。");
-        if (!_chat.ConversationRepo!.ChangeDispatch(parent, id, action, tidyProviders)) return false;
+        if (!_chat.ConversationRepo!.ChangeDispatch(parent, id, action, tidyAllowed)) return false;
         if (action == "dismiss" && _wakeRetries.TryGetValue(parent, out var retries)) retries.Remove(id);
         if (action == "retry") RestartWake(parent);
         DispatchUpdated(parent);
@@ -1039,6 +1053,7 @@ public sealed partial class ComposerViewModel
     {
         var ids = tasks.Select(t => t.Id).ToArray();
         _chat.ConversationRepo!.SetReportState(ids, "sending");
+        DiagnosticLog.Write("dispatch", $"sending tasks={string.Join(',', ids)}");
         _noticesInFlight[id] = ids;
         DispatchUpdated(id);
     }
@@ -1058,6 +1073,7 @@ public sealed partial class ComposerViewModel
         {
             var attempt = (previous?.GetValueOrDefault(task) ?? 0) + 1;
             if (attempt < WakeDelays.Length) retries[task] = attempt;
+            DiagnosticLog.Write("dispatch", $"report task={task} attempt={attempt} blocked={attempt >= WakeDelays.Length}");
         }
         _chat.ConversationRepo!.SetReportState(ids.Except(retries.Keys).ToArray(), "blocked");
         if (retries.Count == 0)
@@ -1095,11 +1111,12 @@ public sealed partial class ComposerViewModel
             if (stream is null && _automaticTurns.GetValueOrDefault(id) >= 20)
             {
                 _wakeRetries.Remove(id);
+                DiagnosticLog.Write("dispatch", $"deferred reports count={pending.Length} reason=turn-limit");
                 _chat.ConversationRepo.SetReportState(pending.Select(t => t.Id).ToArray(), "deferred");
                 return;
             }
             BeginReport(id, pending);
-            if (!CanDispatchTo(id, WorkConversation(id).Provider.Id))
+            if (!CanAccessConversation(id, WorkConversation(id).Row))
                 throw new InvalidOperationException("该 Agent 的远程授权已关闭。");
             if (stream is null)
                 StartAutomatic(id, Notice(pending));
@@ -1120,7 +1137,7 @@ public sealed partial class ComposerViewModel
                     _chat.ConversationRepo!.SetReportState(ids, "blocked");
                 }
             }
-            Trace.TraceWarning("Agent wake failed: {0}", ex.Message);
+            DiagnosticLog.WriteFailure("dispatch", "wake parent", ex);
         }
         finally { DispatchUpdated(id); }
     }

@@ -118,7 +118,7 @@ public sealed partial class SettingsViewModel
             var selected = SelectionModels.FirstOrDefault(x => x.ProviderId == _selectionProviderId && x.ModelId == _selectionModelId);
             if (selected is null && _selectionModelId is not null)
             {
-                selected = new(_selectionProviderId, _selectionModelId, $"{_selectionProviderId} / {_selectionModelId}（不可用）");
+                selected = TitleProviderModelOption.Unavailable(_selectionProviderId, _selectionModelId);
                 SelectionModels.Add(selected);
             }
             SelectedSelectionModel = selected;

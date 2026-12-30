@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using Markdig;
 using Markdig.Syntax.Inlines;
 
@@ -48,7 +49,6 @@ public static partial class MessageDocumentParser
     {
         if (string.IsNullOrEmpty(body)) return RenderDocument.Empty;
 
-        var hash = Hash(body);
         var normalized = MolaGptMarkupSplitter.NormalizeOutputSegmentMarkers(body);
 
         List<RenderBlock> blocks;
@@ -76,7 +76,7 @@ public static partial class MessageDocumentParser
             ];
         }
 
-        return new RenderDocument(hash, normalized, blocks);
+        return new RenderDocument(Hash(body), normalized, blocks) { CanAppendRaw = ReferenceEquals(body, normalized) };
     }
 
     /// <summary>
@@ -106,13 +106,24 @@ public static partial class MessageDocumentParser
         if (string.IsNullOrEmpty(body)) return RenderDocument.Empty;
         if (previous is null || previous.Blocks.Count == 0) return Parse(body, ct);
 
-        var hash = Hash(body);
-        if (hash == previous.SourceHash) return previous;
+        if (ReferenceEquals(body, previous.Source) && previous.CanAppendRaw) return previous;
+        var append = previous.CanAppendRaw && body.StartsWith(previous.Source, StringComparison.Ordinal);
+        if (append && body.Length == previous.Source.Length) return previous;
+        if (append && !body.AsSpan(Math.Max(0, previous.Source.Length - 3)).Contains("<!--", StringComparison.Ordinal))
+        {
+            var seed = Convert.ToUInt64(previous.SourceHash, 16);
+            return ParseTail(previous, body, Hash(body.AsSpan(previous.Source.Length), seed), body, ct);
+        }
 
         var normalized = MolaGptMarkupSplitter.NormalizeOutputSegmentMarkers(body);
         if (!normalized.StartsWith(previous.Source, StringComparison.Ordinal))
             return Parse(body, ct);
+        var hash = Hash(body);
+        return hash == previous.SourceHash ? previous : ParseTail(previous, body, hash, normalized, ct);
+    }
 
+    private static RenderDocument ParseTail(RenderDocument previous, string body, string hash, string normalized, CancellationToken ct)
+    {
         var cutIndex = Math.Max(0, previous.Blocks.Count - IncrementalTailBlocks);
         for (var index = 0; index < cutIndex; index++)
         {
@@ -127,10 +138,12 @@ public static partial class MessageDocumentParser
         // Several image rows can belong to one Markdown paragraph; reparse that paragraph as a unit.
         while (cutIndex > 0 && previous.Blocks[cutIndex - 1].SourceStart == cutOffset)
             cutIndex--;
-        if (cutOffset <= 0 || cutOffset > normalized.Length) return Parse(body, ct);
+        if (cutOffset < 0 || cutOffset > normalized.Length) return Parse(body, ct);
 
         try
         {
+            if (cutOffset == 0)
+                return new RenderDocument(hash, normalized, ParseCore(normalized, ct)) { CanAppendRaw = ReferenceEquals(body, normalized) };
             var reused = previous.Blocks.Take(cutIndex).ToList();
 
             // Seed the duplicate counter from the reused prefix so a block in the
@@ -139,7 +152,8 @@ public static partial class MessageDocumentParser
             var seen = new Dictionary<string, int>(StringComparer.Ordinal);
             foreach (var block in reused)
             {
-                var baseKey = block.Key.Split('#')[0];
+                var suffix = block.Key.IndexOf('#');
+                var baseKey = suffix < 0 ? block.Key : block.Key[..suffix];
                 seen[baseKey] = seen.TryGetValue(baseKey, out var n) ? n + 1 : 1;
             }
 
@@ -151,7 +165,7 @@ public static partial class MessageDocumentParser
             foreach (var block in tail)
                 reused.Add(block with { SourceStart = block.SourceStart + cutOffset });
 
-            return new RenderDocument(hash, normalized, reused);
+            return new RenderDocument(hash, normalized, reused) { CanAppendRaw = ReferenceEquals(body, normalized) };
         }
         catch (OperationCanceledException)
         {
@@ -399,6 +413,10 @@ public static partial class MessageDocumentParser
         CancellationToken ct) =>
         AppendMarkdownBlocks(segment, segmentStart, blocks, seen, ct, splitDisplayMath: true);
 
+    // Markdig keeps a pipe table in the preceding paragraph when the blank line is missing.
+    [GeneratedRegex(@"(?m)^[ ]{0,3}\|[^\r\n]+\|[ \t]*\r?\n[ ]{0,3}\|(?:[ \t]*:?-+:?[ \t]*\|){2,}[ \t]*\r?$")]
+    private static partial Regex PipeTableStart();
+
     private static void AppendMarkdownBlocks(
         string segment,
         int segmentStart,
@@ -417,6 +435,18 @@ public static partial class MessageDocumentParser
             var (start, length) = SliceSpan(node, segment);
             if (length <= 0) continue;
             var slice = segment.Substring(start, length);
+
+            // Split only a parsed paragraph, keeping the original offsets for incremental rendering.
+            if (node is MdParagraph && slice.Contains('|') && PipeTableStart().Match(slice) is { Success: true, Index: > 0 } table
+                && Markdig.Markdown.Parse(slice[table.Index..], s_pipeline).FirstOrDefault() is MdTable)
+            {
+                AppendMarkdownBlocks(slice[..table.Index], segmentStart + start, blocks, seen, ct, splitDisplayMath);
+                var end = start + length;
+                if (end < segment.Length && segment[end] == '\r') end++;
+                if (end < segment.Length && segment[end] == '\n') end++;
+                AppendMarkdownBlocks(segment[(start + table.Index)..end], segmentStart + start + table.Index, blocks, seen, ct, splitDisplayMath);
+                continue;
+            }
 
             if (node is MdParagraph imageParagraph
                 && TryAppendImages(imageParagraph, segmentStart + start, length, blocks, seen, ct))
@@ -656,6 +686,8 @@ public static partial class MessageDocumentParser
 
         if (node is MdTable)
         {
+            // Markdig starts at the first cell. Keep the opening pipe when reparsing the tail.
+            while (start > 0 && source[start - 1] != '\n') start--;
             while (end < source.Length && source[end] != '\n') end++;
             if (end < source.Length) end++;
         }
@@ -698,11 +730,9 @@ public static partial class MessageDocumentParser
 
     /// <summary>FNV-1a. Not cryptographic — this only needs to be stable, cheap
     /// and collision-resistant enough to key a list of a few thousand blocks.</summary>
-    private static string Hash(string value)
+    private static string Hash(ReadOnlySpan<char> value, ulong hash = 14695981039346656037)
     {
-        const ulong offset = 14695981039346656037;
         const ulong prime = 1099511628211;
-        var hash = offset;
         foreach (var c in value)
         {
             hash ^= c;

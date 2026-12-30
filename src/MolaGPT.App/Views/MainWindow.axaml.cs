@@ -190,6 +190,7 @@ public partial class MainWindow : MolaWindow
         _remoteWork.PropertyChanged += OnRemoteWorkPropertyChanged;
 
         PART_Header.AttachMain(_main);
+        PART_Header.RemoveWorktreeRequested += OnRemoveWorktree;
         PART_Header.ModelSelector.Click += (_, _) => PART_Composer.ShowModels(PART_Header.ModelSelector);
         PART_Transcript.Bind(TranscriptView.AllowMessageEditingProperty, new Avalonia.Data.Binding("CanEditHistory") { Source = _chat });
         PART_Transcript.Bind(TranscriptView.IsRoleChatProperty, new Avalonia.Data.Binding("IsRoleChat") { Source = _chat });
@@ -673,7 +674,7 @@ public partial class MainWindow : MolaWindow
         var canvas = open && _main.IsArtifactPreviewVisible;
         var maximized = canvas && _main.ArtifactCanvasMaximized;
         PART_ResizeGrip.IsVisible = open && !maximized;
-        PART_Transcript.SetDrawerHandlesVisible(_main.IsArtifactHandleVisible);
+        PART_Transcript.SetDrawerHandlesVisible(_main.IsArtifactHandleVisible && (_chat.HasArtifacts || _chat.HasNativeSubagents));
 
         if (!open) _userExpandedInNarrow = false;
         ApplyResponsiveSidebarCollapse(open, maximized);
@@ -806,6 +807,7 @@ public partial class MainWindow : MolaWindow
     {
         var request = ++_modeRequest;
         var target = mode == "chat" ? AppMode.Chat : AppMode.Work;
+        if (target == AppMode.Chat && _chat.IsStartupChatPending) return;
         if (_main.TrySwitchMode(target)) return;
 
         if (target == AppMode.Work)

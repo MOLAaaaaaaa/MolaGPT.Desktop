@@ -33,6 +33,11 @@
   </UserControl.Styles>
   <StackPanel>
     <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,0,0,14" IsVisible="{Binding !IsImageOptionsVisible}">
+      <StackPanel.Styles>
+        <Style Selector="Button.outline">
+          <Setter Property="CornerRadius" Value="{DynamicResource Radius.Md}" />
+        </Style>
+      </StackPanel.Styles>
       <Button Classes="outline" Click="OnCreateSlides" IsVisible="{Binding IsSlidesMenuVisible}">
         <StackPanel Classes="inlinerow">
           <TextBlock Classes="icon" Text="&#xE786;" FontSize="13" Margin="0,0,8,0" />

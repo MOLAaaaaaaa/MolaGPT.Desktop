@@ -40,16 +40,14 @@ public sealed class ExternalAgentItemViewModel : ObservableObject
     public string? Detail => Agent.Status.Availability switch
     {
         ExternalAgentAvailability.Ready => Agent.Status.ExecutablePath,
-        ExternalAgentAvailability.SignedOut => Agent.Agent == ExternalAgentKind.ClaudeCode
-            ? "在终端运行 claude 完成登录" : "在终端运行 codex login 完成登录",
+        ExternalAgentAvailability.SignedOut => ExternalAgents.Info(Agent.Agent).Login,
         ExternalAgentAvailability.Failed => Agent.Status.Error,
         _ => null
     };
     public bool HasDetail => !string.IsNullOrEmpty(Detail);
     public bool IsReady => Agent.Status.Availability == ExternalAgentAvailability.Ready;
     public bool IsNotInstalled => Agent.Status.Availability == ExternalAgentAvailability.NotInstalled;
-    public string InstallUrl => Agent.Agent == ExternalAgentKind.ClaudeCode
-        ? "https://code.claude.com/docs/en/setup" : "https://developers.openai.com/codex/cli";
+    public string InstallUrl => ExternalAgents.Info(Agent.Agent).InstallUrl;
 
     public static string Describe(ExternalAgentStatus status) => status.Availability switch
     {

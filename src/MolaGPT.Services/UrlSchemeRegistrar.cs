@@ -61,11 +61,6 @@ public static class UrlSchemeRegistrar
         }
     }
 
-    private static string GetExecutablePath()
-    {
-        // Process.MainModule.FileName resolves to the actual exe even
-        // when the entrypoint dll is loaded by dotnet.exe (Debug F5).
-        var path = Process.GetCurrentProcess().MainModule?.FileName;
-        return path ?? Environment.ProcessPath ?? string.Empty;
-    }
+    private static string GetExecutablePath() =>
+        Environment.ProcessPath ?? Process.GetCurrentProcess().MainModule?.FileName ?? string.Empty;
 }

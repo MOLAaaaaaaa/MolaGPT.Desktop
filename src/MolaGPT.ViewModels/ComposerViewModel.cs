@@ -1,3 +1,4 @@
+using DiagnosticLog = MolaGPT.Desktop.Services.DiagnosticLog;
 using System.Collections.ObjectModel;
 using System.IO;
 using System.Text;
@@ -280,6 +281,7 @@ public sealed partial class ComposerViewModel : ObservableObject
         _chat.TaskChanged += OnTaskChanged;
         InitializeDispatch(agentMcp);
         _chat.AgentMessageQueued += OnAgentMessageQueued;
+        _chat.AgentCapabilitiesChanged += RaiseAgentStateChanged;
         PendingInjections.CollectionChanged += (_, _) => OnPropertyChanged(nameof(HasPendingInjections));
         _chat.RoleOptionsRequested += ApplyRoleOptions;
         ApplyRoleOptions(true);
@@ -839,7 +841,9 @@ public sealed partial class ComposerViewModel : ObservableObject
         SubjectProvider?.Kind == ProviderKind.MolaGptProxy || SubjectModel?.SupportsToolCalling == true;
     public bool IsPythonToolVisible => CanUseByokPythonTool;
     /// <summary>The conversation's own mode on an external agent, the app's otherwise.</summary>
-    public ToolPermissionMode ApprovalMode => AgentDispatch.Limit(
+    public ToolPermissionMode ApprovalMode => SubjectProvider is ExternalAgentProvider agent
+        ? agent.Normalize(LimitedApprovalMode) : LimitedApprovalMode;
+    private ToolPermissionMode LimitedApprovalMode => AgentDispatch.Limit(
         _subject is { } stored ? stored.RoleContext.Agent?.ApprovalMode ?? AppApprovalMode : AgentState?.ApprovalMode ?? AppApprovalMode,
         _subject is { } other ? DispatchCeiling(other.Row) : _chat.DispatchLimit);
     public ToolPermissionMode AppApprovalMode => _approvalMode?.Mode ?? ApprovalModeState.Default;
@@ -871,7 +875,7 @@ public sealed partial class ComposerViewModel : ObservableObject
 
     /// <summary>Automatic review needs a review model to hand calls to. Already being
     /// in it stays selectable, so the check mark does not turn grey.</summary>
-    public bool IsAutoReviewSelectable => _chat.DispatchLimit != ToolPermissionMode.Approval
+    public bool IsAutoReviewSelectable => ActiveAgent?.Features.AutoReview != false && _chat.DispatchLimit != ToolPermissionMode.Approval
         && (!IsReviewModelMissing || IsApprovalModeAuto);
     public bool IsFullAccessSelectable => _chat.DispatchLimit is null or ToolPermissionMode.FullAccess;
 
@@ -1040,6 +1044,7 @@ public sealed partial class ComposerViewModel : ObservableObject
     public string ReasoningEffortLabel => ReasoningEffort switch
     {
         "none" => "无",
+        "off" => "关闭",
         "minimal" => "极低",
         "low" => "低",
         "medium" => "中",
@@ -1553,6 +1558,7 @@ public sealed partial class ComposerViewModel : ObservableObject
             {
                 if (chunk.PromptTrace is { } trace)
                     _chat.SetRolePromptTrace(turn.ConversationId, trace);
+                if (chunk.AgentMessageId is { } point) assistant.AgentMessageId = point;
                 if (chunk.AgentState is { } agentState)
                     _chat.ApplyAgentState(turn.ConversationId, agentState);
                 turn.HasUnsavedChanges = true;
@@ -2855,6 +2861,7 @@ public sealed partial class ComposerViewModel : ObservableObject
     /// Balance/402 → model selector.</summary>
     private static void ClassifyActionableError(MessageViewModel assistantMsg, Exception ex)
     {
+        if (ex is not ExternalAgentException) DiagnosticLog.WriteFailure("provider", "chat request", ex);
         var error = ex switch
         {
             ChatRequestException request => request.Error,
@@ -2903,7 +2910,7 @@ public sealed partial class ComposerViewModel : ObservableObject
                && (SlidesMode is null || _chat.ActiveProvider?.Kind == ProviderKind.MolaGptProxy && AllowsSlidesModel(_chat.ActiveModel))
                && (!string.IsNullOrWhiteSpace(Text) || Attachments.Count > 0 || ArtifactReferences.Count > 0)
                && (!(IsImageGenerationAvailable && IsImageGenerationMode) || !string.IsNullOrWhiteSpace(Text))
-               && (providerReady || EnsureAgentRuntimeAsync is not null)
+               && (providerReady || !_chat.IsStartupChatPending && EnsureAgentRuntimeAsync is not null)
                && (!providerReady || !HasUnsupportedImages(Attachments, _chat.ActiveProvider, _chat.ActiveModel));
     }
 
@@ -2928,7 +2935,7 @@ public sealed partial class ComposerViewModel : ObservableObject
 
     private bool CanRetry(MessageViewModel? message)
     {
-        if (!CanGenerateReply(message) || !message!.HasPreviousUser) return false;
+        if (!CanGenerateReply(message) || !message!.CanRegenerate) return false;
         if (message.RequestError is not { } error) return true;
         if (error.IsPausedWork || error.Type == "request_already_accepted"
             || error.RetryAt > DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
@@ -3316,6 +3323,9 @@ public sealed partial class ComposerViewModel : ObservableObject
             turn.Cts.Dispose();
             turn.Finish();
             FinishDispatchTurn(turn, cancelled, saved && failureMessage is null && turn.CompletedSuccessfully, failureMessage);
+            if (saved && turn.ProviderId is { } engineId
+                && _chat.Providers.GetById(engineId) is ExternalAgentProvider { Features.RetryAfterFirst: false })
+                _chat.NotifyAgentSettingsChanged(turn.ConversationId);
             var notify = saved && publishNotification && !cancelled && !turn.SettledByOtherClient
                 && !(turn.Dispatch is { Child: true, Automated: true })
                 && !_dispatches.Values.Any(t => t.ParentId == turn.ConversationId && t.DeliveredAt is null);

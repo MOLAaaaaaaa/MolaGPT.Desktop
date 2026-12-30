@@ -103,17 +103,18 @@ public sealed partial class ConversationRepository
     }
 
     // A single grouped read for sidebar rows, including persisted states after restart.
-    public Dictionary<string, string> DispatchAlerts(string? parent = null)
+    public Dictionary<string, string> DispatchAlerts(string? parent = null, Func<string?, bool>? allowed = null)
     {
         using var conn = _db.Open();
-        return conn.Query<(string Parent, int Priority)>("""
+        return conn.Query<(string Parent, int Priority)>($"""
             SELECT t.parent_id, MAX(CASE
                 WHEN t.stalled THEN 4
                 WHEN t.report_state IN ('blocked','deferred') THEN 3
                 WHEN t.status IN ('failed','interrupted','unknown') THEN 2
                 ELSE 1 END)
-            FROM agent_tasks t JOIN conversations child ON child.id=t.child_id
-            WHERE t.archived_at IS NULL AND child.deleted_at IS NULL AND (@parent IS NULL OR t.parent_id=@parent)
+            FROM agent_tasks t JOIN conversations c ON c.id=t.child_id
+            WHERE t.archived_at IS NULL AND c.deleted_at IS NULL AND (@parent IS NULL OR t.parent_id=@parent)
+              {VisibilityFilter(conn, allowed)}
               AND (t.stalled=1 OR t.report_state IN ('blocked','deferred')
                    OR t.status IN ('failed','interrupted','unknown')
                    OR (t.ended_at IS NOT NULL AND t.report_state IN ('sending','pending')))
@@ -132,13 +133,11 @@ public sealed partial class ConversationRepository
     public (bool Available, int AttentionCount) DispatchSummary(string parentId, Func<string?, bool> allowed)
     {
         using var conn = _db.Open();
-        var groups = conn.Query<(string? Provider, int Alerts)>($"""
-            SELECT c.provider_id, SUM(CASE WHEN {Attention} THEN 1 ELSE 0 END)
+        return conn.QuerySingle<(bool Available, int AttentionCount)>($"""
+            SELECT COUNT(*) > 0, COUNT(CASE WHEN {Attention} THEN 1 END)
             FROM agent_tasks t JOIN conversations c ON c.id=t.child_id
-            WHERE t.parent_id=@parentId AND c.deleted_at IS NULL
-            GROUP BY c.provider_id
-            """, new { parentId }).Where(x => allowed(x.Provider)).ToArray();
-        return (groups.Length > 0, groups.Sum(x => x.Alerts));
+            WHERE t.parent_id=@parentId AND c.deleted_at IS NULL{VisibilityFilter(conn, allowed)}
+            """, new { parentId });
     }
 
     public bool HasPendingGroup(string parentId)
@@ -166,8 +165,7 @@ public sealed partial class ConversationRepository
     {
         using var conn = _db.Open();
         // Apply visibility before LIMIT, including the inner window of recent results.
-        if (allowed != null) conn.CreateFunction("dispatch_visible", allowed);
-        var visible = allowed == null ? "" : " AND dispatch_visible(c.provider_id)";
+        var visible = VisibilityFilter(conn, allowed);
         var clause = filter switch
         {
             "active" => "AND (t.ended_at IS NULL OR t.report_state IN ('blocked','deferred','sending','pending')) ORDER BY t.rowid DESC",
@@ -193,18 +191,20 @@ public sealed partial class ConversationRepository
         }).AsList();
     }
 
-    public bool ChangeDispatch(string parentId, string id, string action, string[]? tidyProviders = null)
+    public bool ChangeDispatch(string parentId, string id, string action, Func<string?, bool>? tidyAllowed = null)
     {
         using var conn = _db.Open();
         if (action == "tidy")
-            return conn.Execute("""
+        {
+            var visible = tidyAllowed is null ? "" : $"""
+                AND child_id IN (SELECT c.id FROM conversations c WHERE c.deleted_at IS NULL{VisibilityFilter(conn, tidyAllowed)})
+                """;
+            return conn.Execute($"""
                 UPDATE agent_tasks SET archived_at=@now WHERE parent_id=@parentId AND archived_at IS NULL
                     AND ended_at IS NOT NULL AND report_state IN ('delivered','cancelled','manual')
-                    AND (@providers IS NULL OR child_id IN (
-                        SELECT id FROM conversations WHERE deleted_at IS NULL
-                            AND provider_id IN (SELECT value FROM json_each(@providers))))
-                """, new { parentId, now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
-                    providers = tidyProviders is null ? null : System.Text.Json.JsonSerializer.Serialize(tidyProviders) }) > 0;
+                    {visible}
+                """, new { parentId, now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() }) > 0;
+        }
         var change = action switch
         {
             "retry" => "SET report_state='pending' WHERE report_state IN ('blocked','deferred') AND cancelled_at IS NULL AND delivered_at IS NULL",

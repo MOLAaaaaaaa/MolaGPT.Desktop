@@ -35,6 +35,7 @@ public sealed partial class SkillsViewModel : ObservableObject
     private readonly SkillManager _manager;
     private readonly SettingsRepository? _settingsRepo;
     private readonly SettingsViewModel? _settings;
+    private bool _loaded;
     private bool _loading;
     private bool _syncingBrowserLink;
     private bool _syncingComputerUseLink;
@@ -47,22 +48,31 @@ public sealed partial class SkillsViewModel : ObservableObject
 
     public SkillsViewModel() : this(new SkillManager(), null) { }
 
-    public SkillsViewModel(SkillManager manager, SettingsRepository? settingsRepo, SettingsViewModel? settings = null)
+    public SkillsViewModel(SkillManager manager, SettingsRepository? settingsRepo, SettingsViewModel? settings = null, bool loadOnConstruct = true)
     {
         _manager = manager;
         _settingsRepo = settingsRepo;
         _settings = settings;
-        Reload();
+        if (loadOnConstruct) Reload();
         if (_settings is null) return;
         _settings.PropertyChanged += (_, e) =>
         {
+            if (!_loaded) return;
             if (e.PropertyName == nameof(SettingsViewModel.BrowserToolEnabled))
                 PullBrowserSkillFromSettings();
             else if (e.PropertyName == nameof(SettingsViewModel.ComputerUseEnabled))
                 PullComputerUseSkillFromSettings();
         };
-        PullBrowserSkillFromSettings();
-        PullComputerUseSkillFromSettings();
+        if (_loaded)
+        {
+            PullBrowserSkillFromSettings();
+            PullComputerUseSkillFromSettings();
+        }
+    }
+
+    public void EnsureLoaded()
+    {
+        if (!_loaded) Reload();
     }
 
     public string BuiltinSkillsDirectory => _manager.BuiltinSkillsDirectory;
@@ -71,10 +81,18 @@ public sealed partial class SkillsViewModel : ObservableObject
     /// <summary>Make sure the user skills folder exists before opening/importing.</summary>
     public void EnsureUserDirectoryForImport() => _manager.EnsureUserDirectory();
 
-    public bool HasEnabledSkills => Skills.Any(s => s.Enabled);
+    public bool HasEnabledSkills
+    {
+        get
+        {
+            EnsureLoaded();
+            return Skills.Any(s => s.Enabled);
+        }
+    }
 
     public void Reload()
     {
+        _loaded = true;
         _loading = true;
         try
         {
@@ -173,6 +191,7 @@ public sealed partial class SkillsViewModel : ObservableObject
         bool canRunPython = true,
         IReadOnlySet<string>? excludeSkillNames = null)
     {
+        EnsureLoaded();
         var enabled = Skills
             .Where(s => s.Enabled && (excludeSkillNames is null || !excludeSkillNames.Contains(s.Name)))
             .ToArray();

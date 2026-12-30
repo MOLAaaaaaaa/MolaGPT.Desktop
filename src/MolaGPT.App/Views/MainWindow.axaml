@@ -73,41 +73,12 @@
               CornerRadius="{DynamicResource Radius.Xxl}"
               ClipToBounds="True">
         <Grid RowDefinitions="Auto,*">
-          <Grid IsVisible="{Binding !IsImageWorkbenchVisible}" ColumnDefinitions="*,Auto,Auto" Margin="26,0">
-            <Button Grid.Column="2" Classes="ghost" Margin="8,10,0,0" Height="28" Padding="10,0"
-                    IsVisible="{Binding Chat.HasDispatches}" Command="{Binding ToggleArtifactPanelCommand}" CommandParameter="agents"
-                    Content="{Binding Chat.CollaborationTitle}" Foreground="{DynamicResource Brush.Primary.Text}" />
-            <Button Classes="ghost" Command="{Binding OpenParentCommand}" ToolTip.Tip="返回主对话"
-                    HorizontalAlignment="Left" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Center"
-                    Margin="0,10,12,0" Height="28" Padding="6,0"
-                    IsVisible="{Binding Chat.ParentConversationId, Converter={x:Static ObjectConverters.IsNotNull}}">
-              <Grid ColumnDefinitions="Auto,*" ColumnSpacing="8">
-                <TextBlock Classes="icon" Text="&#xE72B;" VerticalAlignment="Center" FontSize="12" />
-                <TextBlock Grid.Column="1" Text="{Binding Chat.ParentConversationTitle, TargetNullValue=主对话}"
-                           TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" VerticalAlignment="Center" FontSize="13" />
-              </Grid>
-            </Button>
-            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" Margin="0,10,6,0" Height="28"
-                        ToolTip.Tip="{Binding Chat.WorkDirectory}" IsVisible="{Binding Composer.SharedChildFolder}">
-              <TextBlock Classes="icon muted" Text="&#xE8B7;" FontSize="12" VerticalAlignment="Center" />
-              <TextBlock Text="共享目录" Classes="muted" FontSize="12" VerticalAlignment="Center" />
-            </StackPanel>
-            <Button Grid.Column="1" Classes="ghost" Padding="6,0" Margin="0,10,0,0" Height="28" VerticalContentAlignment="Center"
-                    ToolTip.Tip="{Binding Chat.WorkDirectory}" IsVisible="{Binding Composer.HasOwnWorktree}">
-              <StackPanel Orientation="Horizontal" Spacing="6">
-                <TextBlock Classes="icon" Text="&#xE8B7;" FontSize="12" VerticalAlignment="Center" />
-                <TextBlock Text="独立工作树" FontSize="12" VerticalAlignment="Center" />
-                <TextBlock Classes="icon" Text="&#xE712;" FontSize="12" VerticalAlignment="Center" />
-              </StackPanel>
-              <Button.Flyout>
-                <MenuFlyout><MenuItem Header="删除工作树…" Click="OnRemoveWorktree" IsEnabled="{Binding !Composer.IsSending}" /></MenuFlyout>
-              </Button.Flyout>
-            </Button>
-          </Grid>
+          <views:ChatHeader Name="PART_Header" />
           <Grid Grid.Row="1" IsVisible="{Binding !IsImageWorkbenchVisible}">
             <views:TranscriptView Name="PART_Transcript" />
             <views:SlidesHomeView Name="PART_SlidesHome" IsVisible="False" />
             <ScrollViewer Name="PART_ComposerOverlay" Classes.start="{Binding Composer.IsStartPage}"
+                          Classes.parent="{Binding Chat.HasDispatches}" Classes.child="{Binding Chat.IsChildConversation}"
                           HorizontalScrollBarVisibility="Disabled">
               <StackPanel>
                 <!-- One height for every title, so the composer stays put when the mode,
@@ -147,9 +118,8 @@
             </ScrollViewer>
           </Grid>
           <ContentControl Grid.Row="1" Name="PART_ImageWorkbenchHost"
-                          Margin="0,68,0,0"
+                          Margin="0,8,0,0"
                           IsVisible="{Binding IsImageWorkbenchVisible}" />
-          <views:ChatHeader Grid.Row="1" Name="PART_Header" VerticalAlignment="Top" />
         </Grid>
       </Border>
 
@@ -167,7 +137,7 @@
             <TextBlock Text="{Binding Chat.ArtifactCount}" Classes="handlecount" />
           </StackPanel>
         </Button>
-        <Panel IsVisible="{Binding Chat.HasSubagents}">
+        <Panel IsVisible="{Binding Chat.HasNativeSubagents}">
           <Button Name="PART_SubagentHandle" Classes="artifacthandle"
                   Classes.active="{Binding SubagentsOpen}" Classes.inactive="{Binding ArtifactsOpen}"
                   Command="{Binding ToggleArtifactPanelCommand}" CommandParameter="agents"
@@ -629,12 +599,18 @@
     <Style Selector="ScrollViewer#PART_ComposerOverlay:not(.start), ScrollViewer#PART_ComposerOverlay:not(.start) /template/ ScrollContentPresenter">
       <Setter Property="ClipToBounds" Value="False" />
     </Style>
+    <Style Selector="ScrollViewer#PART_ComposerOverlay.parent">
+      <Setter Property="MaxWidth" Value="{DynamicResource Size.Chat.ParentMaxWidth}" />
+    </Style>
+    <Style Selector="ScrollViewer#PART_ComposerOverlay.child">
+      <Setter Property="MaxWidth" Value="{DynamicResource Size.Chat.ChildMaxWidth}" />
+    </Style>
     <Style Selector="ScrollViewer#PART_ComposerOverlay.start">
       <!-- 16px of padding on each side, so the scroll bar clears the composer's border. -->
       <Setter Property="MaxWidth" Value="792" />
       <Setter Property="Padding" Value="16,0" />
       <Setter Property="VerticalAlignment" Value="Stretch" />
-      <Setter Property="Margin" Value="16,72,16,24" />
+      <Setter Property="Margin" Value="16,12,16,24" />
       <Setter Property="VerticalScrollBarVisibility" Value="Auto" />
     </Style>
     <Style Selector="Button.projecttitle">

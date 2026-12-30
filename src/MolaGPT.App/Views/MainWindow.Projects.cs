@@ -74,7 +74,7 @@ public partial class MainWindow
         if (_composer.CanChooseProject && _chat.ActiveProject == project) _chat.ActiveProjectId = null;
     }
 
-    private async void OnRemoveWorktree(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
+    private async void OnRemoveWorktree(object? sender, EventArgs e)
     {
         try
         {

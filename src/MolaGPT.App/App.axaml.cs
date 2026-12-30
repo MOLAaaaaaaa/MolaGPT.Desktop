@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Net.NetworkInformation;
 using System.Runtime.InteropServices;
+using System.Text.Json;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
@@ -28,6 +29,7 @@ using MolaGPT.Core.Chat.Tools.Browser;
 using MolaGPT.Core.Chat.Tools.ComputerUse;
 using MolaGPT.Core.Chat.Tools.Mcp;
 using MolaGPT.Core.Chat.Tools.PythonExecution;
+using MolaGPT.Core.Models;
 using MolaGPT.Core.Net;
 using MolaGPT.Core.Runtime;
 using MolaGPT.Core.Voice;
@@ -41,7 +43,99 @@ namespace MolaGPT.App;
 
 public partial class App : Application
 {
+    private sealed record PrewarmedStartup(
+        ServiceProvider Services,
+        ProviderRestoreSummary RestoredProviders,
+        Dictionary<string, string?> SavedExternalAgentModels);
+
+    private static Task<PrewarmedStartup>? _prewarmedStartup;
     private ServiceProvider? _services;
+
+    internal static void StartBackgroundPrewarm()
+    {
+        if (_prewarmedStartup is not null) return;
+        _prewarmedStartup = Task.Run(BuildStartupBundle);
+    }
+
+    private static PrewarmedStartup BuildStartupBundle()
+    {
+        var started = Stopwatch.GetTimestamp();
+        var services = AppServices.Build();
+        services.GetRequiredService<MolaGptDatabase>().EnsureSchema();
+        var schemaReady = Stopwatch.GetTimestamp();
+        services.GetRequiredService<SettingsRepository>().Preload();
+        services.GetRequiredService<CredentialStore>().Prewarm();
+        _ = services.GetRequiredService<AppProxy>();
+        services.GetRequiredService<PersonaListViewModel>().EnsureBuiltinsSeeded();
+
+        _ = services.GetRequiredService<MainViewModel>();
+        _ = services.GetRequiredService<SettingsViewModel>();
+        var auth = services.GetRequiredService<MolaGptAuthService>();
+        var providers = services.GetRequiredService<ProviderRegistry>();
+        _ = services.GetRequiredService<MolaGptProxyProvider>();
+        _ = services.GetRequiredService<MolaGptLocalToolsRegistrar>();
+        _ = services.GetRequiredService<CloudSyncService>();
+        _ = services.GetRequiredService<UpdateCheckService>();
+        _ = services.GetRequiredService<PiSidecarRuntimeManager>();
+        _ = services.GetRequiredService<AppAutoUpdateService>();
+        _ = services.GetRequiredService<NotificationCenter>();
+        _ = services.GetRequiredService<StorageService>();
+        _ = services.GetRequiredService<ServerToolActions>();
+        _ = services.GetRequiredService<SlidesEditorService>();
+        _ = services.GetRequiredService<SlidesPageRenderer>();
+        _ = services.GetRequiredService<MemoryService>();
+        _ = services.GetRequiredService<AttachmentStore>();
+        _ = services.GetRequiredService<ImageWorkbenchTasks>();
+        _ = services.GetRequiredService<PythonRuntimeSetup>();
+        _ = services.GetRequiredService<AgentRuntimeSetup>();
+        _ = services.GetRequiredService<RemoteWorkSettingsViewModel>();
+        _ = services.GetRequiredService<SponsorsService>();
+        _ = services.GetRequiredService<MembershipService>();
+        _ = services.GetRequiredService<AppPowerModeCoordinator>();
+        _ = services.GetRequiredService<ToolApprovalService>();
+        _ = services.GetRequiredService<BackgroundStreamService>();
+        _ = services.GetRequiredService<AppNotificationService>();
+        _ = services.GetRequiredService<McpClientManager>();
+        _ = services.GetRequiredService<RemoteControlHost>();
+
+        if (!string.IsNullOrEmpty(auth.CurrentJwt)
+            && !auth.IsJwtValidForUa(UserAgentProvider.FixedUa))
+        {
+            auth.Logout();
+        }
+
+        services.GetRequiredService<AccountSessionCoordinator>().Initialize();
+
+        var restored = services.GetRequiredService<ProviderRestorer>().LoadSaved();
+        if (restored.LostEverythingToRuntime)
+            DiagnosticLog.Write("provider",
+                $"{restored.RuntimeUnavailable} 个已保存的服务全部未注册：Agent 运行环境不可用。"
+                + "模型选择器的本地侧会是空的。");
+
+        var agentSettings = services.GetRequiredService<SettingsRepository>();
+        var savedAgentModels = new Dictionary<string, string?>(StringComparer.Ordinal);
+        foreach (var agent in services.GetServices<ExternalAgentProvider>())
+        {
+            var key = "external_agent_models_" + agent.Id;
+            var saved = agentSettings.Get(key);
+            if (saved is not null)
+            {
+                try { agent.RestoreModels(JsonSerializer.Deserialize<ProviderModel[]>(saved) ?? []); }
+                catch (JsonException ex) { DiagnosticLog.Write("provider", $"模型缓存读取失败：{ex.Message}"); }
+            }
+            savedAgentModels[agent.Id] = saved;
+            providers.Register(agent);
+        }
+
+        DiagnosticLog.Write("startup", $"prewarm diSchemaMs={Stopwatch.GetElapsedTime(started, schemaReady).TotalMilliseconds:F0} totalMs={Stopwatch.GetElapsedTime(started).TotalMilliseconds:F0}");
+        return new PrewarmedStartup(services, restored, savedAgentModels);
+    }
+
+    private static PrewarmedStartup TakeOrBuildStartup()
+    {
+        var task = Interlocked.Exchange(ref _prewarmedStartup, null);
+        return task is not null ? task.GetAwaiter().GetResult() : BuildStartupBundle();
+    }
     private TrayIconHost? _tray;
     private const string UpdateNotificationKey = "app-update";
     private const string CloudSyncNotificationKey = "cloud-sync";
@@ -50,6 +144,7 @@ public partial class App : Application
     private (string Path, string Sha256)? _pendingUpdateInstaller;
     private NotificationRouter? _notificationRouter;
     private Selection.SelectionAssistantService? _selectionAssistant;
+    private ComputerUseOverlay? _desktopOverlay;
     private NotificationCenter? _notifications;
     private AppPowerModeCoordinator? _powerMode;
     private readonly List<IDisposable> _windowPowerSubscriptions = [];
@@ -59,7 +154,11 @@ public partial class App : Application
     private long _lastForegroundReconcileTicks;
     private bool _refreshingCloudDetail;
     private bool _backgroundMode;
-    private bool _pendingBackgroundTrim;
+    private bool _resourceSaving;
+    private IDisposable? _inactiveCheck;
+    private IDisposable? _deepIdleCheck;
+    private IDisposable? _grammarCleanup;
+    private bool _collecting;
     private volatile bool _shuttingDown;
     private IDisposable? _backgroundCheck;
 
@@ -70,26 +169,35 @@ public partial class App : Application
     private static readonly TimeSpan BackgroundTrimCooldown = TimeSpan.FromMinutes(5);
     private static readonly TimeSpan BackgroundCollectionCooldown = TimeSpan.FromMinutes(15);
 
-    public override void Initialize() => AvaloniaXamlLoader.Load(this);
+    private UiWatchdog? _uiWatchdog;
+
+    public override void Initialize()
+    {
+        _uiWatchdog = new UiWatchdog(Dispatcher.UIThread);
+        AvaloniaXamlLoader.Load(this);
+    }
 
     public override void OnFrameworkInitializationCompleted()
     {
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
-            UrlSchemeRegistrar.EnsureRegistered();
-            _services = AppServices.Build();
-            _services.GetRequiredService<MolaGptDatabase>().EnsureSchema();
+            var waiting = Stopwatch.GetTimestamp();
+            var prewarmed = TakeOrBuildStartup();
+            DiagnosticLog.Write("startup", $"prewarm waitMs={Stopwatch.GetElapsedTime(waiting).TotalMilliseconds:F0}");
+            _services = prewarmed.Services;
+            var restored = prewarmed.RestoredProviders;
             Resources["ServerToolActions"] = _services.GetRequiredService<ServerToolActions>();
             Resources["SlidesEditorService"] = _services.GetRequiredService<SlidesEditorService>();
             CdnProxy.ConfigureProxy(_services.GetRequiredService<AppProxy>().General);
-            _services.GetRequiredService<CredentialStore>().UpgradeEncryption();
-            _services.GetRequiredService<PersonaListViewModel>().EnsureBuiltinsSeeded();
+            var credentialStore = _services.GetRequiredService<CredentialStore>();
 
             var main = _services.GetRequiredService<MainViewModel>();
             var settings = _services.GetRequiredService<SettingsViewModel>();
             var auth = _services.GetRequiredService<MolaGptAuthService>();
             var providers = _services.GetRequiredService<ProviderRegistry>();
             var proxy = _services.GetRequiredService<MolaGptProxyProvider>();
+            if (settings.IsLoggedIn && settings.ShowAccountFeatures)
+                main.Chat.PrepareStartupChat(proxy);
             var localTools = _services.GetRequiredService<MolaGptLocalToolsRegistrar>();
             var cloudSync = _services.GetRequiredService<CloudSyncService>();
             var updateCheck = _services.GetRequiredService<UpdateCheckService>();
@@ -97,16 +205,8 @@ public partial class App : Application
             var autoUpdate = _services.GetRequiredService<AppAutoUpdateService>();
             var notifications = _services.GetRequiredService<NotificationCenter>();
             var storage = _services.GetRequiredService<StorageService>();
+            var skills = _services.GetRequiredService<SkillsViewModel>();
             _notifications = notifications;
-
-            if (!string.IsNullOrEmpty(auth.CurrentJwt)
-                && !auth.IsJwtValidForUa(UserAgentProvider.FixedUa))
-            {
-                auth.Logout();
-            }
-
-            var accountSession = _services.GetRequiredService<AccountSessionCoordinator>();
-            accountSession.Initialize();
 
             ApplyTheme(settings.ThemeMode);
             settings.ThemeModeChanged += (_, mode) => ApplyTheme(mode);
@@ -117,22 +217,29 @@ public partial class App : Application
                     CornerStyles.Apply(this, settings.CornerStyle);
             };
 
-            // DiagnosticLog, not Debug.WriteLine: the previous sink was compiled out
-            // of release builds, so on the machines where rows silently vanish from
-            // the picker the reason was the one thing not written down anywhere.
-            var providerRestorer = _services.GetRequiredService<ProviderRestorer>();
-            var restored = providerRestorer.LoadSaved();
-            if (restored.LostEverythingToRuntime)
-                DiagnosticLog.Write("provider",
-                    $"{restored.RuntimeUnavailable} 个已保存的服务全部未注册：Agent 运行环境不可用。"
-                    + "模型选择器的本地侧会是空的。");
-
+            var agentSettings = _services.GetRequiredService<SettingsRepository>();
             foreach (var agent in _services.GetServices<ExternalAgentProvider>())
             {
-                providers.Register(agent);
+                var key = "external_agent_models_" + agent.Id;
+                prewarmed.SavedExternalAgentModels.TryGetValue(agent.Id, out var saved);
                 agent.ReplyStarted += reply => Dispatcher.UIThread.Post(() => main.Composer.ReceiveAgentReply(reply));
                 // Registering again tells everyone listening that its models changed.
-                agent.Changed += changed => Dispatcher.UIThread.Post(() => providers.Register(changed));
+                agent.Changed += changed =>
+                {
+                    Dispatcher.UIThread.Post(() => providers.Register(changed));
+                    if (changed.Status.Availability != ExternalAgentAvailability.Ready || _shuttingDown) return;
+                    var json = JsonSerializer.Serialize(changed.Models);
+                    if (saved == json) return;
+                    try
+                    {
+                        agentSettings.Set(key, json);
+                        saved = json;
+                    }
+                    catch (Microsoft.Data.Sqlite.SqliteException ex)
+                    {
+                        DiagnosticLog.Write("provider", $"模型缓存写入失败：{ex.Message}");
+                    }
+                };
             }
 
             main.EnsureConversationDetailAsync = cloudSync.FetchConversationToLocalAsync;
@@ -289,16 +396,11 @@ public partial class App : Application
             _powerMode = powerMode;
             desktop.MainWindow = window;
             var approvalService = _services.GetRequiredService<ToolApprovalService>();
-            var desktopOverlay = new ComputerUseOverlay(
-                uiServices.GetRequiredService<ComputerUseRuntime>(), main.Composer.StopConversation);
-            approvalService.DesktopApproved = desktopOverlay.RecordIgnoredInputTick;
             voice.SettingsRequested += window.OpenVoiceSettings;
             voice.LoginRequested += async () => await window.OpenLoginAsync(window);
             voice.SupportRequested += async () => await window.OpenMembershipAsync(window);
             SessionEvents.Attach(window, voice.SetLocked, voice.Suspend, voice.Resume);
             voice.SetVisible(true);
-            _selectionAssistant = new Selection.SelectionAssistantService(settings, providers,
-                httpClients, window, powerMode);
 
             // One router owns "banner, Windows toast, or wait" for every source.
             // The workbench counts as the current conversation while it is open,
@@ -408,26 +510,51 @@ public partial class App : Application
             // Tray close behavior may hide the main window, so shutdown stays
             // explicit and the tray host owns the final decision.
             desktop.ShutdownMode = Avalonia.Controls.ShutdownMode.OnExplicitShutdown;
-            _tray = new TrayIconHost(settings, onWake: () => powerMode.NotifyForegroundIntent("tray-restore"));
-            _tray.Attach(window);
-            _tray.SettingsRequested += (_, _) =>
+            void OnMainWindowFirstOpened(object? sender, EventArgs e)
             {
-                powerMode.NotifyForegroundIntent("tray-settings");
-                window.OpenSettings();
-            };
-            _tray.UpdateCheckRequested += (_, _) =>
-            {
-                powerMode.NotifyForegroundIntent("tray-update");
-                window.OpenAbout(checkUpdate: true);
-            };
-            _tray.AboutRequested += (_, _) =>
-            {
-                powerMode.NotifyForegroundIntent("tray-about");
-                window.OpenAbout();
-            };
+                window.Opened -= OnMainWindowFirstOpened;
+                DiagnosticLog.Write("startup", $"window opened elapsedMs={Environment.TickCount64 - Program.StartedAt} approval={settings.StartupApprovalMode}");
+                Dispatcher.UIThread.Post(() =>
+                {
+                    if (_shuttingDown) return;
+                    _tray = new TrayIconHost(settings, onWake: () => powerMode.NotifyForegroundIntent("tray-restore"));
+                    _tray.Attach(window);
+                    _tray.SettingsRequested += (_, _) =>
+                    {
+                        powerMode.NotifyForegroundIntent("tray-settings");
+                        window.OpenSettings();
+                    };
+                    _tray.UpdateCheckRequested += (_, _) =>
+                    {
+                        powerMode.NotifyForegroundIntent("tray-update");
+                        window.OpenAbout(checkUpdate: true);
+                    };
+                    _tray.AboutRequested += (_, _) =>
+                    {
+                        powerMode.NotifyForegroundIntent("tray-about");
+                        window.OpenAbout();
+                    };
+                    _selectionAssistant = new Selection.SelectionAssistantService(settings, providers,
+                        httpClients, window, powerMode);
+                    _desktopOverlay = new ComputerUseOverlay(
+                        uiServices.GetRequiredService<ComputerUseRuntime>(), main.Composer.StopConversation);
+                    approvalService.DesktopApproved = _desktopOverlay.RecordIgnoredInputTick;
+                    skills.EnsureLoaded();
+                    _ = Task.Run(() =>
+                    {
+                        UrlSchemeRegistrar.EnsureRegistered();
+                        try { credentialStore.UpgradeEncryption(); }
+                        catch (Exception ex) { DiagnosticLog.Write("creds", $"凭据迁移失败：{ex.Message}"); }
+                    });
+                }, DispatcherPriority.Background);
+            }
+            window.Opened += OnMainWindowFirstOpened;
             window.PropertyChanged += OnMainWindowPropertyChanged;
             _windowPowerSubscriptions.Add(Visual.IsVisibleProperty.Changed.AddClassHandler<Window>(
-                (_, _) => RefreshWindowPowerState(desktop, "window-visible")));
+                (changed, _) =>
+                {
+                    if (changed is not Selection.SelectionToolbarWindow) RefreshWindowPowerState(desktop, "window-visible");
+                }));
             _windowPowerSubscriptions.Add(Window.WindowStateProperty.Changed.AddClassHandler<Window>(
                 (_, _) => RefreshWindowPowerState(desktop, "window-state")));
             var maintenanceLifetime = new CancellationTokenSource();
@@ -435,6 +562,8 @@ public partial class App : Application
             _windowPowerSubscriptions.Add(WindowBase.IsActiveProperty.Changed.AddClassHandler<Window>(
                 (activeWindow, e) =>
                 {
+                    if (activeWindow is Selection.SelectionToolbarWindow) return;
+                    UpdateInactiveState(desktop);
                     if (e.GetNewValue<bool>() && IsVisibleUnminimized(activeWindow))
                     {
                         powerMode.NotifyForegroundIntent("window-activated");
@@ -443,6 +572,7 @@ public partial class App : Application
                     }
                 }));
             powerMode.EnteredBackgroundIdle += OnPowerModeEnteredBackgroundIdle;
+            if (_uiWatchdog is not null) powerMode.DeepIdleChanged += _uiWatchdog.SetDeepIdle;
             RefreshWindowPowerState(desktop, "startup");
 
             SingleInstanceHost.Attach(deepLink => Dispatcher.UIThread.Post(() =>
@@ -500,16 +630,19 @@ public partial class App : Application
                 DispatcherPriority.Background);
             _ = RunUpdateCheckAsync(main, updateCheck, notifications);
             foreach (var agent in _services.GetServices<ExternalAgentProvider>())
-                _ = agent.RefreshAsync(maintenanceToken);
+                _ = ProbeAfterStartupAsync(agent, maintenanceToken);
             _ = RunAgentRuntimeUpdateAfterStorageAsync(piSidecar, startupStorage,
                 () => agentRuntime.OfferInstall(window.OpenProviderSettings), maintenanceToken);
 
             desktop.ShutdownRequested += (_, _) =>
             {
+                if (_uiWatchdog is not null) powerMode.DeepIdleChanged -= _uiWatchdog.SetDeepIdle;
+                _uiWatchdog?.Dispose();
                 if (_shuttingDown) return;
                 _shuttingDown = true;
                 approvalService.DesktopApproved = null;
-                desktopOverlay.Dispose();
+                _desktopOverlay?.Dispose();
+                _desktopOverlay = null;
                 voice.Suspend();
                 remoteWorkSettings.EnabledChanged -= SyncRemoteWork;
                 settings.PropertyChanged -= OnRemoteAccountChanged;
@@ -518,6 +651,11 @@ public partial class App : Application
                 remoteWork.Paired -= OnRemotePaired;
                 remoteLifetime.Cancel();
                 maintenanceLifetime.Cancel();
+                _inactiveCheck?.Dispose();
+                _backgroundCheck?.Dispose();
+                _deepIdleCheck?.Dispose();
+                _grammarCleanup?.Dispose();
+                window.Opened -= OnMainWindowFirstOpened;
                 window.PropertyChanged -= OnMainWindowPropertyChanged;
                 window.ReleaseCachedViewsForShutdown();
                 if (_powerMode is { } pm) pm.EnteredBackgroundIdle -= OnPowerModeEnteredBackgroundIdle;
@@ -540,7 +678,6 @@ public partial class App : Application
                     }
                     catch { }
                 }
-                _backgroundCheck?.Dispose();
                 cloudSync.StopPeriodicSync();
                 _notificationRouter?.Dispose();
                 _tray?.Dispose();
@@ -571,6 +708,25 @@ public partial class App : Application
         }
 
         base.OnFrameworkInitializationCompleted();
+    }
+
+    private static async Task ProbeAfterStartupAsync(ExternalAgentProvider agent, CancellationToken ct)
+    {
+        try
+        {
+            // Stagger the CLI launches after first paint. A manual refresh may already have finished.
+            var delay = agent.Agent switch
+            {
+                ExternalAgentKind.Codex => 2,
+                ExternalAgentKind.ClaudeCode => 5,
+                ExternalAgentKind.DeepSeek => 8,
+                _ => 11
+            };
+            await Task.Delay(TimeSpan.FromSeconds(delay), ct).ConfigureAwait(false);
+            if (agent.Status.Availability == ExternalAgentAvailability.Unknown)
+                await agent.RefreshAsync(ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
     }
 
     private static async Task RunIdleJitWarmupAsync(CancellationToken ct)
@@ -639,9 +795,11 @@ public partial class App : Application
         try
         {
             await proxy.RefreshModelsAsync();
+            DiagnosticLog.Write("startup", $"chat models={proxy.Models.Count}");
         }
-        catch
+        catch (Exception ex)
         {
+            DiagnosticLog.WriteFailure("startup", "refresh chat models", ex);
             // Keep the stored account available while offline. The next login or
             // account action can refresh the model list when the network returns.
         }
@@ -651,7 +809,7 @@ public partial class App : Application
         // Work disappearing from the picker used to leave nothing behind at all.
         // Still non-fatal — Chat must come up either way — but it is written down.
         try { await localTools.RefreshAsync(); }
-        catch (Exception ex) { DiagnosticLog.Write("pi-work", "启动时刷新 Work 失败：" + ex.Message); }
+        catch (Exception ex) { DiagnosticLog.WriteFailure("pi-work", "refresh startup models", ex); }
 
         if (session.Generation == auth.SessionGeneration)
             window.CompleteAccountLogin();
@@ -1161,94 +1319,162 @@ public partial class App : Application
         var hasVisible = false;
         foreach (var window in desktop.Windows)
         {
-            if (!IsVisibleUnminimized(window)) continue;
+            if (window is Selection.SelectionToolbarWindow || !IsVisibleUnminimized(window)) continue;
             if (ReferenceEquals(window, desktop.MainWindow) && _backgroundMode && !window.IsActive) continue;
             hasVisible = true;
             break;
         }
+        _uiWatchdog?.SetVisible(hasVisible);
         _powerMode?.SetHasVisibleWindow(hasVisible, reason);
+    }
+
+    private void UpdateInactiveState(IClassicDesktopStyleApplicationLifetime desktop)
+    {
+        _inactiveCheck?.Dispose();
+        _inactiveCheck = null;
+        if (_shuttingDown || _backgroundMode) return;
+        if (desktop.Windows.Any(w => w is not Selection.SelectionToolbarWindow && w.IsActive))
+        {
+            SetResourceSaving(false);
+            return;
+        }
+        _inactiveCheck = DispatcherTimer.RunOnce(() =>
+        {
+            if (_backgroundMode || _shuttingDown) return;
+            if (_powerMode is { HasActiveWork: true })
+            {
+                UpdateInactiveState(desktop);
+                return;
+            }
+            SetResourceSaving(true);
+            CodeHighlighter.TrimForBackground();
+            ImageSourceLoader.TrimForBackground();
+        }, TimeSpan.FromMinutes(5));
+    }
+
+    private void SetResourceSaving(bool enabled)
+    {
+        if (_services is null || _resourceSaving == enabled) return;
+        _resourceSaving = enabled;
+        _services.GetRequiredService<PiRuntime>().SetBackgroundMode(enabled);
+        _services.GetRequiredService<CloudSyncService>().SetWindowInactive(enabled);
+        foreach (var agent in _services.GetServices<ExternalAgentProvider>())
+            agent.SetBackgroundMode(enabled);
     }
 
     private void EnterBackground()
     {
+        _inactiveCheck?.Dispose();
         _services?.GetService<MainViewModel>()?.Composer.Voice?.SetVisible(false);
-        _services?.GetRequiredService<PiRuntime>().SetBackgroundMode(true);
+        SetResourceSaving(true);
         _services?.GetRequiredService<CloudSyncService>().SetBackgroundMode(true);
-
-        _pendingBackgroundTrim = true;
-        if (_powerMode is null)
-        {
-            TryExecuteBackgroundTrim(expectedIdleGeneration: null);
-            return;
-        }
-        if (_powerMode.IsIdleAtGeneration(out var idleGen))
-        {
-            TryExecuteBackgroundTrim(idleGen);
-        }
+        if (_powerMode is { } power && power.IsIdleAtGeneration(out var generation))
+            TryExecuteBackgroundTrim(generation);
     }
 
-    private void OnPowerModeEnteredBackgroundIdle(long idleGeneration)
+    private void OnPowerModeEnteredBackgroundIdle(long idleGeneration) =>
+        Dispatcher.UIThread.Post(() => TryExecuteBackgroundTrim(idleGeneration));
+
+    private void TryExecuteBackgroundTrim(long generation)
     {
-        Dispatcher.UIThread.Post(() =>
+        if (_shuttingDown || !_backgroundMode || _services is null || _powerMode is not { } power
+            || !power.MatchesIdleGeneration(generation)) return;
+
+        _ = _services.GetRequiredService<ComputerUseRuntime>().TrimIdleAsync(background: true);
+        _services.GetRequiredService<McpClientManager>().TrimIdle();
+        _deepIdleCheck?.Dispose();
+        _deepIdleCheck = DispatcherTimer.RunOnce(() =>
         {
-            if (!_backgroundMode || !_pendingBackgroundTrim) return;
-            if (_powerMode is null || !_powerMode.MatchesIdleGeneration(idleGeneration)) return;
-            TryExecuteBackgroundTrim(idleGeneration);
-        });
-    }
-
-    private void TryExecuteBackgroundTrim(long? expectedIdleGeneration)
-    {
-        if (!_pendingBackgroundTrim) return;
-        if (_powerMode is { HasActiveWork: true }) return;
-        if (expectedIdleGeneration is { } gen && _powerMode is not null && !_powerMode.MatchesIdleGeneration(gen)) return;
-
-        _pendingBackgroundTrim = false;
+            if (_backgroundMode && !_shuttingDown && !_collecting && power.MatchesIdleGeneration(generation))
+                _ = Task.Run(() => power.EnterDeepIdle(generation));
+        }, TimeSpan.FromMinutes(2));
+        _grammarCleanup?.Dispose();
+        _grammarCleanup = DispatcherTimer.RunOnce(() =>
+        {
+            if (_backgroundMode && !_shuttingDown && power.MatchesIdleGeneration(generation)
+                && CodeHighlighter.TrimForBackground(deep: true))
+                _ = CollectDeepGrammarReleaseAsync(power, generation);
+        }, TimeSpan.FromMinutes(15));
 
         var now = Stopwatch.GetTimestamp();
-        if (_lastBackgroundTrim is not { } lastTrim || Stopwatch.GetElapsedTime(lastTrim, now) >= BackgroundTrimCooldown)
-        {
-            _lastBackgroundTrim = now;
-            CodeHighlighter.TrimForBackground();
-            ImageSourceLoader.TrimForBackground();
-            if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime { MainWindow: MainWindow mainWindow })
-                mainWindow.TrimCachedViewsForBackground();
-            _ = TrimGraphicsForBackgroundAsync();
-        }
-
-        // 每次进入后台只检查一次。分配量从上次主动回收开始累计，
-        // 闲置空间取最近一次 GC 的快照，普通缓存清理交给自然 GC。
-        if (_lastBackgroundCollection is { } last && Stopwatch.GetElapsedTime(last, now) < BackgroundCollectionCooldown)
+        if (_collecting || _lastBackgroundTrim is { } last && Stopwatch.GetElapsedTime(last, now) < BackgroundTrimCooldown)
             return;
-        const long MiB = 1024 * 1024;
-        var allocated = GC.GetTotalAllocatedBytes();
-        if (allocated - _allocatedAtLastCollection < 64 * MiB) return;
-        var info = GC.GetGCMemoryInfo();
-        if (info.TotalCommittedBytes - (info.HeapSizeBytes - info.FragmentedBytes) < 24 * MiB) return;
-
-        _lastBackgroundCollection = now;
-        _allocatedAtLastCollection = allocated;
-        var powerMode = _powerMode;
-        _ = Task.Run(() =>
-        {
-            if (_shuttingDown || System.Runtime.GCSettings.LatencyMode == System.Runtime.GCLatencyMode.NoGCRegion) return;
-            if (powerMode is not null)
-            {
-                if (expectedIdleGeneration is { } idleGen)
-                {
-                    if (!powerMode.MatchesIdleGeneration(idleGen)) return;
-                }
-                else if (powerMode.HasActiveWork)
-                {
-                    return;
-                }
-            }
-            GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive,
-                blocking: true, compacting: true);
-        });
+        CodeHighlighter.TrimForBackground();
+        ImageSourceLoader.TrimForBackground();
+        if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime { MainWindow: MainWindow mainWindow })
+            mainWindow.TrimCachedViewsForBackground();
+        _ = CollectBackgroundAsync(power, generation, _services.GetRequiredService<MolaGptDatabase>(),
+            _services.GetRequiredService<SlidesPageRenderer>());
     }
 
-    private async Task TrimGraphicsForBackgroundAsync()
+    private async Task CollectBackgroundAsync(AppPowerModeCoordinator power, long generation,
+        MolaGptDatabase database, SlidesPageRenderer slides)
+    {
+        _collecting = true;
+        try
+        {
+            var before = GC.GetTotalMemory(false);
+            var collected = await Task.Run(() =>
+            {
+                if (_shuttingDown || !power.MatchesIdleGeneration(generation)) return false;
+                slides.TrimForBackground();
+                ImageSourceLoader.EvictRemoteBytes();
+                database.TrimIdleConnections();
+                // The last GC snapshot cannot see objects we just unrooted.
+                if (_lastBackgroundCollection is { } last && Stopwatch.GetElapsedTime(last) < BackgroundCollectionCooldown)
+                    return false;
+                if (GC.GetTotalAllocatedBytes() - _allocatedAtLastCollection < 64L * 1024 * 1024) return false;
+                if (_shuttingDown || !power.MatchesIdleGeneration(generation)
+                    || System.Runtime.GCSettings.LatencyMode == System.Runtime.GCLatencyMode.NoGCRegion) return false;
+                GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+                GC.WaitForPendingFinalizers();
+                return true;
+            });
+            if (power.MatchesIdleGeneration(generation)) _lastBackgroundTrim = Stopwatch.GetTimestamp();
+            if (collected)
+            {
+                DiagnosticLog.Write("performance", $"background gc managedBefore={before} managedAfter={GC.GetTotalMemory(false)}");
+                _lastBackgroundCollection = Stopwatch.GetTimestamp();
+                _allocatedAtLastCollection = GC.GetTotalAllocatedBytes();
+            }
+            if (!_shuttingDown && power.MatchesIdleGeneration(generation))
+                await TrimGraphicsForBackgroundAsync(generation);
+        }
+        catch (Exception ex) { DiagnosticLog.Write("app", $"background trim: {ex.Message}"); }
+        finally { _collecting = false; }
+    }
+
+    private async Task CollectDeepGrammarReleaseAsync(AppPowerModeCoordinator power, long generation)
+    {
+        try
+        {
+            await Task.Delay(TimeSpan.FromSeconds(1));
+            if (_shuttingDown || !_backgroundMode || _collecting || !power.MatchesIdleGeneration(generation)) return;
+            _collecting = true;
+            try
+            {
+                var collected = await Task.Run(() =>
+                {
+                    if (_shuttingDown || !power.MatchesIdleGeneration(generation)
+                        || System.Runtime.GCSettings.LatencyMode == System.Runtime.GCLatencyMode.NoGCRegion)
+                        return false;
+                    GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+                    GC.WaitForPendingFinalizers();
+                    power.EnterDeepIdle(generation, forceWorkingSetTrim: true);
+                    return true;
+                });
+                if (collected)
+                {
+                    _lastBackgroundCollection = Stopwatch.GetTimestamp();
+                    _allocatedAtLastCollection = GC.GetTotalAllocatedBytes();
+                }
+            }
+            finally { _collecting = false; }
+        }
+        catch (Exception ex) { DiagnosticLog.Write("app", $"deep grammar trim: {ex.Message}"); }
+    }
+
+    private async Task TrimGraphicsForBackgroundAsync(long generation)
     {
         try
         {
@@ -1256,7 +1482,7 @@ public partial class App : Application
             if (compositor is null) return;
             var feature = await compositor.TryGetRenderInterfaceFeature(
                 typeof(IOpenGlTextureSharingRenderInterfaceContextFeature));
-            if (!_backgroundMode || feature is not IPlatformGraphicsContext graphics) return;
+            if (!_backgroundMode || _powerMode?.MatchesIdleGeneration(generation) != true || feature is not IPlatformGraphicsContext graphics) return;
 
             using var current = graphics.EnsureCurrent();
             using var process = Process.GetCurrentProcess();
@@ -1325,8 +1551,10 @@ public partial class App : Application
     private void ExitBackground()
     {
         _services?.GetService<MainViewModel>()?.Composer.Voice?.SetVisible(true);
-        _pendingBackgroundTrim = false;
-        _services?.GetRequiredService<PiRuntime>().SetBackgroundMode(false);
+        _deepIdleCheck?.Dispose();
+        _grammarCleanup?.Dispose();
+        SetResourceSaving(false);
+        if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop) UpdateInactiveState(desktop);
         _services?.GetRequiredService<CloudSyncService>().SetBackgroundMode(false);
         var main = _services?.GetService<MainViewModel>();
         if (main is not null)
@@ -1341,11 +1569,14 @@ public partial class App : Application
         window.Activate();
     }
 
-    private void ApplyTheme(ThemeMode mode) =>
+    private void ApplyTheme(ThemeMode mode)
+    {
+        DiagnosticLog.Write("rendering", $"theme={mode}");
         RequestedThemeVariant = mode switch
         {
             ThemeMode.Light => ThemeVariant.Light,
             ThemeMode.Dark => ThemeVariant.Dark,
             _ => ThemeVariant.Default
         };
+    }
 }

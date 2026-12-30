@@ -433,16 +433,12 @@
       <!-- Row 3: textarea. ComposerTextBox — MinHeight 56, MaxHeight 240,
            Padding 6,4, Font.Cjk at Font.Size.BodyLg. -->
       <Panel Grid.Row="3" Grid.ColumnSpan="2">
-      <TextBox Name="PART_Input"
+      <TextBox Name="PART_Input" Classes="composerinput"
                Text="{Binding Text, Mode=TwoWay}"
                PlaceholderText="{Binding ComposerPlaceholder}"
                AcceptsReturn="True"
                TextWrapping="Wrap"
                Classes.start="{Binding IsStartPage}"
-               MaxHeight="240"
-               Padding="6,4"
-               FontFamily="{DynamicResource Font.Cjk}"
-               FontSize="{DynamicResource Font.Size.BodyLg}"
                ScrollViewer.VerticalScrollBarVisibility="Auto"
                ScrollViewer.HorizontalScrollBarVisibility="Disabled" />
       <!-- Voice transcript in place of the input box, frozen at its height while a take runs. -->
@@ -675,7 +671,7 @@
 
         <ToggleButton Name="PART_Plan" Classes="toolchip"
                       IsChecked="{Binding IsPlanMode, Mode=TwoWay}"
-                      IsVisible="{Binding Chat.IsExternalAgent}"
+                      IsVisible="{Binding PlanAvailable}"
                       ToolTip.Tip="先提交计划，批准后执行">
           <StackPanel Classes="inlinerow" Orientation="Horizontal">
             <TextBlock Classes="icon" Text="&#xE9D5;" FontSize="12" VerticalAlignment="Center" />
@@ -1232,20 +1228,17 @@
     <Style Selector="views|WorkEnginePicker.compact Button.engine">
       <Setter Property="Padding" Value="4,0" />
     </Style>
-    <Style Selector="TextBox#PART_Input">
-      <Setter Property="MinHeight" Value="56" />
-    </Style>
     <Style Selector="TextBox#PART_Input.start">
       <Setter Property="MinHeight" Value="86" />
     </Style>
-    <Style Selector="Button.engine.mola, Button.engine.codex, Button.engine.claude">
+    <Style Selector="Button.engine.mola, Button.engine.codex, Button.engine.claude, Button.engine.deepseek, Button.engine.antigravity">
       <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Primary}" />
     </Style>
     <Style Selector="Button.engine.mola /template/ Border#PART_Root">
       <Setter Property="Background" Value="{DynamicResource Brush.Segment.Active}" />
       <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
     </Style>
-    <Style Selector="Button.engine.codex /template/ Border#PART_Root">
+    <Style Selector="Button.engine.codex /template/ Border#PART_Root, Button.engine.deepseek /template/ Border#PART_Root, Button.engine.antigravity /template/ Border#PART_Root">
       <Setter Property="Background" Value="#167581FF" />
       <Setter Property="BorderBrush" Value="#387884F5" />
     </Style>
@@ -1299,31 +1292,6 @@
     </Style>
     <Style Selector="Border.reviewerline.missing TextBlock">
       <Setter Property="Foreground" Value="{DynamicResource Brush.Warning.Foreground}" />
-    </Style>
-    <Style Selector="Border.composer">
-      <Setter Property="Background" Value="{DynamicResource Brush.Composer.Background}" />
-      <Setter Property="BorderBrush" Value="{DynamicResource Brush.Composer.Border}" />
-      <Setter Property="BorderThickness" Value="{DynamicResource Thickness.Composer.Border}" />
-      <Setter Property="BoxShadow" Value="{DynamicResource Shadow.Composer}" />
-      <Setter Property="CornerRadius" Value="{DynamicResource Radius.Xl}" />
-      <Setter Property="Padding" Value="14,10" />
-      <Setter Property="Transitions">
-        <Transitions>
-          <BrushTransition Property="BorderBrush" Duration="0:0:0.14" />
-        </Transitions>
-      </Setter>
-    </Style>
-    <!-- "brand-tinted border while typing, so the active input surface reads at
-         a glance" — the original's IsKeyboardFocusWithin trigger. -->
-    <Style Selector="Border.composer:focus-within">
-      <Setter Property="BorderBrush" Value="{DynamicResource Brush.Composer.Focus}" />
-    </Style>
-
-    <Style Selector="Button.send TextBlock.icon">
-      <Setter Property="Foreground" Value="{DynamicResource Brush.Text.OnPrimary}" />
-    </Style>
-    <Style Selector="Button.send:disabled TextBlock.icon">
-      <Setter Property="Foreground" Value="{DynamicResource Brush.Composer.DisabledIcon}" />
     </Style>
 
     <Style Selector="Border.attachstrip">

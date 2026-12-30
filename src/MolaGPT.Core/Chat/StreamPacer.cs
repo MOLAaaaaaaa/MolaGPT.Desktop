@@ -44,7 +44,7 @@ public sealed class StreamPacer
 {
     /// <summary>Frame interval the caller should tick at. Actual elapsed time is
     /// measured and passed in, so a missed tick is caught up rather than lost.</summary>
-    public static readonly TimeSpan FrameInterval = TimeSpan.FromMilliseconds(16);
+    public static readonly TimeSpan FrameInterval = TimeSpan.FromMilliseconds(33);
 
     /// <summary>Denominator floor for the sustained-rate estimate, bounding the
     /// cold-start spike where a first burst would otherwise divide by ~0.</summary>
@@ -413,7 +413,7 @@ public sealed class StreamPacer
     ///
     /// A <see cref="System.Text.StringBuilder"/> cannot hand out the span the
     /// grapheme walk needs, and re-materialising one per frame would allocate
-    /// the whole backlog sixty times a second.
+    /// the whole backlog on every frame.
     /// </summary>
     private sealed class CharQueue
     {

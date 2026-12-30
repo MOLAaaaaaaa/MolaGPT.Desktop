@@ -165,7 +165,7 @@ public sealed class ModelSelectorRow
     /// Work and BYOK are one place here, since only the wallet differs.</summary>
     public static string SideLabel(AppMode mode) => SideLabel(mode == AppMode.Chat);
 
-    private static string SideLabel(bool chatSide) => chatSide ? "MolaGPT 网页版对话" : "MolaGPT 本地对话";
+    private static string SideLabel(bool chatSide) => chatSide ? "MolaGPT Chat" : "MolaGPT Work";
 
     private static void AddSection(
         ICollection<ModelSelectorRow> rows,
@@ -180,17 +180,16 @@ public sealed class ModelSelectorRow
 
         foreach (var provider in providers)
         {
-            var providerMatches = Matches(query, provider.DisplayName, provider.Id);
+            var providerMatches = Matches(query, provider.DisplayName, provider.Id,
+                mode == AppMode.Byok ? null : SideLabel(mode));
             var models = provider.Models
                 .Where(model => providerMatches || Matches(query, model.DisplayName, model.Id))
                 .ToList();
             if (models.Count == 0) continue;
 
-            if (mode == AppMode.Byok)
-                rows.Add(ForHeader(provider.DisplayName));
-            else if (!addedHeader)
+            if (mode == AppMode.Byok || !addedHeader)
             {
-                rows.Add(ForHeader(mode == AppMode.Chat ? "MolaGPT Chat" : "MolaGPT"));
+                rows.Add(ForHeader(provider.DisplayName));
                 addedHeader = true;
             }
 

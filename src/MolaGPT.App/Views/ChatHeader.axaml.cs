@@ -16,6 +16,7 @@ public partial class ChatHeader : UserControl
     public ChatHeader()
     {
         InitializeComponent();
+        SizeChanged += (_, e) => Classes.Set("compact", e.NewSize.Width < 720);
         _workbenchTabThumb = new SlidingSegmentThumb(
             PART_WorkbenchTabThumb,
             () => PART_WorkbenchCurrentTab.Classes.Contains("active") ? PART_WorkbenchCurrentTab
@@ -44,6 +45,10 @@ public partial class ChatHeader : UserControl
     }
 
     internal Button ModelSelector => PART_ModelSelector;
+
+    public event EventHandler? RemoveWorktreeRequested;
+    private void OnRemoveWorktree(object? sender, Avalonia.Interactivity.RoutedEventArgs e) =>
+        RemoveWorktreeRequested?.Invoke(this, EventArgs.Empty);
 
     public event EventHandler? ExpandSidebarRequested;
 

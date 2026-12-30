@@ -81,7 +81,7 @@ public sealed class ProviderRegistry
         // An external agent lists its models only once it has been looked up, and a
         // conversation may keep one that is no longer listed; the agent decides.
         if (model is null && provider.Kind == ProviderKind.ExternalAgent)
-            model = modelId == ExternalAgents.DefaultModelId ? provider.Models[0] : new ProviderModel(modelId, modelId, SupportsVision: true);
+            model = modelId == ExternalAgents.DefaultModelId ? provider.Models[0] : new ProviderModel(modelId, modelId, SupportsVision: provider.Models[0].SupportsVision);
         return model is null ? null : (provider, model);
     }
 }

@@ -131,8 +131,7 @@ public sealed partial class RemoteWorkSettingsViewModel : ObservableObject, IDis
     partial void OnShowAllPhonesChanged(bool value) => RefreshPhones();
 
     private void ApplyAgentAccess() => _host.SetAgentAccess(
-        Agents.Any(row => row.Id == ExternalAgents.CodexProviderId && row.Allowed),
-        Agents.Any(row => row.Id == ExternalAgents.ClaudeCodeProviderId && row.Allowed));
+        Agents.Where(row => row.Allowed).Select(row => row.Id));
 
     public void SetAgentAccess(RemoteAgentRow row, bool allow)
     {

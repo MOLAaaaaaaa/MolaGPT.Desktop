@@ -63,6 +63,8 @@ public sealed class UserMessageRow : TranscriptRow
 public sealed class TaskNoticeRow : TranscriptRow
 {
     public TaskNoticeRow(MessageViewModel message) : base(message, message.RowKey() + ":task") { }
+
+    public string Time => Message.Timestamp.ToLocalTime().ToString("HH:mm");
 }
 
 /// <summary>Assistant avatar plus model name — row 0 of the AssistantGrid.</summary>
@@ -119,8 +121,8 @@ public sealed class ProseRow : TranscriptRow, INotifyPropertyChanged
     private RenderBlock _block;
 
     public ProseRow(MessageViewModel message, RenderBlock block, int segment)
-        : base(message, block is TableBlock or CodeBlock
-            ? $"{message.RowKey()}:{segment}:{(block is TableBlock ? "table" : "code")}:{block.SourceStart}"
+        : base(message, block is ParagraphBlock or TableBlock or CodeBlock
+            ? $"{message.RowKey()}:{segment}:{block.GetType().Name}:{block.SourceStart}"
             : $"{message.RowKey()}:{segment}:{block.Key}")
         => _block = block;
 
@@ -135,12 +137,11 @@ public sealed class ProseRow : TranscriptRow, INotifyPropertyChanged
         }
     }
 
-    /// <summary>A carried table or fence row takes the grown block. Other blocks
-    /// are keyed by content, so a carried one already shows what it should.
-    /// Returns whether the row now shows something different.</summary>
+    /// <summary>Position-keyed rows keep their container as the block grows.</summary>
     public bool Refresh(RenderBlock block)
     {
-        if (block is not (TableBlock or CodeBlock) || ReferenceEquals(block, _block)) return false;
+        if (block is not (ParagraphBlock or TableBlock or CodeBlock) || ReferenceEquals(block, _block)) return false;
+        if (block is ParagraphBlock && block == _block) return false;
         Block = block;
         return true;
     }

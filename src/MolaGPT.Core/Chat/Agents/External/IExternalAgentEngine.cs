@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using MolaGPT.Core.Chat.Tools;
 using MolaGPT.Core.Models;
 
@@ -6,6 +7,21 @@ namespace MolaGPT.Core.Chat.Agents.External;
 /// <summary>One agent program, driven over its own protocol.</summary>
 internal interface IExternalAgentEngine : IAsyncDisposable
 {
+    ExternalAgentFeatures Features => new();
+    void AttachReplies(Action<ExternalAgentRun, Func<CancellationToken, Task>> start) { }
+    Task StopBackgroundAsync(string conversationId, string taskId) => Task.CompletedTask;
+    Task<IReadOnlyList<JsonObject>> ListChildrenAsync(string parentId, string folder, CancellationToken ct) =>
+        Task.FromResult<IReadOnlyList<JsonObject>>([]);
+    Task<(IReadOnlyList<ExternalAgentHistoryMessage> Messages, string? Status)> ReadChildAsync(
+        string parentId, string folder, string id, CancellationToken ct) =>
+        Task.FromResult<(IReadOnlyList<ExternalAgentHistoryMessage>, string?)>(([], null));
+    Task<IReadOnlyList<ExternalAgentProject>> ListProjectsAsync(CancellationToken ct) =>
+        Task.FromResult<IReadOnlyList<ExternalAgentProject>>([]);
+    Task<(string? SessionId, ClaudeFork? PendingFork)> ForkAsync(string folder, string sessionId,
+        ClaudeFork? pending, IReadOnlyList<string> prompts, bool retry, CancellationToken ct, string? messageId = null);
+
+    void SetBackgroundMode(bool background);
+
     /// <summary>Look the program up and ask it about its sign-in and models.</summary>
     Task<(ExternalAgentStatus Status, IReadOnlyList<ProviderModel> Models)> ProbeAsync(CancellationToken ct);
 

@@ -128,11 +128,10 @@ public sealed partial class RemoteControlHost
                 CheckAccess(args);
                 if (action != "tidy" && (task is null || !DispatchRows(id, "references", ids: [task]).Any()))
                     throw new RemoteError("bad_request", "无效的任务操作");
-                var tidyProviders = action == "tidy"
-                    ? _providers.Providers.Select(p => p.Id).Where(DispatchProviderAllowed).ToArray()
-                    : null;
                 if (action is "resume" or "retry") _composer.MarkRemoteInput(id);
-                if (!_composer.ManageDispatch(id, task ?? "", action, tidyProviders)) throw new RemoteError("resolved", "任务状态已更新");
+                if (!_composer.ManageDispatch(id, task ?? "", action,
+                        provider => provider is not null && _providers.GetById(provider) is not null && DispatchProviderAllowed(provider)))
+                    throw new RemoteError("resolved", "任务状态已更新");
             }
             catch (InvalidOperationException ex) { throw new RemoteError("conflict", ex.Message); }
             return Task.CompletedTask;

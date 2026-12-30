@@ -495,6 +495,31 @@
     <Setter Property="Foreground" Value="White" />
   </Style>
 
+  <!-- Shared by the chat and image workbench composers. -->
+  <Style Selector="Border.composer">
+    <Setter Property="Background" Value="{DynamicResource Brush.Composer.Background}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource Brush.Composer.Border}" />
+    <Setter Property="BorderThickness" Value="{DynamicResource Thickness.Composer.Border}" />
+    <Setter Property="BoxShadow" Value="{DynamicResource Shadow.Composer}" />
+    <Setter Property="CornerRadius" Value="{DynamicResource Radius.Xl}" />
+    <Setter Property="Padding" Value="14,10" />
+    <Setter Property="Transitions">
+      <Transitions>
+        <BrushTransition Property="BorderBrush" Duration="0:0:0.14" />
+      </Transitions>
+    </Setter>
+  </Style>
+  <Style Selector="Border.composer:focus-within">
+    <Setter Property="BorderBrush" Value="{DynamicResource Brush.Composer.Focus}" />
+  </Style>
+  <Style Selector="TextBox.composerinput">
+    <Setter Property="MinHeight" Value="56" />
+    <Setter Property="MaxHeight" Value="240" />
+    <Setter Property="Padding" Value="6,4" />
+    <Setter Property="FontFamily" Value="{DynamicResource Font.Cjk}" />
+    <Setter Property="FontSize" Value="{DynamicResource Font.Size.BodyLg}" />
+  </Style>
+
   <!-- ============================= SendButton =========================== -->
   <Style Selector="Button.send">
     <Setter Property="Width" Value="{DynamicResource Size.SendButton}" />
@@ -554,8 +579,11 @@
     <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border.Subtle}" />
     <Setter Property="BorderThickness" Value="1" />
   </Style>
-  <Style Selector="Button.send:disabled TextBlock">
-    <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Muted}" />
+  <Style Selector="Button.send TextBlock.icon">
+    <Setter Property="Foreground" Value="{DynamicResource Brush.Text.OnPrimary}" />
+  </Style>
+  <Style Selector="Button.send:disabled TextBlock.icon">
+    <Setter Property="Foreground" Value="{DynamicResource Brush.Composer.DisabledIcon}" />
   </Style>
 
   <!-- ============================== HintChip ============================ -->

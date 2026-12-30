@@ -1,3 +1,4 @@
+using DiagnosticLog = MolaGPT.Desktop.Services.DiagnosticLog;
 using System.Collections.ObjectModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -168,7 +169,7 @@ public sealed partial class ComposerViewModel
         catch (OperationCanceledException) when (stream.Cts.IsCancellationRequested) { return false; }
         catch (Exception ex)
         {
-            System.Diagnostics.Trace.WriteLine($"Queue change failed: {ex.Message}");
+            DiagnosticLog.WriteFailure("external", "queue change", ex);
             return false;
         }
         finally { item.Changing = false; }
@@ -456,8 +457,9 @@ public sealed partial class ComposerViewModel
             _deliveryScheduled.Remove(conversationId);
             await DeliverAsync(conversationId);
         }
-        catch (Exception)
+        catch (Exception ex)
         {
+            if (ex is not OperationCanceledException) DiagnosticLog.WriteFailure("dispatch", "deliver results", ex);
             // Delivery is best effort; an undelivered result rides the next message.
             _deliveryScheduled.Remove(conversationId);
         }
@@ -672,6 +674,7 @@ public sealed partial class ComposerViewModel
         }
         catch (Exception ex)
         {
+            DiagnosticLog.WriteFailure("dispatch", "report task result", ex);
             failureMessage = ex.Message;
             streamContext.AssistantMessage.AppendDelta($"\n\n> **错误**：{ex.Message}");
         }

@@ -8,22 +8,28 @@ public sealed class SettingsRepository
     private readonly MolaGptDatabase _db;
     public SettingsRepository(MolaGptDatabase db) => _db = db;
 
-    public string? Get(string key)
-    {
-        using var conn = _db.Open();
-        return conn.QueryFirstOrDefault<string>("SELECT value FROM settings WHERE key = @key", new { key });
-    }
+    public void Preload() => _db.PreloadSettingsCache();
+
+    public string? Get(string key) => _db.GetCachedSetting(key);
 
     public void Set(string key, string value)
     {
-        using var conn = _db.Open();
-        WriteValue(conn, null, key, value);
+        _db.RunWithSettingsLock(() =>
+        {
+            using var conn = _db.Open();
+            WriteValue(conn, null, key, value);
+            _db.UpdateCachedSettingLocked(key, value);
+        });
     }
 
     public void Remove(string key)
     {
-        using var conn = _db.Open();
-        WriteValue(conn, null, key, null);
+        _db.RunWithSettingsLock(() =>
+        {
+            using var conn = _db.Open();
+            WriteValue(conn, null, key, null);
+            _db.UpdateCachedSettingLocked(key, null);
+        });
     }
 
     internal static void WriteValue(SqliteConnection conn, SqliteTransaction? tx, string key, string? value)
@@ -40,19 +46,20 @@ public sealed class SettingsRepository
     public void RemoveByPrefix(string prefix)
     {
         if (string.IsNullOrEmpty(prefix)) return;
-        using var conn = _db.Open();
-        conn.Execute("DELETE FROM settings WHERE key LIKE @pattern ESCAPE '\\'",
-            new { pattern = prefix.Replace("%", "\\%").Replace("_", "\\_") + "%" });
+        _db.RunWithSettingsLock(() =>
+        {
+            using var conn = _db.Open();
+            conn.Execute("DELETE FROM settings WHERE key LIKE @pattern ESCAPE '\\'",
+                new { pattern = prefix.Replace("%", "\\%").Replace("_", "\\_") + "%" });
+            _db.RemoveCachedSettingsByPrefixLocked(prefix);
+        });
     }
 
     /// <summary>All (key, value) pairs whose key starts with <paramref name="prefix"/>.</summary>
     public IReadOnlyList<(string Key, string Value)> GetByPrefix(string prefix)
     {
         if (string.IsNullOrEmpty(prefix)) return Array.Empty<(string, string)>();
-        using var conn = _db.Open();
-        return conn.Query<(string Key, string Value)>(
-            "SELECT key AS Key, value AS Value FROM settings WHERE key LIKE @pattern ESCAPE '\\'",
-            new { pattern = prefix.Replace("%", "\\%").Replace("_", "\\_") + "%" }).ToList();
+        return _db.GetCachedSettingsByPrefix(prefix);
     }
 }
 

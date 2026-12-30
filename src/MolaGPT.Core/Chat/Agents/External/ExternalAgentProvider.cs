@@ -1,3 +1,4 @@
+using DiagnosticLog = MolaGPT.Desktop.Services.DiagnosticLog;
 using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
 using System.Text.Json.Nodes;
@@ -12,12 +13,12 @@ public sealed record ExternalAgentReply(string ConversationId, IAsyncEnumerable<
     CancellationTokenSource Stop, Task Completion);
 
 /// <summary>
-/// Claude Code or Codex as a chat provider. The agent brings its own model, tools and
+/// A local CLI as a chat provider. The agent brings its own model, tools and
 /// history; MolaGPT shows the run, passes on what the user says and asks for approval.
 /// </summary>
 public sealed class ExternalAgentProvider : IAgentRunProvider, IAsyncDisposable
 {
-    /// <summary>These agents always reason; the choice is how much.</summary>
+    /// <summary>Effort choices come from the CLI, including an explicit off level where available.</summary>
     /// <param name="own">The effort the agent would use by itself.</param>
     internal static ThinkingConfig? Efforts(ThinkingParamKind kind, string[] levels, string? own) => levels.Length == 0
         ? null
@@ -38,24 +39,50 @@ public sealed class ExternalAgentProvider : IAgentRunProvider, IAsyncDisposable
     private readonly SemaphoreSlim _probing = new(1, 1);
 
     public ExternalAgentProvider(ExternalAgentKind agent, IExternalAgentHost host)
-        : this(agent, host, agent == ExternalAgentKind.ClaudeCode ? new ClaudeEngine() : new CodexEngine()) { }
+        : this(agent, host, agent switch
+        {
+            ExternalAgentKind.ClaudeCode => new ClaudeEngine(),
+            ExternalAgentKind.Codex => new CodexEngine(),
+            ExternalAgentKind.DeepSeek or ExternalAgentKind.Antigravity => new AcpEngine(agent),
+            _ => throw new ArgumentOutOfRangeException(nameof(agent))
+        }) { }
 
     internal ExternalAgentProvider(ExternalAgentKind agent, IExternalAgentHost host, IExternalAgentEngine engine)
     {
         Agent = agent;
         _host = host;
         _engine = engine;
-        if (engine is ClaudeEngine claude) claude.ReplyStarted = StartReply;
-        Models = [new ProviderModel(ExternalAgents.DefaultModelId, DisplayName, SupportsVision: true)];
+        engine.AttachReplies(StartReply);
+        Models = [new ProviderModel(ExternalAgents.DefaultModelId, DisplayName, SupportsVision: agent != ExternalAgentKind.DeepSeek)];
     }
 
     public ExternalAgentKind Agent { get; }
+    public ExternalAgentFeatures Features => _engine.Features;
+    public ToolPermissionMode Normalize(ToolPermissionMode mode) =>
+        mode == ToolPermissionMode.AutoReview && !Features.AutoReview ? ToolPermissionMode.Approval : mode;
+    public string ManualHint => Agent switch
+    {
+        ExternalAgentKind.DeepSeek => "项目内可直接操作，扩大写入范围需确认",
+        ExternalAgentKind.Antigravity => "按 Antigravity 的权限设置确认命令和文件改动",
+        _ => "运行命令、修改文件前需确认"
+    };
+    public string FullHint => Agent is ExternalAgentKind.DeepSeek or ExternalAgentKind.Antigravity
+        ? "自动允许 Agent 发来的操作请求，仍受其自身权限限制" : "所有操作直接执行，不再确认";
+
     public string Id => ExternalAgents.ProviderIdOf(Agent);
     public string DisplayName => ExternalAgents.NameOf(Agent);
     public ProviderKind Kind => ProviderKind.ExternalAgent;
     /// <summary>The first one is what the agent uses by itself.</summary>
     public IReadOnlyList<ProviderModel> Models { get; private set; }
     public ExternalAgentStatus Status { get; private set; } = new(ExternalAgentAvailability.Unknown);
+
+    // Restore labels only. Installation and sign-in always require a live probe.
+    public void RestoreModels(IReadOnlyList<ProviderModel> models)
+    {
+        if (Status.Availability == ExternalAgentAvailability.Unknown && models.Count > 0
+            && models.All(model => !string.IsNullOrEmpty(model?.Id) && !string.IsNullOrEmpty(model.DisplayName)))
+            Models = models;
+    }
 
     /// <summary>Raised on any thread when <see cref="Status"/> or <see cref="Models"/> changed.</summary>
     public event Action<ExternalAgentProvider>? Changed;
@@ -69,11 +96,13 @@ public sealed class ExternalAgentProvider : IAgentRunProvider, IAsyncDisposable
         try
         {
             var (status, models) = await _engine.ProbeAsync(ct).ConfigureAwait(false);
+            DiagnosticLog.Write("external", $"probe agent={Agent} status={status.Availability} models={models.Count}");
             Status = status;
             if (models.Count > 0) Models = models;
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
+            DiagnosticLog.WriteFailure("external", $"probe agent={Agent}", ex);
             Status = Status with { Availability = ExternalAgentAvailability.Failed, Error = ex.Message };
         }
         finally { _probing.Release(); }
@@ -81,26 +110,18 @@ public sealed class ExternalAgentProvider : IAgentRunProvider, IAsyncDisposable
     }
 
     public Task<IReadOnlyList<JsonObject>> ListChildrenAsync(string parentId, string folder, CancellationToken ct) =>
-        _engine is CodexEngine codex ? codex.ListChildrenAsync(parentId, ct)
-            : Task.Run(() => ClaudeSessionFiles.ListChildren(folder, parentId, ct), ct);
+        _engine.ListChildrenAsync(parentId, folder, ct);
 
     public Task<(IReadOnlyList<ExternalAgentHistoryMessage> Messages, string? Status)> ReadChildAsync(
         string parentId, string folder, string id, CancellationToken ct) =>
-        _engine is CodexEngine codex ? codex.ReadChildAsync(parentId, id, ct)
-            : Task.Run(() => ClaudeSessionFiles.ReadChild(folder, parentId, id, ct), ct);
+        _engine.ReadChildAsync(parentId, folder, id, ct);
 
     public Task<IReadOnlyList<ExternalAgentProject>> ListProjectsAsync(CancellationToken ct) =>
-        _engine is CodexEngine codex ? codex.ListProjectsAsync(ct)
-            : Task.Run(ClaudeSessionFiles.ListProjects, ct);
+        _engine.ListProjectsAsync(ct);
 
-    public async Task<(string? SessionId, ClaudeFork? PendingFork)> ForkAsync(
-        string folder, string sessionId, ClaudeFork? pending, IReadOnlyList<string> prompts, bool retry, CancellationToken ct)
-    {
-        if (_engine is CodexEngine codex)
-            return (await codex.ForkAsync(sessionId, prompts, retry, ct).ConfigureAwait(false), null);
-        return await Task.Run(() => ClaudeSessionFiles.Fork(folder, sessionId, pending, prompts, retry, ct), ct)
-            .ConfigureAwait(false);
-    }
+    public Task<(string? SessionId, ClaudeFork? PendingFork)> ForkAsync(
+        string folder, string sessionId, ClaudeFork? pending, IReadOnlyList<string> prompts, bool retry, CancellationToken ct, string? messageId = null) =>
+        _engine.ForkAsync(folder, sessionId, pending, prompts, retry, ct, messageId);
 
     // ---- turns -------------------------------------------------------------------------
 
@@ -112,7 +133,7 @@ public sealed class ExternalAgentProvider : IAgentRunProvider, IAsyncDisposable
 
         var run = new ExternalAgentRun(conversationId, DisplayName, request.ModelId,
             request.ReasoningEffort,
-            ToInput(message, options.AttachmentRoot), options, _host);
+            ToInput(message, options.AttachmentRoot), options with { ApprovalMode = Normalize(options.ApprovalMode) }, _host);
         if (!_runs.TryAdd(conversationId, run)) throw new ExternalAgentException("上一轮尚未结束。");
         var work = DriveAsync(run, ct);
         // The engine ends the output itself, after interrupting the agent on a stop.
@@ -145,7 +166,12 @@ public sealed class ExternalAgentProvider : IAgentRunProvider, IAsyncDisposable
     {
         Exception? failure = null;
         try { await (resume is null ? _engine.RunAsync(run, ct) : resume(ct)).ConfigureAwait(false); }
-        catch (Exception ex) { failure = ex; }
+        catch (Exception ex)
+        {
+            failure = ex;
+            if (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+                DiagnosticLog.WriteFailure("external", $"run agent={Agent} resume={run.Options.SessionId is not null} background={resume is not null}", ex);
+        }
         _runs.TryRemove(new(run.ConversationId, run));
         run.Complete(failure);
     }
@@ -192,7 +218,7 @@ public sealed class ExternalAgentProvider : IAgentRunProvider, IAsyncDisposable
     public async Task ApplyModeAsync(string conversationId, ToolPermissionMode mode)
     {
         if (Running(conversationId) is not { } run) return;
-        mode = AgentDispatch.Limit(mode, run.Options.Ceiling);
+        mode = Normalize(AgentDispatch.Limit(mode, run.Options.Ceiling));
         if (run.Mode == mode) return;
         bool applied;
         try { applied = await _engine.ApplyModeAsync(run, mode, CancellationToken.None).ConfigureAwait(false); }
@@ -226,7 +252,9 @@ public sealed class ExternalAgentProvider : IAgentRunProvider, IAsyncDisposable
         _engine.ReadSessionAsync(folder, sessionId, ct);
 
     public Task StopBackgroundAsync(string conversationId, string taskId) =>
-        _engine is ClaudeEngine claude ? claude.StopBackgroundAsync(conversationId, taskId) : Task.CompletedTask;
+        _engine.StopBackgroundAsync(conversationId, taskId);
+
+    public void SetBackgroundMode(bool background) => _engine.SetBackgroundMode(background);
 
     public ValueTask DisposeAsync() => _engine.DisposeAsync();
 }

@@ -16,7 +16,30 @@ namespace MolaGPT.Core.Chat.Agents.External;
 /// </summary>
 internal sealed partial class ClaudeEngine : IExternalAgentEngine
 {
-    private static readonly TimeSpan IdleLimit = TimeSpan.FromMinutes(10);
+    public void AttachReplies(Action<ExternalAgentRun, Func<CancellationToken, Task>> start) => ReplyStarted = start;
+    public Task<IReadOnlyList<JsonObject>> ListChildrenAsync(string parentId, string folder, CancellationToken ct) =>
+        Task.Run(() => ClaudeSessionFiles.ListChildren(folder, parentId, ct), ct);
+    public Task<(IReadOnlyList<ExternalAgentHistoryMessage> Messages, string? Status)> ReadChildAsync(
+        string parentId, string folder, string id, CancellationToken ct) =>
+        Task.Run(() => ClaudeSessionFiles.ReadChild(folder, parentId, id, ct), ct);
+    public Task<IReadOnlyList<ExternalAgentProject>> ListProjectsAsync(CancellationToken ct) =>
+        Task.Run(ClaudeSessionFiles.ListProjects, ct);
+    public Task<(string? SessionId, ClaudeFork? PendingFork)> ForkAsync(string folder, string sessionId,
+        ClaudeFork? pending, IReadOnlyList<string> prompts, bool retry, CancellationToken ct, string? messageId = null) =>
+        Task.Run(() => ClaudeSessionFiles.Fork(folder, sessionId, pending, prompts, retry, ct), ct);
+
+    private volatile bool _background;
+    private TimeSpan IdleLimit => _background ? TimeSpan.FromSeconds(3) : TimeSpan.FromMinutes(3);
+
+    public void SetBackgroundMode(bool background)
+    {
+        _background = background;
+        if (!background) return;
+        foreach (var session in _sessions.Values)
+            lock (session.Gate)
+                if (!session.Opening && session.Turn is null && session.Background.Length == 0)
+                    session.Idle?.Change(IdleLimit, Timeout.InfiniteTimeSpan);
+    }
     private static readonly TimeSpan StopLimit = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan ReconnectLimit = TimeSpan.FromSeconds(5);
 
@@ -111,6 +134,7 @@ internal sealed partial class ClaudeEngine : IExternalAgentEngine
         public readonly Lock Gate = new();
         public volatile Turn? Turn;
         public Timer? Idle;
+        public bool Opening;
         /// <summary>Whether this version reports what became of each message handed over.
         /// Without that a mid-run message is kept back and sent as the next one.</summary>
         public bool ReportsDelivery;
@@ -148,16 +172,8 @@ internal sealed partial class ClaudeEngine : IExternalAgentEngine
         public readonly HashSet<string> StopConfirmed = new(StringComparer.Ordinal);
     }
 
-    private async Task<Session> OpenAsync(ExternalAgentRun run, CancellationToken ct)
+    private async Task OpenAsync(Session session, ExternalAgentRun run, CancellationToken ct)
     {
-        var session = _sessions.GetOrAdd(run.ConversationId, id => new Session(id));
-        lock (session.Gate)
-        {
-            if (session.Turn is not null) throw new ExternalAgentException("上一轮尚未结束。");
-            session.Idle?.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
-            session.NextReply = null;
-        }
-
         // Claude Code ignores an added folder that does not exist yet.
         var attachments = run.Options.AttachmentRoot != run.Options.WorkingDirectory && Directory.Exists(run.Options.AttachmentRoot)
             ? run.Options.AttachmentRoot : null;
@@ -211,7 +227,7 @@ internal sealed partial class ClaudeEngine : IExternalAgentEngine
             session.NextReply = null;
             session.McpConfigured = false;
             if (isNew) run.State(new(SessionId: session.SessionId));
-            return session;
+            return;
         }
 
         if (session.ModelId != run.ModelId)
@@ -220,7 +236,6 @@ internal sealed partial class ClaudeEngine : IExternalAgentEngine
             session.ModelId = run.ModelId;
         }
         await SetModeAsync(session.Process, PermissionMode(run.Mode, run.PlanMode), ct).ConfigureAwait(false);
-        return session;
     }
 
     private static string PermissionMode(ToolPermissionMode mode, bool plan) => plan ? "plan" : mode switch
@@ -237,9 +252,11 @@ internal sealed partial class ClaudeEngine : IExternalAgentEngine
     {
         lock (session.Gate)
         {
-            if (session.Turn is not null || session.Background.Length > 0) return;
+            if (session.Opening || session.Turn is not null || session.Background.Length > 0) return;
             if (!_sessions.TryRemove(new(session.ConversationId, session))) return;
             session.NextReply = null;
+            session.Idle?.Dispose();
+            session.Idle = null;
         }
         await session.DisposeAsync().ConfigureAwait(false);
     }
@@ -254,8 +271,38 @@ internal sealed partial class ClaudeEngine : IExternalAgentEngine
 
     public async Task RunAsync(ExternalAgentRun run, CancellationToken ct)
     {
-        var session = await OpenAsync(run, ct).ConfigureAwait(false);
-        await DriveAsync(session, session.Turn = new Turn(run), false, ct).ConfigureAwait(false);
+        Session session;
+        while (true)
+        {
+            session = _sessions.GetOrAdd(run.ConversationId, id => new Session(id));
+            lock (session.Gate)
+            {
+                if (!_sessions.TryGetValue(run.ConversationId, out var current) || current != session) continue;
+                if (session.Opening || session.Turn is not null) throw new ExternalAgentException("上一轮尚未结束。");
+                session.Opening = true;
+                session.Idle?.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+                session.NextReply = null;
+                break;
+            }
+        }
+
+        var turn = new Turn(run);
+        try
+        {
+            await OpenAsync(session, run, ct).ConfigureAwait(false);
+            lock (session.Gate)
+            {
+                session.Turn = turn;
+                session.Opening = false;
+            }
+        }
+        catch
+        {
+            lock (session.Gate) session.Opening = false;
+            await RetireAsync(session).ConfigureAwait(false);
+            throw;
+        }
+        await DriveAsync(session, turn, false, ct).ConfigureAwait(false);
     }
 
     private async Task DriveAsync(Session session, Turn turn, bool startedByCli, CancellationToken ct)
